@@ -274,7 +274,7 @@ test("prints nothing from the statements, their passwords or the private directo
     for (const warning of data.parse_warnings) {
       for (const [, quoted] of warning.matchAll(/'([^']+)'/g)) values.add(quoted);
       for (const [figure] of warning.matchAll(/\d[\d.:-]{3,}/g)) values.add(figure);
-      for (const [code] of warning.matchAll(/\[([A-Z0-9]+)\]/g)) values.add(code);
+      for (const [, code] of warning.matchAll(/\[([A-Z0-9]+)\]/g)) values.add(code);
     }
   }
   assert.ok(values.has("1925.629") && values.has("FFCDG") && values.has("91234567 / 12"));

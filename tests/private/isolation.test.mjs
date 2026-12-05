@@ -99,7 +99,10 @@ test("the worker reaches no host socket, sees only what it needs, and writes not
   assert.ok(report.env.every((name) => name === "PWD"), JSON.stringify(report.env));
   assert.ok(report.interfaces.every((name) => name === "lo"), JSON.stringify(report.interfaces));
   assert.ok(report.pid < 10, String(report.pid));
-  assert.deepEqual([report.session, report.core, report.capabilities], [true, true, true]);
+  // --new-session: Bubblewrap's init in the sandbox leads a session of its own, without a terminal.
+  assert.ok(report.session > 0 && report.session <= report.pid, String(report.session));
+  assert.equal(report.terminal, 0);
+  assert.deepEqual([report.core, report.capabilities], [true, true]);
 });
 
 /** Runs `action` while counting opens and reads of `files`, by any process. */

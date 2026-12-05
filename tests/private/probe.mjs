@@ -40,8 +40,9 @@ const report = {
   interfaces: Object.keys(networkInterfaces()),
   root: readdirSync("/").sort(),
   pid: process.pid,
-  // The process leads its own session.
-  session: Number(stat[3]) === process.pid,
+  // The session's ID in the sandbox's PID namespace: 0 for a session that began outside it.
+  session: Number(stat[3]),
+  terminal: Number(stat[4]),
   core: /^Max core file size\s+0\s+0\s/m.test(readFileSync("/proc/self/limits", "utf8")),
   capabilities: /^CapEff:\s*0+$/m.test(status),
 };
