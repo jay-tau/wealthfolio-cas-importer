@@ -1072,12 +1072,12 @@ none. Never commit a real statement.
 `node scripts/check-private.mjs` parses statements kept outside Git and prepares them as the add-on
 does, offline and without Wealthfolio, then compares their counts with a baseline. It prints only
 slot IDs, pass or fail, each changed count with its old and new value, and fixed error codes. Run it
-from the repository root on Linux, with Node 24 or newer and Bubblewrap (`bwrap`), after
-`pnpm install` and `pnpm runtime`. `pnpm check:private` runs the same check, but pnpm adds its own
-lines to the output.
+from the repository root on Linux with Node 24 or newer and `/usr/bin/bwrap`. Run `pnpm install`
+and `pnpm runtime` separately to set up the runtime. `pnpm check:private` runs the same check
+with pnpm's own output lines.
 
 Put the statements, their password files and a `check-private.json` directly in a directory outside
-every Git worktree, and name the directory in `CAS_PRIVATE_DIR`:
+every Git worktree and outside Git's metadata. Set `CAS_PRIVATE_DIR` to that directory.
 
 ```json
 [
@@ -1086,21 +1086,25 @@ every Git worktree, and name the directory in `CAS_PRIVATE_DIR`:
 ]
 ```
 
-A slot is `S` and one to four digits, unrelated to the statement, and stays the same from run to
-run. Each file must be a regular file in that directory with no other links. A password file holds
-the password exactly as it is typed, without a trailing newline; `null` means no password.
+A slot is `S` followed by one to four ASCII digits. Slots are unique, unrelated to the statements,
+and stay the same from run to run. Use plain file names and reserve `check-private.json` and
+`check-private-baseline.json` for the check. Each file it reads must be a regular file without
+symlinks or hard links. A password file holds the exact UTF-8 password. Every character counts,
+including any trailing newline. Use `null` for a PDF that has no password.
 
 ```bash
 CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs --update-baseline  # writes check-private-baseline.json
 CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs                    # compares with it
 ```
 
-`--update-baseline` replaces the baseline only when every statement is read. The check exits with
+`--update-baseline` replaces the baseline only when every statement passes. The check exits with
 status 1 on a changed count or an error, such as `S2 error IncorrectPasswordError` or
-`error: UnsafePath S2`. It reads the statements in a Bubblewrap sandbox without network, which sees
-only Node, its libraries, what it needs from the checkout, and each statement and password file,
-all read-only. `pnpm test:private` tests the check and its sandbox on the made-up statements; it
-needs `python3` too.
+`error: UnsafePath S2`. It reads the statements in a Bubblewrap sandbox without network. Its
+read-only host file mounts include Node, its libraries, the code and runtime it needs, and each
+statement and password file. It sets a zero core dump limit before starting the sandbox, which
+systemd-coredump honours; a crash handler that ignores the limit could still keep the worker's
+memory, statements included. `pnpm test:private` tests the check and its sandbox on made-up
+statements. It needs `python3` too.
 
 ## Updating casparser and Pyodide
 

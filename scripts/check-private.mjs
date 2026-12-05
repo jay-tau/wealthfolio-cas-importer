@@ -18,21 +18,23 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   statSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = resolve(import.meta.dirname, "..");
+const require = createRequire(import.meta.url);
 const BWRAP = "/usr/bin/bwrap";
 const WORKER = "scripts/check-private-worker.mjs";
-/** What the worker needs from the checkout, besides itself, mounted read-only at the same paths. */
-const CHECKOUT = ["package.json", "src", "scripts/check-private.mjs", "tests/runtime.mjs", "node_modules", "assets/runtime"];
 /** Where the sandbox finds each statement and its password: <slot>.pdf and <slot>.password. */
 export const SLOTS_DIR = "/slots";
 const MANIFEST = "check-private.json";
@@ -107,17 +109,19 @@ function validCounts(counts) {
  */
 export function validateResult(text, slots) {
   if (typeof text !== "string" || text.length > MAX_TEXT || !text.endsWith("\n")) return undefined;
+  const body = text.slice(0, -1);
   let value;
   try {
-    value = JSON.parse(text.slice(0, -1));
+    value = JSON.parse(body);
   } catch {
     return undefined;
   }
-  if (text.slice(0, -1).includes("\n") || !plainObject(value) || !hasKeys(value, ["results"]) || !Array.isArray(value.results)) return undefined;
+  if (!plainObject(value) || !hasKeys(value, ["results"]) || !Array.isArray(value.results)) return undefined;
   if (value.results.length !== slots.length) return undefined;
+  const expected = new Set(slots);
   const found = new Map();
   for (const record of value.results) {
-    if (!plainObject(record) || typeof record.slot !== "string" || !slots.includes(record.slot) || found.has(record.slot)) return undefined;
+    if (!plainObject(record) || !expected.has(record.slot) || found.has(record.slot)) return undefined;
     if (hasKeys(record, ["slot", "error"]) && SLOT_ERRORS.includes(record.error)) {
       found.set(record.slot, { slot: record.slot, error: record.error });
     } else if (hasKeys(record, ["slot", "counts"])) {
@@ -128,7 +132,8 @@ export function validateResult(text, slots) {
       return undefined;
     }
   }
-  return slots.map((slot) => found.get(slot));
+  // The worker emits compact JSON. Re-encoding also catches duplicate keys and rounded numbers.
+  return JSON.stringify(value) === body ? slots.map((slot) => found.get(slot)) : undefined;
 }
 
 /** Whether a directory is in a Git worktree or in Git's own metadata, by the files Git looks for. */
@@ -174,17 +179,17 @@ function plainFile(dir, name, slot) {
 }
 
 /** A manifest's or baseline's text, read without following links. */
-function readText(file, slot) {
+function readText(file) {
   let fd;
   try {
     fd = openSync(file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
-    throw new CheckError("UnsafePath", slot);
+    throw new CheckError("UnsafePath");
   }
   try {
     const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || String(stat.dev) !== file.dev || String(stat.ino) !== file.ino) {
-      throw new CheckError("UnsafePath", slot);
+      throw new CheckError("UnsafePath");
     }
     if (stat.size > BigInt(MAX_TEXT)) return undefined;
     return readFileSync(fd, "utf8");
@@ -264,38 +269,30 @@ function readBaseline(dir, slots) {
 
 /** Writes the baseline to a new owner-only file in `dir` and renames it over the old one, which a failure leaves as it was. */
 function writeBaseline(dir, results) {
-  const text = `${JSON.stringify(Object.fromEntries(results.map(({ slot, counts }) => [slot, counts])), null, 2)}\n`;
+  // This is smaller than the validated worker result, so it fits the reader's limit.
+  const text = `${JSON.stringify(Object.fromEntries(results.map(({ slot, counts }) => [slot, counts])))}\n`;
   const temp = join(dir, `.${BASELINE}.${randomBytes(8).toString("hex")}.tmp`);
   let fd;
   try {
     fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    fchmodSync(fd, 0o600);
-    const bytes = Buffer.from(text);
-    for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
+  } catch {
+    throw new CheckError("BaselineWriteFailed");
+  }
+  try {
+    try {
+      fchmodSync(fd, 0o600);
+      writeFileSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(temp, join(dir, BASELINE));
   } catch {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {}
-    }
     try {
       unlinkSync(temp);
     } catch {}
     throw new CheckError("BaselineWriteFailed");
   }
-  // The rename is done; syncing the directory only makes it durable sooner.
-  try {
-    const dirFd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
-    try {
-      fsyncSync(dirFd);
-    } finally {
-      closeSync(dirFd);
-    }
-  } catch {}
 }
 
 /** Node's shared libraries as [file, path in the sandbox], from ldd: the loader goes where Node's ELF header names it. */
@@ -319,17 +316,37 @@ function sharedLibraries(node) {
   return binds;
 }
 
-/**
- * Bubblewrap's arguments, but the statements': new user, network, mount, IPC, PID, UTS and cgroup
- * namespaces, a clean environment and session, and a read-only root with only /proc, a minimal
- * /dev, Node, its libraries and what `worker` needs from the checkout, at their own paths.
- */
+// Bind regular files, since a read-only directory bind can still expose a live host socket.
+function regularBinds(source, dest = source) {
+  return readdirSync(source, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+    const file = join(entry.parentPath, entry.name);
+    return [file, join(dest, relative(source, file))];
+  });
+}
+
 function sandboxArgs(worker) {
   const node = realpathSync(process.execPath);
-  const binds = [...sharedLibraries(node), [node, node], ...[...CHECKOUT, worker].map((path) => [join(REPO, path), join(REPO, path)])];
-  for (const [file] of binds) if (!existsSync(file)) throw new Error("Missing file for the sandbox");
+  const pyodide = require.resolve("pyodide/package.json");
+  const ws = createRequire(pyodide).resolve("ws/package.json");
+  const runtime = join(REPO, "assets/runtime");
+  const loaderCache = "/etc/ld.so.cache";
+  const pyodideFiles = ["package.json", "pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"];
+  const binds = [
+    ...sharedLibraries(node),
+    [node, node],
+    ...(existsSync(loaderCache) ? [[loaderCache, loaderCache]] : []),
+    ...["package.json", "scripts/check-private.mjs", "tests/runtime.mjs", worker].map((path) => [join(REPO, path), join(REPO, path)]),
+    ...["src/cas", "src/lib"].flatMap((path) => regularBinds(join(REPO, path))),
+    ...regularBinds(runtime).filter(([file]) => file === join(runtime, "files.json") || file.endsWith(".whl")),
+    ...pyodideFiles.map((file) => [join(dirname(pyodide), file), join(REPO, "node_modules/pyodide", file)]),
+    ...regularBinds(dirname(ws), join(REPO, "node_modules/ws")),
+  ];
+  if (!binds.every(([file]) => statSync(file).isFile())) throw new Error("Unsafe file for the sandbox");
   return [
-    "--unshare-all",
+    "--unshare-user",
+    "--unshare-net",
+    "--unshare-ipc",
+    "--unshare-pid",
     "--die-with-parent",
     "--new-session",
     "--clearenv",
@@ -340,9 +357,6 @@ function sandboxArgs(worker) {
     "--dev",
     "/dev",
     ...binds.flatMap(([file, path]) => ["--ro-bind", file, path]),
-    "--ro-bind-try",
-    "/etc/ld.so.cache",
-    "/etc/ld.so.cache",
     "--json-status-fd",
     "4",
     // The statements' and passwords' binds, read from this pipe so their paths aren't in any process's arguments.
@@ -364,7 +378,7 @@ function sandboxArgs(worker) {
  * couldn't start the sandbox's process, "failed" when the worker exited with an error or a signal or
  * wrote more than MAX_TEXT bytes, or "timeout".
  */
-export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP, timeoutMs = TIMEOUT_MS }) {
+export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP }) {
   let args;
   try {
     args = sandboxArgs(worker);
@@ -391,7 +405,7 @@ export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP, timeoutM
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGKILL");
-    }, timeoutMs);
+    }, TIMEOUT_MS);
     child.stdout.setEncoding("utf8").on("data", (chunk) => {
       if (stdout.length + chunk.length > MAX_TEXT) {
         overflow = true;
@@ -435,6 +449,7 @@ const RUN_ERRORS = { isolation: "IsolationFailed", failed: "WorkerFailed", timeo
  */
 export async function checkPrivate({ argv = [], env = {}, bwrap = BWRAP } = {}) {
   const stdout = [];
+  let dirFd;
   try {
     if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--update-baseline")) throw new CheckError("UsageError");
     const update = argv.length === 1;
@@ -443,11 +458,18 @@ export async function checkPrivate({ argv = [], env = {}, bwrap = BWRAP } = {}) 
       throw new CheckError("RuntimeMissing");
     }
     const dir = privateDir(env.CAS_PRIVATE_DIR);
-    const statements = readManifest(dir);
+    dirFd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const pinnedDir = `/proc/self/fd/${dirFd}`;
+    if (readlinkSync(pinnedDir) !== dir) throw new CheckError("UnsafePath");
+    const statements = readManifest(pinnedDir);
     const slots = statements.map(({ slot }) => slot);
-    const baseline = update ? undefined : readBaseline(dir, slots);
+    const baseline = update ? undefined : readBaseline(pinnedDir, slots);
     const run = await runWorker({
-      files: statements.map(({ slot, pdf, password }) => ({ slot, pdf: pdf.path, password: password?.path ?? null })),
+      files: statements.map(({ slot, pdf, password }) => ({
+        slot,
+        pdf: join(dir, basename(pdf.path)),
+        password: password && join(dir, basename(password.path)),
+      })),
       job: {
         slots: statements.map(({ slot, pdf, password }) => ({
           slot,
@@ -474,14 +496,16 @@ export async function checkPrivate({ argv = [], env = {}, bwrap = BWRAP } = {}) 
     }
     if (update) {
       if (failed) throw new CheckError("BaselineNotUpdated");
-      writeBaseline(dir, results);
-      stdout.push("baseline updated");
+      if (readlinkSync(pinnedDir) !== dir || inGit(dir)) throw new CheckError("BaselineWriteFailed");
+      writeBaseline(pinnedDir, results);
     }
     return { status: failed ? 1 : 0, stdout, stderr: [] };
   } catch (error) {
     // Any other error's message could name a private file.
     const line = error instanceof CheckError ? `error: ${error.code}${error.slot ? ` ${error.slot}` : ""}` : "error: LauncherFailed";
     return { status: 1, stdout, stderr: [line] };
+  } finally {
+    if (dirFd !== undefined) closeSync(dirFd);
   }
 }
 

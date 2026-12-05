@@ -1,7 +1,7 @@
 // Runs in scripts/check-private.mjs's sandbox in place of its worker, and reports what it can reach:
 // the host's TCP listeners and Unix sockets named in the job, the paths it names, the mounted
 // files, and the process's environment, limits and namespaces. Writes one line of JSON.
-import { appendFileSync, existsSync, readFileSync, readdirSync, writeSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readlinkSync, readdirSync } from "node:fs";
 import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 
@@ -38,6 +38,7 @@ const report = {
   write: job.write.map((path) => outcome(() => appendFileSync(path, "x"))),
   env: Object.keys(process.env),
   interfaces: Object.keys(networkInterfaces()),
+  namespaces: job.namespaces.map((path) => readlinkSync(path)),
   root: readdirSync("/").sort(),
   pid: process.pid,
   // The session's ID in the sandbox's PID namespace: 0 for a session that began outside it.
@@ -46,5 +47,4 @@ const report = {
   core: /^Max core file size\s+0\s+0\s/m.test(readFileSync("/proc/self/limits", "utf8")),
   capabilities: /^CapEff:\s*0+$/m.test(status),
 };
-const bytes = Buffer.from(`${JSON.stringify(report)}\n`);
-for (let at = 0; at < bytes.length; ) at += writeSync(1, bytes, at);
+process.stdout.write(`${JSON.stringify(report)}\n`);

@@ -3,7 +3,7 @@
 // under Pyodide and prepares it as the add-on does, without Wealthfolio. Writes one line of JSON to
 // standard output: a count from COUNT_KEYS or a code from SLOT_ERRORS for each slot, never anything
 // read from a statement. Keeps the statements, passwords and what's read from them in memory.
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readHoldings } from "../src/cas/holdings.ts";
 import { mapStatement, rowsMissClosing, withoutClosed, withReadableNames } from "../src/cas/mapping.ts";
@@ -98,12 +98,15 @@ class SlotError extends Error {
   }
 }
 
+function requireFile(stat, { dev, ino }) {
+  if (!stat?.isFile() || stat.nlink !== 1n || String(stat.dev) !== dev || String(stat.ino) !== ino) throw new SlotError("FileChanged");
+}
+
 /** A mounted file's bytes, if it's still the file the launcher checked. */
-function readMounted(path, { dev, ino }) {
+function readMounted(path, file) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = fstatSync(fd, { bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || String(stat.dev) !== dev || String(stat.ino) !== ino) throw new SlotError("FileChanged");
+    requireFile(fstatSync(fd, { bigint: true }), file);
     return readFileSync(fd);
   } finally {
     closeSync(fd);
@@ -111,7 +114,7 @@ function readMounted(path, { dev, ino }) {
 }
 
 /** `{ counts }` or `{ error }` for a slot of the job. */
-function checkSlot(py, parse, { slot, pdf, password }) {
+function checkSlot(parse, { slot, pdf, password }) {
   let bytes;
   let text = "";
   try {
@@ -134,8 +137,8 @@ function checkSlot(py, parse, { slot, pdf, password }) {
     json = parse(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), text);
   } catch (error) {
     // The message can hold text from the statement; only the exception's type is kept.
-    if (!(error instanceof py.ffi.PythonError) || error.pyodide_fatal_error) throw error;
-    return { error: error.type === "IncorrectPasswordError" ? "IncorrectPasswordError" : "ParseError" };
+    if (error?.pyodide_fatal_error) throw error;
+    return { error: error?.type === "IncorrectPasswordError" ? "IncorrectPasswordError" : "ParseError" };
   }
   return countJson(json);
 }
@@ -146,12 +149,17 @@ async function main() {
   process.removeAllListeners("warning");
   process.on("warning", () => {});
   const job = JSON.parse(readFileSync(0, "utf8"));
+  // A source path can change before Bubblewrap binds it. Reject the job before using the parser.
+  for (const { slot, pdf, password } of job.slots) {
+    for (const [extension, file] of [["pdf", pdf], ["password", password]]) {
+      if (file) requireFile(lstatSync(`${SLOTS_DIR}/${slot}.${extension}`, { bigint: true, throwIfNoEntry: false }), file);
+    }
+  }
   const { loadRuntime } = await import("../tests/runtime.mjs");
   const py = await loadRuntime();
   const parse = py.pyimport("cas_parse").parse;
-  const results = job.slots.map((entry) => ({ slot: entry.slot, ...checkSlot(py, parse, entry) }));
-  const bytes = Buffer.from(`${JSON.stringify({ results })}\n`);
-  for (let at = 0; at < bytes.length; ) at += writeSync(1, bytes, at);
+  const results = job.slots.map((entry) => ({ slot: entry.slot, ...checkSlot(parse, entry) }));
+  process.stdout.write(`${JSON.stringify({ results })}\n`);
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

@@ -1,7 +1,8 @@
 # Counts inotify open and read events on the files named in its arguments, from when it prints
-# "ready" until its standard input closes, then prints the count. tests/private/ uses it to check that
+# "ready" until its standard input closes, then prints a count per file. The tests check that
 # no process opened a statement or password.
 import ctypes
+import json
 import os
 import struct
 import sys
@@ -13,12 +14,15 @@ libc = ctypes.CDLL(None, use_errno=True)
 fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
 if fd < 0:
     sys.exit(f"inotify_init1: errno {ctypes.get_errno()}")
-for path in sys.argv[1:]:
-    if libc.inotify_add_watch(fd, os.fsencode(path), IN_OPEN | IN_ACCESS) < 0:
+watches = {}
+for index, path in enumerate(sys.argv[1:]):
+    watch = libc.inotify_add_watch(fd, os.fsencode(path), IN_OPEN | IN_ACCESS)
+    if watch < 0:
         sys.exit(f"inotify_add_watch: errno {ctypes.get_errno()}")
+    watches[watch] = index
 print("ready", flush=True)
 sys.stdin.read()
-events = 0
+events = [0] * len(watches)
 while True:
     try:
         data = os.read(fd, 65536)
@@ -26,7 +30,7 @@ while True:
         break
     offset = 0
     while offset < len(data):
-        _, _, _, length = struct.unpack_from("iIII", data, offset)
-        events += 1
+        watch, _, _, length = struct.unpack_from("iIII", data, offset)
+        events[watches[watch]] += 1
         offset += struct.calcsize("iIII") + length
-print(events, flush=True)
+print(json.dumps(events), flush=True)

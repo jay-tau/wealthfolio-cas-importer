@@ -35,8 +35,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm test:casparser
-      # The real-statement check's tests, on made-up statements, need Bubblewrap. Ubuntu 24.04 lets a
-      # program create user namespaces only when an AppArmor profile grants it userns.
+      # The made-up statement tests need Bubblewrap. Grant it userns when AppArmor restricts
+      # unprivileged user namespaces.
       - name: Install Bubblewrap
         run: |
           sudo apt-get update

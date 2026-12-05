@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { EXPECTED } from "../check-private-counts.mjs";
@@ -22,7 +21,7 @@ after(async () => {
 
 /** A fresh private directory with `files`, and `manifest` as its check-private.json. */
 async function privateDir(files = {}, manifest) {
-  const dir = await mkdtemp(join(tmpdir(), "check-private-"));
+  const dir = await mkdtemp("/tmp/check-private-");
   dirs.push(dir);
   for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content);
   if (manifest) await writeFile(join(dir, "check-private.json"), JSON.stringify(manifest));
@@ -67,18 +66,19 @@ const BASELINE = {
 const BASELINE_FILE = "check-private-baseline.json";
 
 test("creates a baseline of every statement's counts, then passes against it", async () => {
-  const dir = await privateDir(STATEMENTS, MANIFEST);
+  const dir = await privateDir({ ...STATEMENTS, "unrelated.txt": "ignored" }, MANIFEST);
+  await mkdir(join(dir, "unrelated"));
   assert.deepEqual(await check(dir, "--update-baseline"), {
     status: 0,
-    stdout: "S1 pass\nS2 pass\nS3 pass\nS4 pass\nbaseline updated\n",
+    stdout: "S1 pass\nS2 pass\nS3 pass\nS4 pass\n",
     stderr: "",
   });
   const baseline = await readFile(join(dir, BASELINE_FILE), "utf8");
   printed.push(baseline);
-  assert.equal(baseline, `${JSON.stringify(BASELINE, null, 2)}\n`);
+  assert.equal(baseline, `${JSON.stringify(BASELINE)}\n`);
   assert.equal((await stat(join(dir, BASELINE_FILE))).mode & 0o777, 0o600);
   // No temporary file is left.
-  assert.deepEqual((await readdir(dir)).sort(), [...Object.keys(STATEMENTS), "check-private.json", BASELINE_FILE].sort());
+  assert.deepEqual((await readdir(dir)).sort(), [...Object.keys(STATEMENTS), "unrelated", "unrelated.txt", "check-private.json", BASELINE_FILE].sort());
   assert.deepEqual(await check(dir), { status: 0, stdout: "S1 pass\nS2 pass\nS3 pass\nS4 pass\n", stderr: "" });
 });
 
@@ -102,6 +102,7 @@ test("reports wrong and missing passwords and a damaged PDF, and keeps the basel
     "password.txt": PASSWORD,
     // Not trimmed, as the add-on doesn't trim what's typed.
     "newline.txt": `${PASSWORD}\n`,
+    "invalid-utf8.txt": Buffer.from([0xff]),
   };
   const manifest = [
     { slot: "S1", pdf: "locked.pdf", passwordFile: "wrong.txt" },
@@ -109,8 +110,9 @@ test("reports wrong and missing passwords and a damaged PDF, and keeps the basel
     { slot: "S3", pdf: "open.pdf", passwordFile: null },
     { slot: "S4", pdf: "damaged.pdf", passwordFile: "password.txt" },
     { slot: "S5", pdf: "locked.pdf", passwordFile: "newline.txt" },
+    { slot: "S6", pdf: "locked.pdf", passwordFile: "invalid-utf8.txt" },
   ];
-  const results = "S1 error IncorrectPasswordError\nS2 error IncorrectPasswordError\nS3 pass\nS4 error ParseError\nS5 error IncorrectPasswordError\n";
+  const results = "S1 error IncorrectPasswordError\nS2 error IncorrectPasswordError\nS3 pass\nS4 error ParseError\nS5 error IncorrectPasswordError\nS6 error PasswordNotUtf8\n";
   const dir = await privateDir(files, manifest);
   assert.deepEqual(await check(dir, "--update-baseline"), { status: 1, stdout: results, stderr: "error: BaselineNotUpdated\n" });
   assert.deepEqual((await readdir(dir)).sort(), [...Object.keys(files), "check-private.json"].sort());
@@ -149,7 +151,10 @@ test("refuses its arguments and private directories it doesn't take", async () =
   assert.deepEqual(await check(join(dir, "a.pdf")), failure("PrivateDirNotFound"));
 
   const repo = await privateDir();
-  await new Promise((resolve, reject) => execFile("git", ["init", "-q", repo], (error) => (error ? reject(error) : resolve())));
+  const bare = await privateDir();
+  const gitInit = (...args) => new Promise((resolve, reject) => execFile("git", ["init", "-q", ...args], (error) => (error ? reject(error) : resolve())));
+  await gitInit(repo);
+  await gitInit("--bare", bare);
   const inRepo = join(repo, "private");
   const inMetadata = join(repo, ".git", "private");
   // A linked worktree's .git is a file.
@@ -161,7 +166,7 @@ test("refuses its arguments and private directories it doesn't take", async () =
   }
   const linked = join(await privateDir(), "link");
   await symlink(inRepo, linked);
-  for (const path of [repo, inRepo, inMetadata, join(repo, ".git"), inWorktree, linked]) {
+  for (const path of [repo, bare, inRepo, inMetadata, join(repo, ".git"), inWorktree, linked]) {
     assert.deepEqual(await check(path), failure("PrivateDirInGit"), path);
   }
   // A .git directory without Git's files, like an empty one in a home directory, isn't a repository.
@@ -240,7 +245,7 @@ test("reads only regular files with no other links, directly in the private dire
   }
 });
 
-test("refuses a missing or invalid baseline, or one of other slots, before reading any statement", async () => {
+test("refuses a missing or invalid baseline, or one of other slots", async () => {
   const without = (slot) => Object.fromEntries(Object.entries(BASELINE).filter(([key]) => key !== slot));
   for (const [baseline, code] of [
     [undefined, "BaselineMissing"],
@@ -260,7 +265,7 @@ test("refuses a missing or invalid baseline, or one of other slots, before readi
 
 test("prints nothing from the statements, their passwords or the private directories", async () => {
   // The made-up statements' details: names, ISINs, folios, amounts, dates, and values in casparser's warnings.
-  const values = new Set([PASSWORD, ...dirs]);
+  const values = new Set([PASSWORD, "ABCDE1234G", "check-private.json", BASELINE_FILE, ...dirs]);
   const collect = (value) => {
     if (typeof value === "string") {
       if (value.length >= 6 && /[\d @]/.test(value)) values.add(value);

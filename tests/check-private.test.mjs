@@ -89,6 +89,7 @@ test("rejects a malformed, incomplete or extra worker result whole", () => {
     ["neither counts nor error", result(ok, { slot: "S2" })],
     ["both", result(ok, { ...second, error: "ParseError" })],
     ["another key in a record", result(ok, { ...second, message: "" })],
+    ["a duplicate key", result(ok, second).replace('"slot":"S2"', '"slot":"S3","slot":"S2"')],
     ["an unknown error", result(ok, { slot: "S2", error: "Error" })],
     ["an error that isn't a string", result(ok, { slot: "S2", error: ["ParseError"] })],
     ["counts that aren't an object", result(ok, { slot: "S2", counts: COUNT_KEYS.map(() => 0) })],
@@ -98,10 +99,17 @@ test("rejects a malformed, incomplete or extra worker result whole", () => {
     ["a negative count", result(ok, withCount("folios", -1))],
     ["a negative zero", `{"results":[${JSON.stringify(ok)},${JSON.stringify(withCount("folios", 0)).replace('"folios":0', '"folios":-0')}]}\n`],
     ["a fraction", result(ok, withCount("folios", 1.5))],
+    ["a fraction rounded to an integer", result(ok, withCount("folios", 1)).replace('"folios":1,', '"folios":1.0000000000000001,')],
     ["an unsafe integer", result(ok, withCount("folios", 2 ** 53))],
     ["a string", result(ok, withCount("folios", "1"))],
     ["null", result(ok, withCount("folios", null))],
-    ["too long", `${JSON.stringify({ results: [ok, second] }).slice(0, -1)}${" ".repeat(1024 * 1024)}}\n`],
   ];
   for (const [what, text] of cases) assert.equal(validateResult(text, SLOTS), undefined, what);
+});
+
+test("rejects an otherwise valid worker result over the size limit", () => {
+  const records = Array.from({ length: 2000 }, (_, index) => ({ slot: `S${index}`, counts: COUNTS }));
+  const text = result(...records);
+  assert.ok(Buffer.byteLength(text) > 1024 * 1024);
+  assert.equal(validateResult(text, records.map(({ slot }) => slot)), undefined);
 });
