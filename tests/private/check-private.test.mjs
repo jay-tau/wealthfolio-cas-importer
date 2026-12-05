@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { checkPrivate } from "../../scripts/check-private.mjs";
 import { EXPECTED } from "../check-private-counts.mjs";
 
 const PASSWORD = "ABCDE1234F";
@@ -245,7 +246,7 @@ test("reads only regular files with no other links, directly in the private dire
   }
 });
 
-test("refuses a missing or invalid baseline, or one of other slots", async () => {
+test("refuses a missing or invalid baseline, or one of other slots, before starting the worker", async () => {
   const without = (slot) => Object.fromEntries(Object.entries(BASELINE).filter(([key]) => key !== slot));
   for (const [baseline, code] of [
     [undefined, "BaselineMissing"],
@@ -259,7 +260,14 @@ test("refuses a missing or invalid baseline, or one of other slots", async () =>
     [{ ...without("S4"), S5: BASELINE.S4 }, "SlotsChanged"],
   ]) {
     const files = baseline === undefined ? STATEMENTS : { ...STATEMENTS, [BASELINE_FILE]: typeof baseline === "string" ? baseline : JSON.stringify(baseline) };
-    assert.deepEqual(await check(await privateDir(files, MANIFEST)), failure(code), JSON.stringify(baseline));
+    const dir = await privateDir(files, MANIFEST);
+    assert.deepEqual(await check(dir), failure(code), JSON.stringify(baseline));
+    // With a program that always fails in place of Bubblewrap, starting the worker first would give IsolationFailed.
+    assert.deepEqual(
+      await checkPrivate({ env: { CAS_PRIVATE_DIR: dir }, bwrap: "/usr/bin/false" }),
+      { status: 1, stdout: [], stderr: [`error: ${code}`] },
+      JSON.stringify(baseline),
+    );
   }
 });
 
