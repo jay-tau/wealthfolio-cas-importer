@@ -1067,6 +1067,41 @@ The statements in `tests/fixtures/` are made up. `make_cas.py` (detailed), `make
 password is `ABCDE1234F`, except `made-up-cas-no-password.pdf` (`make_cas.py --no-password`), which has
 none. Never commit a real statement.
 
+### Checking real statements offline
+
+`node scripts/check-private.mjs` parses statements kept outside Git and prepares them as the add-on
+does, offline and without Wealthfolio, then compares their counts with a baseline. It prints only
+slot IDs, pass or fail, each changed count with its old and new value, and fixed error codes. Run it
+from the repository root on Linux, with Node 24 or newer and Bubblewrap (`bwrap`), after
+`pnpm install` and `pnpm runtime`. `pnpm check:private` runs the same check, but pnpm adds its own
+lines to the output.
+
+Put the statements, their password files and a `check-private.json` directly in a directory outside
+every Git worktree, and name the directory in `CAS_PRIVATE_DIR`:
+
+```json
+[
+  { "slot": "S1", "pdf": "statement.pdf", "passwordFile": "password.txt" },
+  { "slot": "S2", "pdf": "holdings.pdf", "passwordFile": null }
+]
+```
+
+A slot is `S` and one to four digits, unrelated to the statement, and stays the same from run to
+run. Each file must be a regular file in that directory with no other links. A password file holds
+the password exactly as it is typed, without a trailing newline; `null` means no password.
+
+```bash
+CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs --update-baseline  # writes check-private-baseline.json
+CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs                    # compares with it
+```
+
+`--update-baseline` replaces the baseline only when every statement is read. The check exits with
+status 1 on a changed count or an error, such as `S2 error IncorrectPasswordError` or
+`error: UnsafePath S2`. It reads the statements in a Bubblewrap sandbox without network, which sees
+only Node, its libraries, what it needs from the checkout, and each statement and password file,
+all read-only. `pnpm test:private` tests the check and its sandbox on the made-up statements; it
+needs `python3` too.
+
 ## Updating casparser and Pyodide
 
 Renovate opens one pull request, "Python runtime", for new releases of Pyodide (`package.json`),
