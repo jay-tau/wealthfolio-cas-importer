@@ -16,12 +16,14 @@
     "package": "node scripts/package.mjs",
     "bundle": "pnpm runtime && pnpm build && pnpm package && pnpm check:package",
     "check:package": "node scripts/check-package.mjs",
+    "check:private": "node scripts/check-private.mjs",
     "lint": "tsc --noEmit",
     "type-check": "tsc --noEmit",
     "runtime": "node scripts/fetch-runtime.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:casparser": "node tests/casparser-tests.mjs",
-    "test:browser": "node tests/browser/sandbox.mjs"
+    "test:browser": "node tests/browser/sandbox.mjs",
+    "test:private": "node --test --test-concurrency=1 tests/private/*.test.mjs"
   },
   "peerDependencies": {
     "@tanstack/react-query": "^5.90.0",

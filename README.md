@@ -1067,6 +1067,45 @@ The statements in `tests/fixtures/` are made up. `make_cas.py` (detailed), `make
 password is `ABCDE1234F`, except `made-up-cas-no-password.pdf` (`make_cas.py --no-password`), which has
 none. Never commit a real statement.
 
+### Checking real statements offline
+
+`node scripts/check-private.mjs` parses statements kept outside Git and prepares them as the add-on
+does, offline and without Wealthfolio, then compares their counts with a baseline. It prints only
+slot IDs, pass or fail, each changed count with its old and new value, and fixed error codes. Run it
+from the repository root on Linux with Node 24 or newer and `/usr/bin/bwrap`. Run `pnpm install`
+and `pnpm runtime` separately to set up the runtime. `pnpm check:private` runs the same check
+with pnpm's own output lines.
+
+Put the statements, their password files and a `check-private.json` directly in a directory outside
+every Git worktree and outside Git's metadata. Set `CAS_PRIVATE_DIR` to that directory.
+
+```json
+[
+  { "slot": "S1", "pdf": "statement.pdf", "passwordFile": "password.txt" },
+  { "slot": "S2", "pdf": "holdings.pdf", "passwordFile": null }
+]
+```
+
+A slot is `S` followed by one to four ASCII digits. Slots are unique, unrelated to the statements,
+and stay the same from run to run. Use plain file names and reserve `check-private.json` and
+`check-private-baseline.json` for the check. Each file it reads must be a regular file without
+symlinks or hard links. A password file holds the exact UTF-8 password. Every character counts,
+including any trailing newline. Use `null` for a PDF that has no password.
+
+```bash
+CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs --update-baseline  # writes check-private-baseline.json
+CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs                    # compares with it
+```
+
+`--update-baseline` replaces the baseline only when every statement passes. The check exits with
+status 1 on a changed count or an error, such as `S2 error IncorrectPasswordError` or
+`error: UnsafePath S2`. It reads the statements in a Bubblewrap sandbox without network. Its
+read-only host file mounts include Node, its libraries, the code and runtime it needs, and each
+statement and password file. It sets a zero core dump limit before starting the sandbox, which
+systemd-coredump honours; a crash handler that ignores the limit could still keep the worker's
+memory, statements included. `pnpm test:private` tests the check and its sandbox on made-up
+statements. It needs `python3` too.
+
 ## Updating casparser and Pyodide
 
 Renovate opens one pull request, "Python runtime", for new releases of Pyodide (`package.json`),

@@ -1,0 +1,50 @@
+// Runs in scripts/check-private.mjs's sandbox in place of its worker, and reports what it can reach:
+// the host's TCP listeners and Unix sockets named in the job, the paths it names, the mounted
+// files, and the process's environment, limits and namespaces. Writes one line of JSON.
+import { appendFileSync, existsSync, readFileSync, readlinkSync, readdirSync } from "node:fs";
+import { connect } from "node:net";
+import { networkInterfaces } from "node:os";
+
+const job = JSON.parse(readFileSync(0, "utf8"));
+const outcome = (run) => {
+  try {
+    run();
+    return "ok";
+  } catch (error) {
+    return error.code ?? "error";
+  }
+};
+const reach = (options) =>
+  new Promise((resolve) => {
+    const socket = connect(options);
+    socket.setTimeout(5000);
+    socket.on("connect", () => {
+      socket.destroy();
+      resolve("ok");
+    });
+    socket.on("timeout", () => {
+      socket.destroy();
+      resolve("timeout");
+    });
+    socket.on("error", (error) => resolve(error.code ?? "error"));
+  });
+const status = readFileSync("/proc/self/status", "utf8");
+const stat = readFileSync("/proc/self/stat", "utf8").split(") ")[1].split(" ");
+const report = {
+  tcp: await Promise.all(job.tcp.map((target) => reach(target))),
+  sockets: await Promise.all(job.sockets.map((path) => reach({ path }))),
+  paths: job.paths.map(existsSync),
+  read: job.read.map((path) => readFileSync(path, "utf8")),
+  write: job.write.map((path) => outcome(() => appendFileSync(path, "x"))),
+  env: Object.keys(process.env),
+  interfaces: Object.keys(networkInterfaces()),
+  namespaces: job.namespaces.map((path) => readlinkSync(path)),
+  root: readdirSync("/").sort(),
+  pid: process.pid,
+  // The session's ID in the sandbox's PID namespace: 0 for a session that began outside it.
+  session: Number(stat[3]),
+  terminal: Number(stat[4]),
+  core: /^Max core file size\s+0\s+0\s/m.test(readFileSync("/proc/self/limits", "utf8")),
+  capabilities: /^CapEff:\s*0+$/m.test(status),
+};
+process.stdout.write(`${JSON.stringify(report)}\n`);

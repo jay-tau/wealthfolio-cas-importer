@@ -35,6 +35,18 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm test:casparser
+      # The made-up statement tests need Bubblewrap. Grant it userns when AppArmor restricts
+      # unprivileged user namespaces.
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+              'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
+      - run: pnpm test:private
       # Builds the add-on and checks the zip against Wealthfolio's limits.
       - run: pnpm bundle
       # The windows job must build the same zip.
