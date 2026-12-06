@@ -1033,10 +1033,8 @@ export function DetailedImport({
     const choice = choiceOf(item.key);
     return choice && !("fund" in choice) && foliosOf(item.key).some(included);
   });
-  const notImported = folioChoices(data.folios.filter((f) => folioAccount(f) === LEFT_OUT)).map(({ folios, name }) => {
-    const count = folios.length === 1 ? folios[0].schemes.length : new Set(folios.flatMap((f) => f.schemes.map(fundKey))).size;
-    return `${name} (${plural(count, "fund")})`;
-  });
+  // Each folio left out, its funds counted as its row under Save to counts them.
+  const notImported = folioChoices(data.folios.filter((f) => folioAccount(f) === LEFT_OUT)).map(({ name, funds }) => `${name} (${plural(funds, "fund")})`);
   // Each fund's possible duplicates skipped by an answer, counted as the bar counts them.
   const skippedDuplicates = (() => {
     const byFund = new Map<string, Set<PlannedTransaction>>();

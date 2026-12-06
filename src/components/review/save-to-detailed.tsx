@@ -64,6 +64,8 @@ export interface FolioChoice {
   folios: CasFolio[];
   /** `foliosName`'s. */
   name: string;
+  /** How many funds its entries print, each once, whatever names or sections they're printed under. */
+  funds: number;
 }
 /** Folios in printed order, combining entries that share both a folio key and a PAN (or no PAN). */
 export function folioChoices(folios: readonly CasFolio[]): FolioChoice[] {
@@ -75,7 +77,9 @@ export function folioChoices(folios: readonly CasFolio[]): FolioChoice[] {
     if (group) group.folios.push(folio);
     else groups.set(inBox, { key, folios: [folio] });
   }
-  return [...groups.values()].map(({ key, folios }) => ({ key, folios, name: foliosName(folios) }));
+  return [...groups.values()].map(({ key, folios }) => ({
+    key, folios, name: foliosName(folios), funds: new Set(folios.flatMap((f) => f.schemes.map(fundKey))).size,
+  }));
 }
 
 /**
@@ -253,12 +257,9 @@ export function SaveToDetailed({
                   id={`${partId}-${box.key}-part`}
                 >
                   <div className="mt-2 grid gap-4 rounded-lg border p-4">
-                    {folioChoices(box.folios).map((choice, folioIndex) => {
-                      const { key, name } = choice;
+                    {folioChoices(box.folios).map(({ key, name, funds: fundCount }, folioIndex) => {
                       const folioPrefix = `${boxPrefix}-folio-${folioIndex}`;
                       const folioBefore = chosenBefore(key, NOT_TRANSACTIONS, folioPrefix);
-                      // A fund printed under both of a folio's names is one fund.
-                      const fundCount = new Set(choice.folios.flatMap((f) => f.schemes.map(fundKey))).size;
                       return (
                         <div key={key} className="grid gap-2">
                           <div className="grid gap-1">

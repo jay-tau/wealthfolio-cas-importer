@@ -1157,6 +1157,23 @@ test("a fund question and Not included count a renamed folio once", async () => 
   }
 });
 
+// #418 (review): a row under Save part of it to another account counted each fund once, while Not included
+// counted the folio's sections.
+test("a folio that prints a fund in two sections counts it once on its row and under Not included", async () => {
+  const { run, keys } = setup({ entries: [], change(d) {
+    // Testbridge's Corporate Bond Fund, in a section that holds units with no transactions and one with its transactions.
+    const bond = d.folios[1].schemes.find((s) => s.scheme.includes("Corporate Bond"));
+    d.folios[1].schemes = [{ ...structuredClone(bond), open: "10", close: "10", close_calculated: "10", transactions: [] }, bond];
+    return d;
+  } });
+  await run.flush();
+  saveTo(run).onOpen(keys.pan, true);
+  saveTo(run).onChange(keys.testbridge, choices.LEFT_OUT);
+  await run.flush();
+  assert.deepEqual(labelsFor(saveToMarkup(run), keys.testbridge), ["Testbridge Mutual Fund folio 1040012345 · 1 fund"]);
+  assert.deepEqual(find(run, "NotIncludedDetailed").notImported, ["Testbridge Mutual Fund folio 1040012345 (1 fund)"]);
+});
+
 test("a failed remembered asset can be changed without a prepared plan", async () => {
   const { run, props, profiles, remembers } = setup({ entries: [] });
   const [key, choice] = Object.entries(props.fundChoices)[0];
