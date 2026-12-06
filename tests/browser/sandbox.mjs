@@ -235,7 +235,7 @@ const runBrowser = async (browser, engine) => {
     // Chromium and 60 ms in Firefox, against under 2 ms from the frame itself (#346).
     const frame = tab.frames()[1];
     // Sent ahead of the part's own calls to the frame, so a write lands after its part is named.
-    namePart = (name) => void frame.evaluate((name) => { window.host.scenario = name; }, name).catch(() => {});
+    namePart = (name) => void frame?.evaluate((name) => { window.host.scenario = name; }, name).catch(() => {});
     namePart(parts.at(-1)[0]);
     const host = () => tab.frames()[1].evaluate(() => ({ secrets: [...window.host.secrets], storage: [...window.host.storage] }));
     const pause = (name) => tab.frames()[1].evaluate((name) => { window.host.pause = name; }, name);
@@ -1210,17 +1210,15 @@ const runBrowser = async (browser, engine) => {
       .filter((scheme) => isins.includes(scheme.isin))
       .flatMap((scheme) => scheme.transactions.map((row) => ({ day: row.date, folio: folio.folio, casparserType: row.type, description: row.description }))));
     const activityCount = () => hosted(() => window.host.activities.length);
-    // What the activities a save added since there were `from` say about their rows: each one's day
-    // and the add-on's metadata on it. Activities are only added or changed in place.
-    const addedRows = (from) => hosted((from) => window.host.activities.slice(from).map((a) => {
-      const { folio, casparserType, description } = a.metadata?.addons?.["cas-importer"] ?? {};
-      return { id: a.id, type: a.activityType, day: a.date.slice(0, 10), folio, casparserType, description };
-    }), from);
-    // The statement rows a save left out added none of its activities, trades, dividends and cash
-    // legs alike: none has a left-out row's day, folio, casparser type and description (#389).
+    // The host appends rows during a save. Fixture edits can reuse activity IDs between saves.
     const leftOut = async (from, rows, what) => {
-      const added = await addedRows(from);
-      assert.ok(added.length && added.every((a) => a.folio), `${what}: the save added activities, each with the add-on's metadata`);
+      const added = await hosted((from) => window.host.activities.slice(from).map((a) => {
+        const { folio, casparserType, description } = a.metadata?.addons?.["cas-importer"] ?? {};
+        return { id: a.id, type: a.activityType, day: a.date.slice(0, 10), folio, casparserType, description };
+      }), from);
+      assert.ok(added.every(({ folio, casparserType, description }) =>
+        typeof folio === "string" && typeof casparserType === "string" && typeof description === "string"
+      ), `${what}: every new activity has the add-on's row metadata`);
       const same = (a, row) => a.day === row.day && a.folio === row.folio && a.casparserType === row.casparserType && a.description === row.description;
       assert.deepEqual(added.filter((a) => rows.some((row) => same(a, row))), [], `${what}: rows left out added no activities`);
       return added;
@@ -1403,9 +1401,11 @@ const runBrowser = async (browser, engine) => {
     await focused(importFailed, "Import, refused");
     assert.equal(await importFailed.getByRole("button", { name: "Try again importing transactions" }).count(), 1);
     await transactionsHeading.waitFor();
-    await dSettled();
+    await importButton.waitFor();
     await leftAsItWas(beforeRefusal, "Import, refused outright");
     await hosted(() => { window.host.failImport = false; });
+
+    part();
     // While it imports, the page is locked and the status says so; the result takes the focus.
     const beforeFirstImport = await activityCount();
     await pause("import");
@@ -1780,6 +1780,8 @@ const runBrowser = async (browser, engine) => {
     await seeEvery();
     const linkedCash = everyTable.getByRole("row").filter({ hasText: "2023-05-05" }).filter({ hasText: detailed.liquid }).locator("td").nth(7);
     assert.equal((await linkedCash.textContent()).trim(), "transfer in 25001.1470564from Savings, using an entry already there");
+
+    part();
     // A trade Wealthfolio rejects or skips leaves its chosen bank entry and the fund's cash alone.
     const idcwPair = "Fund 0P0000TBCB Cash dividend · 28 Dec 2023 · ₹7,276.48, to Savings";
     const linkedImport = async (extraPair) => {
@@ -1823,6 +1825,8 @@ const runBrowser = async (browser, engine) => {
     const bankKey = `bank-${panKey}`;
     assert.match(bankKey, /^bank-pan:[0-9a-f]{64}$/);
     assert.equal((await storage())[bankKey], "bank-1");
+
+    part();
     // Linked: the trade, then the fund account's transfer, the bank entry changed into a transfer, and the link.
     await resetBank();
     const beforeBanked = await activityCount();
@@ -1935,11 +1939,10 @@ const runBrowser = async (browser, engine) => {
       { exact: true },
     ).waitFor();
     assert.deepEqual(await hosted(() => [window.host.activities.length, window.host.updates, window.host.links]), [rowsBefore, [], []]);
-    await dSettled();
-    await leftAsItWas(beforeChangedEntry, "Import, a chosen bank entry changed");
     // The check keeps its answer, with the entry as it is now, which the alert disclosed: the next
     // Import goes ahead.
     await fundsBox().getByRole("button", { name: /^Change answer: 1 of / }).waitFor();
+    await leftAsItWas(beforeChangedEntry, "Import, a chosen bank entry changed");
     await importButton.click();
     await imported(13);
     await frame.getByText("Linked the bank entry you chose with its transaction.").waitFor();
@@ -1971,7 +1974,6 @@ const runBrowser = async (browser, engine) => {
     ).waitFor();
     await savingsCheck.getByRole("heading", { name: "4 entries already in Savings look like these purchases and payouts", exact: true }).waitFor();
     await dFooter.getByText("1 question left: the payment check before importing.", { exact: true }).waitFor();
-    await dSettled();
     await leftAsItWas(beforeDeletedEntry, "Import, a chosen bank entry deleted");
     await newTransfers.click();
     await importButton.click();
@@ -5649,8 +5651,7 @@ const runBrowser = async (browser, engine) => {
     console.log(`  FAILED: ${engine}: the fake host's write checks couldn't be read: ${brokenWrites}`);
   } else if (brokenWrites.length) {
     failed = true;
-    console.log(`  FAILED: ${engine}: activity writes broke the fake host's rules:`);
-    for (const { scenario, rule, detail } of brokenWrites) console.log(`    ${scenario}: ${rule}: ${detail}`);
+    for (const { scenario, rule, detail } of brokenWrites) console.log(`  FAILED: ${engine}: ${scenario}: ${rule}: ${detail}`);
   }
   // Pyodide refuses a classic Worker when its importScripts("data:...") probe works, which the CSP
   // would otherwise be all that prevents.

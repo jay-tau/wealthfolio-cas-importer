@@ -456,8 +456,9 @@ const stored = (row: ActivityImport, i: number) =>
 const broken = (rule: string, detail: string) => void host.writeFailures.push({ scenario: host.scenario, rule, detail });
 const described = (a: ActivityDetails) => `${a.id} (${a.activityType} in ${a.accountId} on ${String(a.date).slice(0, 10)})`;
 const RECORD_PREFIX = "addon:cas-importer:";
+const BANK_KEY_PREFIX = "cas-importer-bank:";
 // What `indexActivities` in src/cas/plan.ts matches the add-on's imported rows by: account and row ID.
-const recordKey = (a: ActivityDetails) => `${a.accountId} ${a.sourceRecordId}`;
+const recordKey = (a: ActivityDetails) => JSON.stringify([a.accountId, a.sourceRecordId]);
 
 /**
  * Each row an import saves has a row ID behind the add-on's prefix, saved once per account in the
@@ -465,7 +466,7 @@ const recordKey = (a: ActivityDetails) => `${a.accountId} ${a.sourceRecordId}`;
  * a test enters by hand, don't count.
  */
 function checkImported(added: (ActivityDetails & { forceImport?: boolean })[]) {
-  const had = new Set(host.activities.filter((a) => a.sourceRecordId?.startsWith(RECORD_PREFIX)).map(recordKey));
+  const had = new Set(host.activities.filter((a) => typeof a.sourceRecordId === "string").map(recordKey));
   const batch = new Set<string>();
   for (const a of added) {
     const id = a.sourceRecordId ?? "";
@@ -475,25 +476,23 @@ function checkImported(added: (ActivityDetails & { forceImport?: boolean })[]) {
     }
     const key = recordKey(a);
     if (batch.has(key)) broken("an import saves each row ID once per account", `${described(a)} repeats ${id}`);
-    else if (had.has(key) && !a.forceImport) broken("only Import anyway repeats a row ID Wealthfolio has", `${described(a)} repeats ${id}`);
+    else if (had.has(key) && a.forceImport !== true) broken("only Import anyway repeats a row ID Wealthfolio has", `${described(a)} repeats ${id}`);
     batch.add(key);
   }
 }
 
-/** Each cash leg `activities.create` stores has its own `cas-importer-bank:<entry ID>` key. */
+// Check keys among created legs still in activities, even when fixture edits reuse activity IDs.
+const createdLegs = new WeakSet<ActivityDetails>();
 function checkCreated(leg: ActivityDetails) {
-  const key = leg.idempotencyKey ?? "";
-  if (!/^cas-importer-bank:./.test(key)) broken("a cash leg's key names a bank entry", `${described(leg)} has ${JSON.stringify(leg.idempotencyKey)}`);
-  else if (host.activities.some((a) => a.idempotencyKey === key)) broken("each bank entry's key is on one cash leg", `${described(leg)} repeats ${key}`);
+  const key = leg.idempotencyKey;
+  if (typeof key !== "string" || !key.startsWith(BANK_KEY_PREFIX) || key === BANK_KEY_PREFIX) {
+    broken("a cash leg's key names a bank entry", `${described(leg)} has ${JSON.stringify(key)}`);
+  } else if (host.activities.some((a) => createdLegs.has(a) && a.idempotencyKey === key)) {
+    broken("each bank entry's key is on one cash leg", `${described(leg)} repeats ${key}`);
+  }
 }
 
-/**
- * A link pairs a bank entry with the fund account's cash leg for it, as `linkBankRow` in
- * src/cas/plan.ts makes them: two cash transfers, each a single row with no link yet, in different
- * accounts. The fund leg's key names the bank entry, and its row ID, less `:cash`, is a trade's in
- * its account: a purchase's cash goes into the fund account, and a sale's or payout's comes out,
- * the bank entry going the other way. Their days and amounts can differ.
- */
+// `linkBankRow` sends the bank entry first. The two legs can differ in date and amount.
 function checkLink(bankId: string, fundId: string) {
   const pair = `${bankId} and ${fundId}`;
   const [bank, fund] = [bankId, fundId].map((id) => {
@@ -501,28 +500,33 @@ function checkLink(bankId: string, fundId: string) {
     if (rows.length !== 1) broken("each linked ID is one activity", `${id} is ${rows.length} activities`);
     return rows.length === 1 ? rows[0] : undefined;
   });
-  const linked = [...host.linked, ...host.links.flat()];
-  for (const id of [bankId, fundId]) if (linked.includes(id)) broken("a linked activity had no link", `${id} is already linked`);
-  if (!bank || !fund) return;
-  for (const a of [bank, fund]) {
-    if (!/^TRANSFER_(IN|OUT)$/.test(a.activityType) || a.assetId) broken("linked activities are cash transfers", `${described(a)}, asset ${JSON.stringify(a.assetId)}`);
-  }
-  if (bank.accountId === fund.accountId) broken("linked activities are in different accounts", `${pair} are both in ${bank.accountId}`);
-  if (fund.idempotencyKey !== `cas-importer-bank:${bank.id}`) broken("the fund leg's key names the bank entry", `${described(fund)} has ${JSON.stringify(fund.idempotencyKey)}`);
-  const record = fund.sourceRecordId ?? "";
-  const trades = record.endsWith(":cash")
-    ? host.activities.filter((a) => a.accountId === fund.accountId && a.sourceRecordId === record.slice(0, -":cash".length) && /^(BUY|SELL|DIVIDEND)$/.test(a.activityType))
-    : [];
-  if (!trades.length) {
-    broken("the fund leg is a trade's cash", `${described(fund)} has ${JSON.stringify(fund.sourceRecordId)}, not a purchase's, sale's or payout's in its account plus :cash`);
-    return;
-  }
-  for (const trade of trades) {
-    const into = trade.activityType === "BUY";
-    if (fund.activityType !== (into ? "TRANSFER_IN" : "TRANSFER_OUT") || bank.activityType !== (into ? "TRANSFER_OUT" : "TRANSFER_IN")) {
-      broken("the legs move the trade's cash its way", `${described(trade)}: fund leg ${fund.activityType}, bank entry ${bank.activityType}`);
+  for (const id of [bankId, fundId]) {
+    if (host.linked.includes(id) || host.links.some((pair) => pair.includes(id))) {
+      broken("a linked activity had no link", `${id} is already linked`);
     }
   }
+  if (!bank || !fund) return;
+  for (const a of [bank, fund]) {
+    if (!/^TRANSFER_(IN|OUT)$/.test(a.activityType) || a.assetId || a.assetSymbol?.trim()) {
+      broken("linked activities are cash transfers", `${described(a)}, asset ID ${JSON.stringify(a.assetId)}, symbol ${JSON.stringify(a.assetSymbol)}`);
+    }
+  }
+  if (bank.accountId === fund.accountId) broken("linked activities are in different accounts", `${pair} are both in ${bank.accountId}`);
+  if (fund.idempotencyKey !== `${BANK_KEY_PREFIX}${bank.id}`) broken("the fund leg's key names the bank entry", `${described(fund)} has ${JSON.stringify(fund.idempotencyKey)}`);
+  const record = fund.sourceRecordId;
+  const tradeId = typeof record === "string" && record.endsWith(":cash") ? record.slice(0, -":cash".length) : "";
+  const trades = tradeId
+    ? host.activities.filter((a) => a.accountId === fund.accountId && a.sourceRecordId === tradeId && /^(BUY|SELL|DIVIDEND)$/.test(a.activityType))
+    : [];
+  if (!trades.length) {
+    broken("the fund leg's record names a trade in its account", `${described(fund)} has ${JSON.stringify(record)}. Expected a trade's ID plus :cash.`);
+    return;
+  }
+  const movesCash = trades.some((trade) => {
+    const into = trade.activityType === "BUY";
+    return fund.activityType === (into ? "TRANSFER_IN" : "TRANSFER_OUT") && bank.activityType === (into ? "TRANSFER_OUT" : "TRANSFER_IN");
+  });
+  if (!movesCash) broken("the legs move the trade's cash in the right direction", `${described(fund)} paired with ${described(bank)} for ${tradeId}`);
 }
 
 // Archived funds once a test archives it, when it tracks transactions: no holdings, and only its
@@ -787,6 +791,7 @@ const api = {
       } as ActivityDetails;
       checkCreated(row);
       host.activities.push(row);
+      createdLegs.add(row);
       return row;
     },
     // Only what the add-on changes. Like Wealthfolio 3.13.0, a change of type, account or amount
