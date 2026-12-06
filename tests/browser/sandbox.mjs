@@ -2862,6 +2862,8 @@ const runBrowser = async (browser, engine) => {
     // Its rows went to the asset Wealthfolio added, which the fake host gives no preferred provider.
     assert.deepEqual(await hosted((id) => window.host.activities.filter((a) => a.assetSymbol === "0P0000YLQ6").map((a) => a.assetId), yahooAsset), [yahooAsset, yahooAsset, yahooAsset]);
     await editAccounts({ "account-1": { isArchived: true } });
+    // The new account is created when the transactions are imported.
+    const createAndImport = dFooter.getByRole("button", { name: /^Create account and import \d+ transactions?$/ });
     const readIntoNew = async () => {
       await readStatement();
       await fundsBox().getByText(chooseAgain("Mutual funds, which is archived in Wealthfolio"), { exact: true }).waitFor();
@@ -2869,13 +2871,13 @@ const runBrowser = async (browser, engine) => {
     };
     await readIntoNew();
     await yahooRow.getByText(/^Prices from Wealthfolio's default source · chosen before · Change$/).waitFor();
-    assert.equal(await importButton.isDisabled(), false);
+    assert.equal(await createAndImport.isDisabled(), false);
     assert.deepEqual(await yahooChoice(), yahooRemembered, "reading it doesn't change the remembered choice");
     // Without that asset's profile, or without the asset remembered, the row names only the listing.
     await hosted((id) => { window.host.failGetProfileIds = [id]; }, yahooAsset);
     await readIntoNew();
     await yahooRow.getByText(/^Yahoo Finance listing · chosen before · Change$/).waitFor();
-    assert.equal(await importButton.isDisabled(), false);
+    assert.equal(await createAndImport.isDisabled(), false);
     await hosted(() => {
       window.host.failGetProfileIds = [];
       const { priceAssetId, ...choice } = JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6"));
@@ -2883,7 +2885,7 @@ const runBrowser = async (browser, engine) => {
     });
     await readIntoNew();
     await yahooRow.getByText(/^Yahoo Finance listing · chosen before · Change$/).waitFor();
-    assert.equal(await importButton.isDisabled(), false);
+    assert.equal(await createAndImport.isDisabled(), false);
     await leaveDetailed();
     await hosted((state) => { Object.assign(window.host, { ...state, storage: new Map(state.storage) }); }, beforeYahooLabel);
 
