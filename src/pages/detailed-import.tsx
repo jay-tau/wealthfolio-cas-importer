@@ -1522,10 +1522,24 @@ export function DetailedImport({
       afterAnswer.current = from;
     }
   };
+  // A fund reopened before this read looked it up, until its lookup is done.
+  const reopenedLookup = useRef<string | null>(null);
+  useEffect(() => {
+    const key = reopenedLookup.current;
+    if (!key || !searched.current.has(key)) return;
+    reopenedLookup.current = null;
+    // However long the lookup took, the focus goes on to the question from the bar's summary.
+    if (openKeys.includes(key)) focusSoon(ids.question(key), false, document.getElementById(ids.summary));
+  });
   const reopen = (key: string) => {
     if (busyEditor(`answer-${key}`)) return;
     setAnswers((all) => ({ ...all, [key]: undefined }));
-    focusSoon(ids.question(key));
+    if (searched.current.has(key) || !foliosOf(key).some(included)) return focusSoon(ids.question(key));
+    // Its choice was remembered, so this read didn't look the fund up, and its question shows once the
+    // lookup is done. Meanwhile the focus waits on the bar's summary, which says so.
+    reopenedLookup.current = key;
+    focusSoon(ids.summary, false, document.activeElement);
+    announce(`Looking up ${plural(lookingUp.length + 1, "fund")}…`);
   };
   // A payment check's answer doesn't change the plan, so the focus moves on at once.
   const answerCheck = (check: BankCheckModel, linked: boolean) => {
