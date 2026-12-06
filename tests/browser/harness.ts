@@ -92,8 +92,7 @@ const host = {
   // Forgetting the saved password fails, as an unavailable secret store would.
   failForget: false,
   failImport: false,
-  // An account whose outgoing rows `checkImport` gives one line number: the first two transfers out of it
-  // it's asked about, changed in the add-on's own rows as a bug in its plan would (#386).
+  // Give the first two outgoing rows one line number on the next check of this account alone (#386).
   repeatLine: "",
   // Each call that writes to the portfolio, by name: to accounts, activities, snapshots, quotes, asset
   // profiles or Spending's categories, though not to the add-on's storage or secrets.
@@ -741,8 +740,13 @@ const api = {
     },
     checkImport: async (rows: ActivityImport[]) => {
       await wait("check");
-      const repeated = rows.filter((row) => row.accountId === host.repeatLine && row.activityType === "TRANSFER_OUT");
-      if (repeated.length > 1) repeated[1].lineNumber = repeated[0].lineNumber;
+      if (host.repeatLine && rows.every((row) => row.accountId === host.repeatLine)) {
+        const outgoing = rows.filter((row) => row.activityType === "TRANSFER_OUT");
+        if (outgoing.length > 1) {
+          outgoing[1].lineNumber = outgoing[0].lineNumber;
+          host.repeatLine = "";
+        }
+      }
       // Like Wealthfolio, a trade in a new fund with no exchange needs pricing by hand, unless it's
       // chosen from AMFI, which finds the fund by its scheme code (since Wealthfolio 3.13.0).
       const known = (symbol: string) => [...knownAssets().values()].some((a) => a.symbol === symbol.toUpperCase() && a.exchangeMic === null);

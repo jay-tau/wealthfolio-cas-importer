@@ -24,8 +24,9 @@ function bug(rule: string): never {
   throw new PlanBug(rule);
 }
 
+const nonemptyId = (id: unknown): id is string => typeof id === "string" && id.trim() !== "";
 /** Whether a value is a real account's ID: a nonempty string that isn't a proposed account's. */
-const realId = (id: unknown): id is string => typeof id === "string" && id.trim() !== "" && !isProposed(id);
+const realId = (id: unknown): id is string => nonemptyId(id) && !isProposed(id);
 
 /**
  * The ID of an account `accounts.create` returned for a proposal, checked before it's recorded or
@@ -56,9 +57,10 @@ export function checkRows(rows: readonly ActivityImport[], resolved = false) {
     if (typeof line !== "number" || !Number.isInteger(line)) bug("A row has no line number.");
     if (lines.has(line)) bug(`Line ${line} is in the batch twice.`);
     lines.add(line);
-    if (!row.accountId || !row.sourceRecordId) bug(`Line ${line} has no account or no statement row ID.`);
-    if (records.has(recordOf(row))) bug(`Line ${line} has another row's account and statement row ID.`);
-    records.add(recordOf(row));
+    if (!nonemptyId(row.accountId) || !nonemptyId(row.sourceRecordId)) bug(`Line ${line} has no account or no statement row ID.`);
+    const record = recordOf(row);
+    if (records.has(record)) bug(`Line ${line} has another row's account and statement row ID.`);
+    records.add(record);
     if (resolved && isProposed(row.accountId)) bug(`Line ${line} names a new account that wasn't created.`);
   }
 }
@@ -72,7 +74,7 @@ export interface Approved {
 }
 
 /** A transaction about to be imported: its rows, and the bank entry chosen for its cash. */
-export interface SentPart {
+interface SentPart {
   t: PlannedTransaction;
   rows: readonly ActivityImport[];
   entry?: { row: Pick<ActivityDetails, "id"> };
@@ -85,7 +87,7 @@ function sorted(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, sorted(v)]));
 }
 const sameRow = (a: ActivityImport, b: ActivityImport) =>
-  JSON.stringify(sorted({ ...a, forceImport: undefined })) === JSON.stringify(sorted({ ...b, forceImport: undefined }));
+  a === b || JSON.stringify(sorted({ ...a, forceImport: undefined })) === JSON.stringify(sorted({ ...b, forceImport: undefined }));
 
 /**
  * Checks the transactions about to be imported, before any account is created for them: exactly the
@@ -123,9 +125,9 @@ export function checkParts(
 }
 
 /** A bank entry chosen for a transaction's cash, with the ID approved for it. */
-export interface ChosenEntry {
+interface ChosenEntry<T> {
   t: PlannedTransaction;
-  entry: Pick<ActivityDetails, "id" | "accountId"> | undefined;
+  entry: T | undefined;
   entryId: string | undefined;
 }
 
@@ -134,20 +136,26 @@ export interface ChosenEntry {
  * out of its trade's account, and its bank side the opposite transfer in another account. The entry
  * is in that other account and is the one approved, and no entry is chosen for two transactions.
  */
-export function checkBankEntries(chosen: readonly ChosenEntry[]) {
+export function checkBankEntries<T extends Pick<ActivityDetails, "id" | "accountId">>(
+  chosen: readonly ChosenEntry<T>[], resolved = false,
+): [PlannedTransaction, T][] {
   const used = new Set<string>();
-  for (const { t, entry, entryId } of chosen) {
+  return chosen.map(({ t, entry, entryId }) => {
     const { activity, cash, bank } = t.transaction;
     const where = `The transaction at line ${activity.lineNumber}`;
     if (!cash || !bank || [cash.activityType, bank.activityType].sort().join() !== "TRANSFER_IN,TRANSFER_OUT") {
       bug(`${where} has no transfer in and out for its cash.`);
     }
+    if (!realId(bank.accountId) || !nonemptyId(cash.accountId) || (resolved && !realId(cash.accountId))) {
+      bug(`${where} has a transfer without a real destination account.`);
+    }
     if (cash.accountId !== activity.accountId || bank.accountId === cash.accountId) bug(`${where}'s transfers aren't between its trade's account and another.`);
-    if (!entryId || entry?.id !== entryId) bug(`${where} doesn't go with the bank entry approved for it.`);
+    if (!nonemptyId(entryId) || entry?.id !== entryId) bug(`${where} doesn't go with the bank entry approved for it.`);
     if (entry.accountId !== bank.accountId) bug(`${where}'s bank entry isn't in its bank account.`);
     if (used.has(entry.id)) bug(`${where}'s bank entry is chosen for another transaction too.`);
     used.add(entry.id);
-  }
+    return [t, entry];
+  });
 }
 
 /** An account and a date, as the place a snapshot is saved. */
@@ -160,7 +168,7 @@ const sameChoices = (a: Choices, b: Choices) =>
   sameMap(a.costs, b.costs) && sameMap(a.keep, b.keep) && sameMap(a.replace, b.replace);
 
 /** A holdings save, as `checkSave` checks it. */
-export interface SaveBatch {
+interface SaveBatch {
   /** The plans it saves, in order. */
   plans: readonly AccountPlan[];
   /** The choices it saves each with, by the plan's account ID in the review. */
@@ -202,8 +210,8 @@ export function checkSave({ plans, choices, expected, approved, replaces, saved,
     try {
       payload = snapshotOf(plan, chosen);
       nothing = changesNothing(plan, chosen);
-    } catch (e) {
-      bug(`${which} couldn't be worked out: ${String(e)}`);
+    } catch {
+      bug(`${which} couldn't be worked out.`);
     }
     if (nothing) bug(`${which} changes nothing.`);
     const place = snapshotPlace(accountOf(plan.accountId), plan.date);

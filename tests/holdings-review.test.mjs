@@ -2615,14 +2615,21 @@ test("an account created but not saved into gets the snapshot on Try again, with
   assert.deepEqual(outcomes(result), [["created-1", "saved"]]);
 });
 
-test("retrying a failed snapshot replaces its repaired-price warning and keeps another account's warning", async () => {
+test("retrying a failed snapshot replaces its repaired-price warning, but a stopped retry keeps both warnings", async () => {
   const x = source("X", [holding("ISINX")]);
   const y = source("Y", [holding("ISINY")]);
-  const { run, props, api, asked } = withNewAccounts([x, y]);
+  const { run, props, api, asked, saved, logged } = withNewAccounts([x, y]);
   for (const h of [x.holdings[0], y.holdings[0]]) {
     Object.assign(props.fundChoices[holdingKey(h)].fund, { assetId: h.isin, manual: true, statementPrices: true });
   }
   api.assets.getProfile = async (id) => ({ instrumentSymbol: id, instrumentExchangeMic: "XBOM", quoteMode: "MANUAL" });
+  const create = api.accounts.create;
+  let firstAccount;
+  api.accounts.create = async (payload) => {
+    const account = await create(payload);
+    firstAccount ??= account;
+    return account;
+  };
   let fail = true;
   const save = api.snapshots.save;
   api.snapshots.save = async (...args) => {
@@ -2645,13 +2652,28 @@ test("retrying a failed snapshot replaces its repaired-price warning and keeps a
   let result = find(run, "HoldingsResult");
   assert.deepEqual(outcomes(result), [["created-1", "failed"], ["created-2", "saved"]]);
   assert.deepEqual(result.result.unfinished.map((f) => [f.accountId, f.what]), [["created-1", "price"], ["created-2", "price"]]);
+  const waiting = result.result.accounts[0].key;
+  const pendingPrices = result.result.unfinished;
+  // Simulate a bad mapping after the initial save so the final destination check must catch it.
+  firstAccount.id = "created-2";
+  result.onRetryAccount(waiting);
+  await run.flush();
+  result = find(run, "HoldingsResult");
+  assert.ok(stoppedShown(run));
+  assert.match(logged.at(-1), /Saving stopped: PlanBug: A snapshot was about to be saved where another goes/);
+  assert.deepEqual(saved, [{ accountId: "created-2", holdings: 1 }]);
+  assert.deepEqual(outcomes(result), [["created-1", "failed"], ["created-2", "saved"]]);
+  assert.deepEqual(result.result.unfinished, pendingPrices);
+
+  firstAccount.id = "created-1";
   fail = false;
-  result.onRetryAccount(result.result.accounts[0].key);
+  result.onRetryAccount(waiting);
   await run.flush();
   result = find(run, "HoldingsResult");
   assert.deepEqual(asked.map((a) => a.name), ["NSDL Demat", "Y demat"]);
   assert.deepEqual(repaired, ["ISINX"]);
   assert.deepEqual(outcomes(result), [["created-1", "saved"], ["created-2", "saved"]]);
+  assert.equal(stoppedShown(run), false);
   assert.deepEqual(result.result.unfinished.map((f) => [f.accountId, f.what, !!f.done]), [["created-2", "price", false]]);
   // The other account's price is retried on its own.
   result.onRetryUnfinished(result.result.unfinished[0]);
@@ -4158,6 +4180,7 @@ for (const kept of [false, true]) {
     if (!kept) props.accountChoices[sourceKey(y)] = "B";
     const asked = [];
     api.accounts = { create: async (payload) => (asked.push(payload.name), { id: kept ? "A" : "B", ...payload, isArchived: false }) };
+    props.onCreated = () => {};
     await run.flush();
     find(run, "SaveTo").onChange(sourceKey(x), proposedId(sourceKey(x)));
     await run.flush();

@@ -58,6 +58,7 @@ test("each row of a batch has its own line number, and its own statement row ID 
   fails(() => checkRows([...rows, { ...rows[0], lineNumber: 9 }]), /^Line 9 has another row's account and statement row ID\.$/);
   fails(() => checkRows([{ ...rows[0], lineNumber: undefined }]), /no line number/);
   fails(() => checkRows([{ ...rows[0], sourceRecordId: undefined }]), /no account or no statement row ID/);
+  fails(() => checkRows([{ ...rows[0], sourceRecordId: " " }]), /no account or no statement row ID/);
   fails(() => checkRows([{ ...rows[0], accountId: "" }]), /no account or no statement row ID/);
   // Equal values with their own IDs are fine, and so is one statement row's ID in two accounts.
   checkRows([rows[0], { ...rows[0], lineNumber: 9, sourceRecordId: "statement-row-9" }]);
@@ -155,8 +156,15 @@ test("a bank entry goes with one transaction's cash, between its trade's account
   fails(() => checkBankEntries([...chosen(banked), ...chosen(other)]), /line 20's bank entry is chosen for another transaction too/);
 
   // With accounts resolved, a new fund account's created ID stays apart from the bank's.
+  const proposal = proposedId("pan:x");
+  const proposed = purchase(10, { bank: "bank-1", fund: proposal });
+  assert.deepEqual(checkBankEntries(chosen(proposed)), [[proposed, entry]]);
+  fails(() => checkBankEntries(chosen(proposed), true), /transfer without a real destination account/);
+  for (const accountId of ["", proposal]) {
+    fails(() => checkBankEntries(chosen(legs({}, { accountId }), { entry: { ...entry, accountId } })), /transfer without a real destination account/);
+  }
   const created = purchase(10, { bank: "bank-1", fund: "created-1" });
-  checkBankEntries(chosen(created));
+  checkBankEntries(chosen(created), true);
 });
 
 // Holdings plans: demat accounts holding 100 of S, each going to an account, which may hold T.
@@ -201,13 +209,18 @@ test("a holdings save is checked before anything is written, and gives each plan
   fails(() => checkSave(batch([a, b], { saved: new Set(["B"]) })), /^Snapshot 2 of 2 was saved already\.$/);
   // No choices, or other choices than approved.
   fails(() => checkSave(batch([a, b], { choices: new Map([["A", noChoices()]]) })), /^Snapshot 2 of 2 has no choices\.$/);
-  for (const other of [{ ...noChoices(), flipped: new Set(["x"]) }, { ...noChoices(), costs: new Map([["x", "5"]]) }, { ...noChoices(), keep: new Map([["x", true]]) }]) {
+  for (const other of [
+    { ...noChoices(), flipped: new Set(["x"]) },
+    { ...noChoices(), costs: new Map([["x", "5"]]) },
+    { ...noChoices(), keep: new Map([["x", true]]) },
+    { ...noChoices(), replace: new Map([["x", true]]) },
+  ]) {
     fails(() => checkSave(batch([a, b], { choices: new Map([["A", noChoices()], ["B", other]]) })), /^Snapshot 2 of 2 isn't saved with the choices approved\.$/);
   }
   fails(() => checkSave(batch([a, b], { approved: new Map([["A", noChoices()]]) })), /Snapshot 2 of 2 isn't saved with the choices approved/);
   // A snapshot that can't be worked out.
   const broken = { ...b, positions: b.positions.map((p) => ({ ...p, asset: undefined })) };
-  fails(() => checkSave(batch([a, broken])), /^Snapshot 2 of 2 couldn't be worked out: TypeError/);
+  fails(() => checkSave(batch([a, broken])), /^Snapshot 2 of 2 couldn't be worked out\.$/);
 });
 
 test("a save that replaces holdings saved on its date needs the user's Replace answer, kept for a retry", () => {

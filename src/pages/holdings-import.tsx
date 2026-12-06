@@ -1722,9 +1722,9 @@ export function HoldingsImport({
    * what an earlier save left in one account, for its Try again: it creates the account if it wasn't,
    * never one that was, and saves its snapshot.
    */
-  const runSave = async (again?: Pending) => {
+  const runSave = async (again?: { key: string; batch: Pending }) => {
     // An account whose saved holdings are kept isn't saved, nor one where saving changes nothing.
-    const run: Pending | null = again ?? (current && {
+    const run: Pending | null = again?.batch ?? (current && {
       plans: toSave,
       choices: new Map(toSave.map((plan) => [plan.accountId, choicesFor(plan.accountId, plan)])),
       // The statement's price for each manual-priced asset any account's snapshot lists.
@@ -1748,35 +1748,41 @@ export function HoldingsImport({
     setNotCreated([]);
     setStopped(false);
     // A retry keeps what was saved, and replaces what it tries again.
-    const before = again && result ? result : undefined;
+    const before = again ? result : undefined;
+    const pending = before?.pending;
     /** The account a plan goes to, as far as it's known: the one created for a proposal, once it is. */
     const accountOf = (accountId: string) => created.current.get(accountId)?.id ?? accountId;
     // Before anything is written: what's saved is what was approved, from the review or for a retry
     // from what the save it goes on with left, with the snapshots it saves.
     let snapshots: ReturnType<typeof checkSave>;
     try {
+      const expected = again ? (pending?.plans ?? []).filter((plan) => plan.accountId === again.key) : toSave;
+      if (again && expected.length !== 1) throw new PlanBug("The account retry has no single approved snapshot.");
       snapshots = checkSave({
         plans: run.plans,
         choices: run.choices,
-        expected: again ? (before?.pending?.plans ?? []).filter((plan) => run.plans.includes(plan)) : toSave,
-        approved: again ? before?.pending?.choices ?? new Map() : new Map(toSave.map((plan) => [plan.accountId, choicesFor(plan.accountId, plan)])),
-        replaces: again ? (plan) => !!before?.pending?.replacing.has(plan.accountId) : (plan) => sameDate.get(plan.accountId) === false,
+        expected,
+        approved: pending?.choices ?? new Map(toSave.map((plan) => [plan.accountId, choicesFor(plan.accountId, plan)])),
+        replaces: (plan) => pending ? pending.replacing.has(plan.accountId) : sameDate.get(plan.accountId) === false,
         saved: before?.savedPlans ?? new Set(),
         accountOf,
       });
     } catch (e) {
       api.logger.error(`Nothing was saved: ${String(e)}`);
-      setStopped(true);
       setBusy("");
-      announce(PLAN_BUG);
-      focusSoon(before ? ids.stopped : ids.notCreated, false, pressed);
+      if (e instanceof PlanBug) {
+        setStopped(true);
+        announce(PLAN_BUG);
+        focusSoon(before ? ids.stopped : ids.notCreated, false, pressed);
+      } else {
+        api.toast.error(CANT_PLAN);
+      }
       return;
     }
     const retried = new Set(run.plans.map((plan) => plan.accountId));
-    const inRetried = (accountId: string) => run.plans.some((plan) => (created.current.get(plan.accountId)?.id ?? plan.accountId) === accountId);
     const outcomes = new Map((before?.saved.accounts ?? []).map((a) => [a.key, a]));
-    const unfinished = (before?.saved.unfinished ?? []).filter((u) => !inRetried(u.accountId));
-    const history = (before?.saved.history ?? []).filter((h) => !inRetried(h.accountId));
+    let unfinished = [...(before?.saved.unfinished ?? [])];
+    let history = [...(before?.saved.history ?? [])];
     const savedPlans = new Set(before?.savedPlans ?? []);
     const savedPlaces = new Set(before?.savedPlaces ?? []);
     let bug = false;
@@ -1837,10 +1843,14 @@ export function HoldingsImport({
         // Right before saving: a real account, where no other plan of the review goes, as far as its
         // account is known, and where the user didn't keep the holdings, nor this review saved them.
         checkSnapshotPlace(accountId, plan.date, [
-          ...run.selected.filter((p) => p !== plan).map((p) => snapshotPlace(accountOf(p.accountId), p.date)),
-          ...run.keptPlaces,
+          ...(pending ?? run).selected.filter((p) => p !== plan).map((p) => snapshotPlace(accountOf(p.accountId), p.date)),
+          ...(pending ?? run).keptPlaces,
           ...savedPlaces,
         ]);
+        if (before) {
+          unfinished = unfinished.filter((u) => u.accountId !== accountId);
+          history = history.filter((h) => h.accountId !== accountId);
+        }
         try {
           await api.snapshots.save(accountId, positions, cash, plan.date);
           savedPlans.add(plan.accountId);
@@ -1887,12 +1897,14 @@ export function HoldingsImport({
       bug = e instanceof PlanBug;
       for (const plan of run.plans.filter((p) => !done.has(p))) {
         left.push(plan);
-        outcomes.set(plan.accountId, {
+        const previous = outcomes.get(plan.accountId);
+        outcomes.set(plan.accountId, previous ? { ...previous, accountId: previous.accountId ?? created.current.get(plan.accountId)?.id, state: "failed" } : {
           key: plan.accountId, accountId: created.current.get(plan.accountId)?.id, name: accountName(plan.accountId),
           isNew: isProposed(plan.accountId), date: plan.date, holdings: plan.positions.filter((p) => p.lines.length && !p.misread).length, state: "failed",
         });
       }
     } finally {
+      setBusy("");
       // The accounts it created join the page's, and the choices that pointed at them now name them.
       if (made.length) onCreated(made);
       if (nowRemembered.length) {
@@ -1914,7 +1926,7 @@ export function HoldingsImport({
           savedPlaces,
           tracked: run.tracked,
           conflicts: run.warnings.filter((w) => savedPlans.has(w.accountId)),
-          pending: stillLeft.length ? { ...run, plans: stillLeft } : undefined,
+          pending: stillLeft.length ? { ...(pending ?? run), plans: stillLeft } : undefined,
           kept: run.kept,
           doubles: run.doubles,
         });
@@ -1924,8 +1936,8 @@ export function HoldingsImport({
           announce([
             ...(bug ? [PLAN_BUG] : []),
             outcome.state === "saved" ? accountWords(outcome) : `The holdings in ${outcome.name} still weren't saved. Try again.`,
-            ...unfinished.filter((u) => inRetried(u.accountId)).map((u) => `${unfinishedWords(u)} ${u.what === "price" ? "Retry saving the price." : "Retry saving the details."}`),
-            ...(history.some((h) => inRetried(h.accountId)) ? ["Holdings saved, but the import history couldn't be saved. The next import may not know which holdings this statement added. Try again to save the import history."] : []),
+            ...unfinished.filter((u) => u.accountId === outcome.accountId).map((u) => `${unfinishedWords(u)} ${u.what === "price" ? "Retry saving the price." : "Retry saving the details."}`),
+            ...(history.some((h) => h.accountId === outcome.accountId) ? ["Holdings saved, but the import history couldn't be saved. The next import may not know which holdings this statement added. Try again to save the import history."] : []),
           ].join(" "));
           if (!bug) focusSoon(resultIds(id("result")).account(outcome.key), false, pressed);
         } else {
@@ -1942,7 +1954,6 @@ export function HoldingsImport({
       for (const key of [QueryKeys.HOLDINGS, QueryKeys.SNAPSHOTS, QueryKeys.ACCOUNTS, QueryKeys.PORTFOLIO_SUMMARY, QueryKeys.HISTORY_VALUATION]) {
         invalidateQueries(api, key);
       }
-      setBusy("");
     }
   };
 
@@ -1989,7 +2000,7 @@ export function HoldingsImport({
   const retryAccount = (key: string) => {
     const pending = result?.pending;
     const plan = pending?.plans.find((p) => p.accountId === key);
-    if (pending && plan) start(api.logger, runSave({ ...pending, plans: [plan] }));
+    if (pending && plan) start(api.logger, runSave({ key, batch: { ...pending, plans: [plan] } }));
   };
 
   const review = (accountId: string) => {

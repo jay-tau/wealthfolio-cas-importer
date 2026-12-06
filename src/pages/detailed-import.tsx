@@ -1819,7 +1819,7 @@ export function DetailedImport({
         // The rows as sent, with each new account's ID, and the bank entries their cash goes to.
         checkRows(sent, true);
         entries = new Map(ready.flatMap((p) => (p.entry ? [[p, p.entry] as const] : [])));
-        checkBankEntries([...entries].map(([p, entry]) => ({ t: transactionInCreated(p.t), entry: entry.row, entryId: approval.approved.get(p.t)?.entryId })));
+        checkBankEntries([...entries].map(([p, entry]) => ({ t: transactionInCreated(p.t), entry: entry.row, entryId: approval.approved.get(p.t)?.entryId })), true);
         result = await api.activities.import(sent);
         if (result.summary.success) break;
         api.logger.error(`Wealthfolio didn't import the transactions: ${(result.summary as { errorMessage?: string }).errorMessage ?? "no reason given"}`);
@@ -1962,8 +1962,10 @@ export function DetailedImport({
       };
       // Re-read what the user accepted, even when revisiting refreshed the plan behind the receipt.
       const approved = new Map(checks.flatMap((c) => answerOf(c)?.linked ? [...answerOf(c)!.shown] : []));
-      const chosen = sentPlan.filter(reused).map((t): [PlannedTransaction, ActivityDetails] => [t, approved.get(matches.get(t)!.id)!.entry]);
-      checkBankEntries(chosen.map(([t, entry]) => ({ t, entry, entryId: approval.approved.get(t)?.entryId })));
+      const chosen = checkBankEntries(sentPlan.filter(reused).map((t) => {
+        const entryId = approval.approved.get(t)?.entryId;
+        return { t, entry: entryId === undefined ? undefined : approved.get(entryId)?.entry, entryId };
+      }));
       const shownFacts = new Map([...approved].map(([entryId, shown]) => [entryId, shown.facts]));
       let checked: Awaited<ReturnType<typeof recheckEntries>>;
       try {
@@ -2103,8 +2105,8 @@ export function DetailedImport({
         excluded,
       };
       // The bank entries chosen are read again, as before the first import.
-      const linking = sending.filter((p) => p.entry).map((p): [PlannedTransaction, ActivityDetails] => [p.t, p.entry!.row]);
-      checkBankEntries(linking.map(([t, entry]) => ({ t, entry, entryId: state.approved.get(t)?.entryId })));
+      const entryChecks = sending.map(({ t, entry }) => ({ t, entry: entry?.row, entryId: state.approved.get(t)?.entryId }));
+      const linking = checkBankEntries(entryChecks.filter(({ entry, entryId }) => entry || entryId !== undefined));
       if (linking.length) {
         let latest: Awaited<ReturnType<typeof recheckEntries>>;
         try {
@@ -2118,9 +2120,12 @@ export function DetailedImport({
           setError("A bank entry you chose changed since the import, so nothing more was imported. Read the statement again to review it.");
           return;
         }
-        for (const p of sending.filter((p) => p.entry)) {
-          const row = latest.current.get(p.t)!;
-          p.entry = { row, facts: latest.facts.get(row.id)! };
+        const refreshed = new Map(checkBankEntries(linking.map(([t]) => ({
+          t, entry: latest.current.get(t), entryId: state.approved.get(t)?.entryId,
+        }))));
+        for (const p of sending) {
+          const row = refreshed.get(p.t);
+          if (row) p.entry = { row, facts: latest.facts.get(row.id)! };
         }
       }
       const run = await sendParts(sending, approval, made, remembered, state.timeZone, key);
