@@ -1,6 +1,7 @@
-// Generated checks of exact decimal math, counts and quantities in words, and the names the Review
-// screen shows, with Hegel. Each property runs 50 made-up cases of bounded size. The expected
-// results come from the generated inputs, using digits and BigInt for the decimal checks.
+// Generated checks of exact decimal math, counts and quantities in words, the names the Review
+// screen shows, and the rows a detailed statement maps to, with Hegel. Each property runs 50
+// made-up cases of bounded size. The expected results come from the generated inputs, using digits
+// and BigInt for the decimal checks.
 //
 // For a failing generated case, Hegel prints a shrunk example and a token. To replay it, run the
 // property through the Hegel builder with the token for now, as in
@@ -8,10 +9,15 @@
 // and rerun `node --test tests/hegel-properties.test.mjs`. Once the bug is fixed, the replay throws
 // DidNotReproduceError: put `hegel.test(…, SETTINGS)` back.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { add, cmp, dec, div, format, step, sub } from "../src/cas/decimal.ts";
+import { abs, add, cmp, dec, div, format, step, sub } from "../src/cas/decimal.ts";
+import { readHoldings } from "../src/cas/holdings.ts";
+import { mapStatement } from "../src/cas/mapping.ts";
+import { rowsOf } from "../src/cas/plan.ts";
+import { rowUnits } from "../src/cas/review.ts";
 import { readableName } from "../src/lib/fund-name.ts";
 import { nameNumber } from "../src/lib/name-number.ts";
 import { plural } from "../src/lib/plural.ts";
@@ -233,4 +239,225 @@ test("nameNumber numbers each name that repeats with whitespace collapsed, by it
     rows.forEach((i, row) => {
       assert.equal(nameNumber(items, row, noun), copies[i] > 1 ? `, ${noun} ${row + 1}` : "", JSON.stringify(items));
     });
+  }, SETTINGS));
+
+const DETAILED = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
+const SUMMARY = JSON.parse(await readFile("tests/fixtures/made-up-sequence-summary.json", "utf8"));
+// The made-up statement's first fund in each of its first two folios, both with an ISIN.
+const FUNDS = DETAILED.folios.slice(0, 2).map(({ schemes: [scheme], ...folio }) => ({ folio, scheme }));
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const NO_UNITS = { n: 0n, scale: 3 };
+
+/** `2025-03-31` as casparser prints a statement's period: `31-Mar-2025`. */
+const statementDate = (day) => `${day.slice(8)}-${MONTHS[Number(day.slice(5, 7)) - 1]}-${day.slice(0, 4)}`;
+/** The day `days` after `day`, both like `2025-03-31`. */
+const dayAfter = (day, days) => new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
+
+/** A decimal with all of its decimals, as a statement prints it: `-12.500`. Its scale is at least 1. */
+function printed({ n, scale }) {
+  const digits = (n < 0n ? -n : n).toString().padStart(scale + 1, "0");
+  return `${n < 0n ? "-" : ""}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
+}
+
+const FOLIO_MIN = 10_000_000;
+const FOLIO_MAX = 999_999_999;
+const PURCHASE_CHOICES = 10_000 * 999;
+
+// Draw from one fewer integer and skip the excluded value without rejecting the draw.
+function drawOther(tc, minValue, maxValue, excluded, label) {
+  const n = tc.draw(gs.integers({ minValue, maxValue: maxValue - 1 }), label);
+  return n < excluded ? n : n + 1;
+}
+
+// Ranks 1, 2, … map to 1, …, 999, 1001, …, skipping whole units.
+const fractionalThousandths = (rank) => rank + Math.floor((rank - 1) / 999);
+// A NAV with four decimals, from 1 to 1,000.
+const NAV = gs.integers({ minValue: 10_000, maxValue: 10_000_000 }).map((n) => ({ n: BigInt(n), scale: 4 }));
+
+// Compute the fixture and expected amounts independently of the mapper's multiplication.
+const valueAt = (units, nav) => ({ n: units.n * nav.n, scale: units.scale + nav.scale });
+
+/**
+ * The rows of a made-up detailed CAMS statement: two folios with distinct numbers and one fund each,
+ * starting at zero units. On one day each fund has purchases at that day's NAV, two with different
+ * units in the first; on the next day the first fund, and maybe the second, redeems part of its
+ * units. All purchases precede redemptions. There are no charges, reversals, or equal rows to
+ * make matching or IDs depend on row order.
+ */
+function drawLedger(tc) {
+  const day = dayAfter("2020-01-01", tc.draw(gs.integers({ minValue: 0, maxValue: 3650 }), "day"));
+  const next = dayAfter(day, 1);
+  const number = tc.draw(gs.integers({ minValue: FOLIO_MIN, maxValue: FOLIO_MAX }), "folio");
+  const numbers = [number, drawOther(tc, FOLIO_MIN, FOLIO_MAX, number, "other folio")];
+  const funds = FUNDS.map(({ folio, scheme }, i) => {
+    const first = tc.draw(gs.integers({ minValue: 1, maxValue: PURCHASE_CHOICES }), "units");
+    const ranks = i ? [first] : [first, drawOther(tc, 1, PURCHASE_CHOICES, first, "other units")];
+    const nav = tc.draw(NAV, "nav");
+    // Purchase from 1.001 to 10,000.999 units, with a nonzero fraction.
+    const rows = ranks.map((rank) => ({ date: day, units: { n: BigInt(1000 + fractionalThousandths(rank)), scale: 3 }, nav }));
+    if (!i || tc.draw(gs.booleans(), "redeems")) {
+      // Leave at least one thousandth held, and skip each whole unit below that limit.
+      const limit = Number(rows.reduce((held, { units }) => held + units.n, 0n)) - 1;
+      const rank = tc.draw(gs.integers({ minValue: 1, maxValue: limit - Math.floor(limit / 1000) }), "sold");
+      rows.push({ date: next, units: { n: -BigInt(fractionalThousandths(rank)), scale: 3 }, nav: tc.draw(NAV, "next nav") });
+    }
+    return { folio: { ...folio, folio: String(numbers[i]) }, scheme, rows, lastNav: rows.at(-1).nav };
+  });
+  const from = dayAfter(day, -tc.draw(gs.integers({ minValue: 0, maxValue: 31 }), "days before"));
+  const to = dayAfter(next, tc.draw(gs.integers({ minValue: 0, maxValue: 31 }), "days after"));
+  return { day, next, from, to, funds };
+}
+
+/**
+ * The detailed statement from `from` to `to` of each fund's rows, in their order, with running
+ * balances from its folio's units in `opening`, or zero, and its last NAV for its valuation.
+ */
+function detailed(funds, from, to, opening = new Map()) {
+  return {
+    ...DETAILED,
+    statement_period: { from: statementDate(from), to: statementDate(to) },
+    folios: funds.map(({ folio, scheme, rows, lastNav }) => {
+      const open = opening.get(folio.folio) ?? NO_UNITS;
+      let balance = open;
+      const transactions = rows.map((row) => {
+        balance = add(balance, row.units);
+        const bought = row.units.n > 0n;
+        return {
+          date: row.date,
+          description: bought ? "Purchase" : "Redemption",
+          amount: printed(valueAt(row.units, row.nav)),
+          units: printed(row.units),
+          nav: printed(row.nav),
+          balance: printed(balance),
+          type: bought ? "PURCHASE" : "REDEMPTION",
+          dividend_rate: null,
+          gift_folio: null,
+        };
+      });
+      const close = printed(balance);
+      const last = rows.at(-1)?.nav ?? lastNav;
+      const valuation = { date: to, nav: printed(last), cost: null, value: printed(valueAt(balance, last)) };
+      return { ...folio, schemes: [{ ...scheme, open: printed(open), close, close_calculated: close, valuation, transactions }] };
+    }),
+  };
+}
+
+/** A summary statement on `data`'s closing date, shaped like the made-up one, with each fund's closing units and valuation. */
+function summaryOf(data) {
+  const { schemes: [shape], ...folioShape } = SUMMARY.folios[0];
+  const { to } = data.statement_period;
+  return {
+    ...SUMMARY,
+    investor_info: data.investor_info,
+    statement_period: { from: to, to },
+    folios: data.folios.map(({ folio, amc, schemes }) => ({
+      ...folioShape,
+      folio,
+      amc,
+      schemes: schemes.map(({ scheme, rta_code, rta, isin, close, valuation }) =>
+        ({ ...shape, scheme, rta_code, rta, isin, open: close, close, close_calculated: close, valuation })),
+    })),
+  };
+}
+
+const accountOf = (folio) => `account-${folio}`;
+
+/** The rows `mapStatement` sends to the import: each folio in its own account, its fund's ISIN as the asset, no bank account. */
+const mappedRows = (data, openingCovered = false) =>
+  rowsOf(mapStatement(data, {
+    target: (folio, scheme) => ({
+      accountId: accountOf(folio.folio),
+      asset: { symbol: scheme.isin, quoteCcy: "INR", instrumentType: "MUTUALFUND" },
+      openingCovered,
+    }),
+    alreadyImported: () => false,
+  }));
+
+/** Put projected rows and holdings in a fixed order. */
+const sorted = (items) => items.map((item) => [JSON.stringify(item), item]).sort(([a], [b]) => order(a, b)).map(([, item]) => item);
+/** Compare full rows in ID order, leaving out the line numbers. */
+const unordered = (rows) => rows.map(({ lineNumber: _, ...row }) => row)
+  .sort((a, b) => order(a.sourceRecordId, b.sourceRecordId));
+
+function assertIds(rows) {
+  const ids = rows.map((row) => row.sourceRecordId);
+  for (const id of ids) assert.ok(typeof id === "string" && id !== "", `row ID ${JSON.stringify(id)}`);
+  assert.equal(new Set(ids).size, ids.length, "Two rows have the same ID");
+}
+
+const TRADES = new Set(["BUY", "SELL"]);
+
+/**
+ * Exactly one BUY and DEPOSIT for each purchase and one SELL and WITHDRAWAL for each redemption, in
+ * its folio's account on its day for its amount, the trade with its fund and units; and present,
+ * distinct row IDs.
+ */
+function assertRows(rows, funds) {
+  const expected = funds.flatMap(({ folio, scheme, rows: ledger }) =>
+    ledger.flatMap(({ date, units, nav }) => {
+      const bought = units.n > 0n;
+      const cash = { activityType: bought ? "DEPOSIT" : "WITHDRAWAL", accountId: accountOf(folio.folio), date, amount: format(abs(valueAt(units, nav))) };
+      return [{ ...cash, activityType: bought ? "BUY" : "SELL", symbol: scheme.isin, quantity: format(abs(units)) }, cash];
+    }));
+  const actual = rows.map(({ activityType, accountId, date, amount, symbol, quantity }) => ({
+    activityType,
+    accountId,
+    date,
+    amount: format(dec(String(amount))),
+    ...(TRADES.has(activityType) && { symbol, quantity: format(dec(String(quantity))) }),
+  }));
+  assert.deepEqual(sorted(actual), sorted(expected));
+  assertIds(rows);
+}
+
+test("mapStatement maps the same rows with the folios, or a fund's purchases on a day, in another order", () =>
+  hegel.test((tc) => {
+    const { funds, from, to } = drawLedger(tc);
+    const rows = mappedRows(detailed(funds, from, to));
+    assertRows(rows, funds);
+    const [first, ...others] = funds;
+    const [a, b, ...later] = first.rows;
+    for (const variant of [[...funds].reverse(), [{ ...first, rows: [b, a, ...later] }, ...others]]) {
+      const reordered = mappedRows(detailed(variant, from, to));
+      assertRows(reordered, variant);
+      assert.deepEqual(unordered(reordered), unordered(rows));
+    }
+  }, SETTINGS));
+
+test("mapStatement maps a statement split between its two days to the whole statement's rows", () =>
+  hegel.test((tc) => {
+    const { day, next, from, to, funds } = drawLedger(tc);
+    const whole = mappedRows(detailed(funds, from, to));
+    assertRows(whole, funds);
+    const before = funds.map((fund) => ({ ...fund, rows: fund.rows.filter((row) => row.date === day) }));
+    const after = funds.map((fund) => ({ ...fund, rows: fund.rows.filter((row) => row.date === next) }));
+    const first = detailed(before, from, day);
+    // The second part opens with the first's closing units, which Wealthfolio has once the first is imported.
+    const opening = new Map(first.folios.map(({ folio, schemes: [scheme] }) => [folio, dec(scheme.close)]));
+    const parts = [mappedRows(first), mappedRows(detailed(after, next, to, opening), true)];
+    assertRows(parts[0], before);
+    assertRows(parts[1], after);
+    const combined = parts.flat();
+    assertIds(combined);
+    assert.deepEqual(unordered(combined), unordered(whole));
+  }, SETTINGS));
+
+test("a summary on the same closing date holds, in each folio and fund, the units the detailed rows add up to", () =>
+  hegel.test((tc) => {
+    const { funds, from, to } = drawLedger(tc);
+    const data = detailed(funds, from, to);
+    const net = new Map();
+    for (const row of mappedRows(data)) {
+      const units = rowUnits(row);
+      if (!units) continue;
+      const key = JSON.stringify([row.metadata.folio, row.symbol]);
+      net.set(key, add(net.get(key) ?? NO_UNITS, units));
+    }
+    const expected = [...net].map(([key, units]) => [...JSON.parse(key), format(units)]);
+    const holdings = readHoldings(summaryOf(data));
+    assert.equal(holdings.date, to);
+    // A summary folio's source ID is `folio|<number>|amc:<fund house>`.
+    const held = holdings.sources.flatMap((source) =>
+      source.holdings.map(({ isin, units }) => [source.id.split("|")[1], isin, format(dec(units))]));
+    assert.deepEqual(sorted(held), sorted(expected));
   }, SETTINGS));
