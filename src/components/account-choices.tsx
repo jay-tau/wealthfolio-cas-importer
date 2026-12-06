@@ -22,20 +22,20 @@ const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.
 
 /**
  * Why a remembered account is ignored. `mode` finishes "which …" for one that tracks the wrong
- * thing, unless the account's own `why` says something else.
+ * thing, unless the account's own `why` says something else. Its `id` describes the select it's under.
  */
-export function ChooseAgain({ ignored, mode }: { ignored: Ignored | undefined; mode: string }) {
+export function ChooseAgain({ id, ignored, mode }: { id: string; ignored: Ignored | undefined; mode: string }) {
   if (!ignored) return null;
   if (ignored.under) {
     const choices = list(ignored.under.map(({ name, choice }) => `${choice} for ${name}`));
-    return <p className="text-muted-foreground w-full text-sm">Chosen before under this fund house's names: {choices}, so choose again.</p>;
+    return <p id={id} className="text-muted-foreground w-full text-sm">Chosen before under this fund house's names: {choices}, so choose again.</p>;
   }
   const reason = [ignored.state && `is ${ignored.state} in Wealthfolio`, ignored.why].filter(Boolean).join(" and ");
   const account =
     ignored.name === undefined
       ? "an account that's no longer available"
       : `${ignored.name}, which ${reason || mode}`;
-  return <p className="text-muted-foreground w-full text-sm">Chosen before: {account}, so choose again.</p>;
+  return <p id={id} className="text-muted-foreground w-full text-sm">Chosen before: {account}, so choose again.</p>;
 }
 
 /**

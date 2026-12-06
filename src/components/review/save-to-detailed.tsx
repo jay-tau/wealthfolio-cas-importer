@@ -101,29 +101,41 @@ export function SaveToDetailed({
       Save to
     </h3>
   );
-  const why = (key: string, mode: string) => (
-    <>
-      <ChooseAgain ignored={ignored[key]} mode={mode} />
-      {formerNames[key] && <p className="text-muted-foreground w-full text-sm">Chosen before, when this fund house was {formerNames[key]}.</p>}
-    </>
-  );
+  const chosenBefore = (key: string, mode: string, prefix: string) => {
+    const again = `${prefix}-again`;
+    const former = formerNames[key] ? `${prefix}-former` : undefined;
+    return {
+      ids: [ignored[key] ? again : undefined, former],
+      lines: (
+        <>
+          <ChooseAgain id={again} ignored={ignored[key]} mode={mode} />
+          {former && <p id={former} className="text-muted-foreground w-full text-sm">Chosen before, when this fund house was {formerNames[key]}.</p>}
+        </>
+      ),
+    };
+  };
   const conflict = (key: string) =>
     conflicts.has(key) && (
       <p className="text-destructive w-full text-sm">
         This is also the account for the funds, and cash can't move from an account to itself. Choose another account, or None.
       </p>
     );
-  const bankChoice = (key: string, label: ReactNode, select: (hint: string) => ReactNode) => {
-    const hint = `${partId}-${key}-hint`;
+  // What numbers the accounts the screen names, read with each select whose list numbers one.
+  const noteId = `${partId}-numbered`;
+  const fundsDescribedBy = numbers(funds, labels) ? noteId : undefined;
+  const bankDescribedBy = numbers(targets, labels) ? noteId : undefined;
+  const bankChoice = (key: string, prefix: string, label: ReactNode, select: (describedBy: string | undefined) => ReactNode) => {
+    const hint = `${prefix}-hint`;
+    const before = chosenBefore(key, NOT_TRANSFERS, prefix);
     return (
       <div className="grid gap-1">
         <div className="flex flex-wrap items-center gap-3">
           <Label htmlFor={key} className="font-normal">
             {label}
           </Label>
-          {select(hint)}
+          {select(described(hint, bankDescribedBy, ...before.ids))}
         </div>
-        {why(key, NOT_TRANSFERS)}
+        {before.lines}
         {conflict(key)}
         <p id={hint} className="text-muted-foreground text-xs">
           {BANK_HINT}
@@ -132,10 +144,6 @@ export function SaveToDetailed({
       </div>
     );
   };
-  // What numbers the accounts the screen names, read with each select whose list numbers one.
-  const noteId = `${partId}-numbered`;
-  const fundsDescribedBy = numbers(funds, labels) ? noteId : undefined;
-  const bankDescribedBy = numbers(targets, labels) ? noteId : undefined;
   return (
     <section aria-labelledby={`${partId}-heading`} className="grid gap-3">
       {heading}
@@ -144,8 +152,10 @@ export function SaveToDetailed({
         const account = values[box.key] === LEFT_OUT ? "Don't import" : nameOf(box.key, funds);
         const bank = values[bankKey(box.key)];
         const bankName = bank === "" || bank === NO_BANK ? "None" : nameOf(bankKey(box.key), targets);
-        // A folio under both names of a renamed fund house can share its storage key across boxes.
-        const rememberedId = `${partId}-${index}-remembered`;
+        // Folios under both names of a renamed fund house can share a storage key across boxes or within a PAN box.
+        const boxPrefix = `${partId}-${index}`;
+        const rememberedId = `${boxPrefix}-remembered`;
+        const before = chosenBefore(box.key, NOT_TRANSACTIONS, boxPrefix);
         return (
           <div key={box.key} role="group" aria-labelledby={`${partId}-${box.key}-title`} className="grid gap-3 rounded-lg border p-4">
             <div className="grid gap-1">
@@ -158,7 +168,7 @@ export function SaveToDetailed({
                   accounts={funds}
                   labels={labels}
                   proposed={proposed(box.key)}
-                  describedBy={described(fundsDescribedBy, rememberedId)}
+                  describedBy={described(fundsDescribedBy, ...before.ids, rememberedId)}
                   value={values[box.key]}
                   onChange={(id) => onChange(box.key, id)}
                   leaveOut={LEFT_OUT}
@@ -166,16 +176,17 @@ export function SaveToDetailed({
                 />
               </div>
               {isNew(box.key) && newLine(box.key, box.title)}
-              {why(box.key, NOT_TRANSACTIONS)}
+              {before.lines}
               <RememberedNote id={rememberedId} remembered={remembered.has(box.key)} />
             </div>
             {bankChoice(
               bankKey(box.key),
+              `${boxPrefix}-bank`,
               <>
                 Bank account for purchases and payouts (optional)
                 <span className="sr-only">: {box.title}</span>
               </>,
-              (hint) => (
+              (describedBy) => (
                 <AccountSelect
                   id={bankKey(box.key)}
                   accounts={targets}
@@ -183,7 +194,7 @@ export function SaveToDetailed({
                   value={values[bankKey(box.key)]}
                   onChange={(id) => onChange(bankKey(box.key), id)}
                   inherit={NO_TRANSFERS}
-                  describedBy={described(hint, bankDescribedBy)}
+                  describedBy={describedBy}
                 />
               ),
             )}
@@ -198,8 +209,10 @@ export function SaveToDetailed({
                   id={`${partId}-${box.key}-part`}
                 >
                   <div className="mt-2 grid gap-4 rounded-lg border p-4">
-                    {box.folios.map((folio) => {
+                    {box.folios.map((folio, folioIndex) => {
                       const key = folioKey(folio);
+                      const folioPrefix = `${boxPrefix}-folio-${folioIndex}`;
+                      const folioBefore = chosenBefore(key, NOT_TRANSACTIONS, folioPrefix);
                       return (
                         <div key={key} className="grid gap-2">
                           <div className="grid gap-1">
@@ -213,7 +226,7 @@ export function SaveToDetailed({
                                 accounts={funds}
                                 labels={labels}
                                 proposed={proposed(key)}
-                                describedBy={fundsDescribedBy}
+                                describedBy={described(fundsDescribedBy, ...folioBefore.ids)}
                                 value={values[key]}
                                 onChange={(id) => onChange(key, id)}
                                 inherit={`Same as above${account ? ` (${account})` : ""}`}
@@ -222,14 +235,15 @@ export function SaveToDetailed({
                               />
                             </div>
                             {isNew(key) && newLine(key, folioName(folio))}
-                            {why(key, NOT_TRANSACTIONS)}
+                            {folioBefore.lines}
                           </div>
                           {bankChoice(
                             bankKey(key),
+                            `${folioPrefix}-bank`,
                             <>
                               Bank account<span className="sr-only"> for {folioName(folio)}</span>
                             </>,
-                            (hint) => (
+                            (describedBy) => (
                               <AccountSelect
                                 id={bankKey(key)}
                                 accounts={targets}
@@ -240,7 +254,7 @@ export function SaveToDetailed({
                                 leaveOut={NO_BANK}
                                 leaveOutLabel={NO_TRANSFERS}
                                 leaveOutFirst
-                                describedBy={described(hint, bankDescribedBy)}
+                                describedBy={describedBy}
                               />
                             ),
                           )}

@@ -311,6 +311,18 @@ const runBrowser = async (browser, engine) => {
       });
       assert.deepEqual(found, { text, visible: true, inBox: true, afterSelect: true, beforeOthers: true, readBy: [true] });
     });
+    // The texts a select's description reads, in order (#412).
+    const descriptionOf = (select) => select.evaluate((trigger) => {
+      const choice = trigger.parentElement.parentElement;
+      return (trigger.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => {
+        const line = document.getElementById(id);
+        if (!line) throw new Error(`No description element with id ${id}`);
+        if (line.textContent.startsWith("Chosen before") && line.parentElement !== choice) {
+          throw new Error(`Description ${id} belongs to another account choice`);
+        }
+        return line.textContent;
+      });
+    });
     // A clipped parent can hide overflow without changing the document's scroll width.
     const textFits = timed("textFits", async (locator, what) => {
       const { width, rects } = await locator.evaluate((element) => {
@@ -2115,6 +2127,12 @@ const runBrowser = async (browser, engine) => {
     await readStatement();
     await fundsBox().getByText(chooseAgain("Demat, which tracks holdings. Transactions imported there wouldn't change its holdings"), { exact: true }).waitFor();
     await fundsBox().getByText(chooseAgain("Demat, which tracks holdings. Transfers imported there wouldn't change its cash"), { exact: true }).waitFor();
+    // Each select reads its own line: the funds' before the line on what's remembered, the bank's after its hint.
+    assert.deepEqual((await descriptionOf(fundsSelect())).slice(-2),
+      [chooseAgain("Demat, which tracks holdings. Transactions imported there wouldn't change its holdings"), "Used again for your next statement."]);
+    const bankDescription = await descriptionOf(bankSelect());
+    assert.deepEqual([bankDescription[0], bankDescription.at(-1)],
+      ["Purchases transfer from this account; sales and cash dividends transfer back to it.", chooseAgain("Demat, which tracks holdings. Transfers imported there wouldn't change its cash")]);
     assert.match(await fundsSelect().textContent(), /Choose an account/);
     assert.match(await bankSelect().textContent(), /Choose an account/);
     await dFooter.getByText("1 question left: the account choice before importing.", { exact: true }).waitFor();
@@ -2150,6 +2168,9 @@ const runBrowser = async (browser, engine) => {
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 4);
     for (const select of [folioSelect(fictivaFolio), folioSelect(testbridgeFolio), folioBankSelect(fictivaFolio), folioBankSelect(testbridgeFolio)]) {
       assert.match(await select.textContent(), /Choose an account/);
+    }
+    for (const [select, line] of [[folioSelect(fictivaFolio), hiddenFunds], [folioSelect(testbridgeFolio), missing], [folioBankSelect(fictivaFolio), oldFunds], [folioBankSelect(testbridgeFolio), hiddenFunds]]) {
+      assert.equal((await descriptionOf(select)).at(-1), line);
     }
     assert.match(await fundsSelect().textContent(), /Mutual funds/);
     assert.match(await bankSelect().textContent(), /Savings/);
@@ -3344,6 +3365,9 @@ const runBrowser = async (browser, engine) => {
     await openParts();
     for (const note of [hiddenDemat, oldDemat, missing]) await frame.getByText(note, { exact: true }).waitFor();
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 3);
+    for (const [title, note] of [[nsdlTitle, hiddenDemat], [cdslTitle, oldDemat], [otherFolioTitle, missing]]) {
+      assert.equal((await descriptionOf(sourceSelect(title))).at(-1), note);
+    }
     for (const title of [nsdlTitle, cdslTitle, otherFolioTitle]) assert.match(await sourceSelect(title).textContent(), /Choose an account/);
     assert.match(await sourceSelect(leftOutFolioTitle).textContent(), /Don't save/);
     assert.match(await investorSelect.textContent(), /Fund folios/);
@@ -3415,6 +3439,7 @@ const runBrowser = async (browser, engine) => {
     await readHoldings();
     await answer("PLACEHOLDER PHARMA LIMITED", "skip");
     await frame.getByText(hiddenDemat, { exact: true }).waitFor();
+    assert.deepEqual((await descriptionOf(investorSelect)).slice(-2), [hiddenDemat, "Used again for your next statement."]);
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 1);
     assert.match(await investorSelect.textContent(), /Choose an account/);
     await openParts();
