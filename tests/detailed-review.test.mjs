@@ -936,15 +936,25 @@ const twoNames = (pan) => (d) => {
   const [bandhan, idfc] = d.folios;
   Object.assign(bandhan, { amc: "Bandhan Mutual Fund", PAN: pan });
   Object.assign(idfc, { amc: "IDFC Mutual Fund", folio: bandhan.folio, PAN: pan });
-  for (const scheme of bandhan.schemes) scheme.scheme = scheme.scheme.replace("Fictiva", "Bandhan");
+  for (const scheme of bandhan.schemes) {
+    scheme.scheme = scheme.scheme.replace("Fictiva", "Bandhan");
+    for (const transaction of scheme.transactions) transaction.description = transaction.description.replace("Fictiva", "Bandhan");
+  }
   for (const scheme of idfc.schemes) {
     scheme.scheme = scheme.scheme.replace("Testbridge", "IDFC");
     scheme.rta = "CAMS";
   }
   const liquid = bandhan.schemes.find((s) => s.scheme.includes("Liquid"));
-  Object.assign(idfc.schemes.find((s) => s.scheme.includes("Overnight")), {
+  const formerLiquid = idfc.schemes.find((s) => s.scheme.includes("Overnight"));
+  Object.assign(formerLiquid, {
     scheme: liquid.scheme.replace("Bandhan", "IDFC"), isin: liquid.isin, rta_code: liquid.rta_code,
+    valuation: { ...liquid.valuation, cost: "27282.33", value: "29699.72" },
   });
+  // Keep the old section's units and dates, with prices on the same scale as the Liquid Fund's.
+  const [purchase, stampDuty, , redemption] = formerLiquid.transactions;
+  Object.assign(purchase, { amount: "43997.80", nav: "2674.4757" });
+  stampDuty.amount = "2.20";
+  Object.assign(redemption, { amount: "-18128.31", nav: "2900.5300" });
   return d;
 };
 const RENAMED_ENTRIES = ENTRIES.map((a) => ({ ...a, comment: a.comment.replace("TESTBRIDGE", "IDFC").replace("FICTIVA", "BANDHAN") }));
