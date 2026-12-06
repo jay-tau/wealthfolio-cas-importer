@@ -111,6 +111,7 @@ export function AccountSelect({
   leaveOutLabel = "Leave out",
   leaveOutFirst = false,
   describedBy,
+  invalid = false,
 }: {
   id: string;
   accounts: Account[];
@@ -128,8 +129,10 @@ export function AccountSelect({
   leaveOutLabel?: string;
   /** List leaving it out before the accounts. */
   leaveOutFirst?: boolean;
-  /** The id of a line that says what the choice does. */
+  /** The ids of the lines that say what the choice does, and any problem with it. */
   describedBy?: string;
+  /** The choice can't be used as it is: a line in `describedBy` says why. */
+  invalid?: boolean;
 }) {
   const out = leaveOut ? [{ value: leaveOut, label: leaveOutLabel }] : [];
   const items = [
@@ -152,6 +155,7 @@ export function AccountSelect({
       <SelectTrigger
         id={id}
         aria-describedby={describedBy}
+        aria-invalid={invalid || undefined}
         className="w-fit min-h-input-height py-1.5 whitespace-normal text-start *:data-[slot=select-value]:line-clamp-none"
         style={{ minWidth: "min(18rem, 100%)", height: "auto" }}
       >

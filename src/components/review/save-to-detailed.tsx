@@ -31,6 +31,9 @@ export const NOT_FOR_FUNDS = "is a credit card. Credit cards can't hold fund pur
 export const NO_TRANSFERS = "None: don't add bank transfers";
 /** What a bank account is for, tied to its select. */
 export const BANK_HINT = "Purchases transfer from this account; sales and cash dividends transfer back to it.";
+/** Under a bank choice that's also the funds' account, read with its select last. */
+export const BANK_CONFLICT =
+  "This is also the account for the funds, and cash can't move from an account to itself. Choose another account, or None.";
 
 /** "Fictiva Mutual Fund folio 91234567 / 12" */
 export const folioName = (folio: CasFolio) => `${folio.amc} folio ${folio.folio}`;
@@ -114,29 +117,29 @@ export function SaveToDetailed({
       ),
     };
   };
-  const conflict = (key: string) =>
-    conflicts.has(key) && (
-      <p className="text-destructive w-full text-sm">
-        This is also the account for the funds, and cash can't move from an account to itself. Choose another account, or None.
-      </p>
-    );
   // What numbers the accounts the screen names, read with each select whose list numbers one.
   const noteId = `${partId}-numbered`;
   const fundsDescribedBy = numbers(funds, labels) ? noteId : undefined;
   const bankDescribedBy = numbers(targets, labels) ? noteId : undefined;
-  const bankChoice = (key: string, prefix: string, label: ReactNode, select: (describedBy: string | undefined) => ReactNode) => {
+  /** A bank choice, whose select is described by its hint, any numbered-accounts note and Chosen before lines, then its conflict. */
+  const bankChoice = (key: string, prefix: string, label: ReactNode, select: (choice: { describedBy?: string; invalid: boolean }) => ReactNode) => {
     const hint = `${prefix}-hint`;
     const before = chosenBefore(key, NOT_TRANSFERS, prefix);
+    const conflict = conflicts.has(key) ? `${prefix}-conflict` : undefined;
     return (
       <div className="grid gap-1">
         <div className="flex flex-wrap items-center gap-3">
           <Label htmlFor={key} className="font-normal">
             {label}
           </Label>
-          {select(described(hint, bankDescribedBy, ...before.ids))}
+          {select({ describedBy: described(hint, bankDescribedBy, ...before.ids, conflict), invalid: !!conflict })}
         </div>
         {before.lines}
-        {conflict(key)}
+        {conflict && (
+          <p id={conflict} className="text-destructive w-full text-sm">
+            {BANK_CONFLICT}
+          </p>
+        )}
         <p id={hint} className="text-muted-foreground text-xs">
           {BANK_HINT}
         </p>
@@ -186,7 +189,7 @@ export function SaveToDetailed({
                 Bank account for purchases and payouts (optional)
                 <span className="sr-only">: {box.title}</span>
               </>,
-              (describedBy) => (
+              (choice) => (
                 <AccountSelect
                   id={bankKey(box.key)}
                   accounts={targets}
@@ -194,7 +197,7 @@ export function SaveToDetailed({
                   value={values[bankKey(box.key)]}
                   onChange={(id) => onChange(bankKey(box.key), id)}
                   inherit={NO_TRANSFERS}
-                  describedBy={describedBy}
+                  {...choice}
                 />
               ),
             )}
@@ -243,7 +246,7 @@ export function SaveToDetailed({
                             <>
                               Bank account<span className="sr-only"> for {folioName(folio)}</span>
                             </>,
-                            (describedBy) => (
+                            (choice) => (
                               <AccountSelect
                                 id={bankKey(key)}
                                 accounts={targets}
@@ -254,7 +257,7 @@ export function SaveToDetailed({
                                 leaveOut={NO_BANK}
                                 leaveOutLabel={NO_TRANSFERS}
                                 leaveOutFirst
-                                describedBy={describedBy}
+                                {...choice}
                               />
                             ),
                           )}
