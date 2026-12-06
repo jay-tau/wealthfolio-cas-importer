@@ -716,7 +716,8 @@ const selects = (markup) =>
 const lineText = (markup, id) => {
   const found = [...markup.matchAll(new RegExp(`<\\w+[^>]*\\sid="${id}"`, "g"))];
   assert.equal(found.length, 1, `${found.length} elements with id ${id}`);
-  return elementAt(markup, found[0].index).replace(/<[^>]+>/g, "").replaceAll("&#x27;", "'");
+  // As `text` does: React's text separators go, and tags become spaces rather than nothing.
+  return elementAt(markup, found[0].index).replaceAll("<!-- -->", "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replaceAll("&#x27;", "'");
 };
 /** Check the visible Chosen before lines in order and that each has exactly one reader. */
 const checkChosenBefore = (markup, expected) => {
