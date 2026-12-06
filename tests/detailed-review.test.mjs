@@ -1007,13 +1007,26 @@ test("reopened lookups keep their count and respect focus while the plan still f
   assert.deepEqual(footer(run).slice(0, 2), ["Looking up 1 fund…", planError]);
   assert.equal(await announced(run), "1 result found. Use it to continue.");
 
+  // Release the typed search in the plan's failure callback so the result is queued last.
+  let failRetry;
+  api.activities.getAll = () => new Promise((_, reject) => { failRetry = reject; });
+  find(run, "Footer").go.onClick();
+  searches.setText(item.key, "TYPED AGAIN");
+  await run.flush();
+  searches.search(item);
+  api.logger.error = () => pending.get("TYPED AGAIN").resolve([liquidScheme, switchedResult()]);
+  failRetry(new Error("Activities unavailable"));
+  await run.flush();
+  assert.deepEqual(footer(run).slice(0, 2), ["Looking up 1 fund…", planError]);
+  assert.equal(await announced(run), "2 results found. Choose one to continue.");
+
   document.activeElement = summary;
   pending.get(liquid.isin).resolve([liquidScheme]);
   await run.flush();
   assert.ok(question(liquid), "Change asks for a choice even when AMFI can match the fund");
   assert.deepEqual(headingsFocused, [], "The older lookup no longer owns the focus move");
   assert.equal(footer(run)[0], planError);
-  assert.equal(await announced(run), "1 result found. Use it to continue.");
+  assert.equal(await announced(run), "2 results found. Choose one to continue.");
 });
 
 test("a plan retry that settles with a reopened lookup still returns focus to the bar (#413)", async () => {

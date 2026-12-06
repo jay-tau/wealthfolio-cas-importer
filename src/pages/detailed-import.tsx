@@ -462,7 +462,7 @@ export function DetailedImport({
   const [discard, setDiscard] = useState(false);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   // The plan couldn't be worked out: with the add-on's own explanation, if it has one.
-  const [prepareError, setPrepareError] = useState<{ why: string } | null>(null);
+  const [prepareError, setPrepareError] = useState<{ why: string; message: string; clear: () => boolean } | null>(null);
   const [imported, setImportedState] = useState<Imported | null>(null);
   // The latest result, for Try again, which goes on from it.
   const latestImported = useRef<Imported | null>(null);
@@ -660,7 +660,9 @@ export function DetailedImport({
       (e) => {
         if (run !== latestPrepare.current) return;
         api.logger.error(`Couldn't work out what will be imported: ${String(e)}`);
-        setPrepareError({ why: explanation(e) });
+        const why = explanation(e);
+        const message = `${CANT_PLAN}${why ? ` ${why}` : ""}`;
+        setPrepareError({ why, message, clear: announceWhile(message) });
         settleRetry(false);
       },
     );
@@ -1538,22 +1540,17 @@ export function DetailedImport({
   const lookupText = `Looking up ${plural(lookingUp.length, "fund")}…`;
   // A reopened fund has an answer entry with no choice. More than one can still be looking up.
   const reopenedLookupCount = lookingUp.some((key) => key in answers) ? lookingUp.length : 0;
-  const lookupAnnouncement = useRef<{ count: number; error: typeof prepareError; clear: () => boolean } | null>(null);
+  const lookupAnnouncement = useRef<{ count: number; error: typeof prepareError; clear?: () => boolean }>({ count: 0, error: null });
   useLayoutEffect(() => {
-    const errorText = prepareError ? `${CANT_PLAN}${prepareError.why ? ` ${prepareError.why}` : ""}` : "";
-    const lookup = lookupAnnouncement.current;
-    const cleared = lookup?.clear();
-    const newError = prepareError && lookup?.error !== prepareError;
-    if (reopenedLookupCount) {
-      // An ending lookup leaves a newer message alone. A new lookup or plan error can announce again.
-      const clear = !lookup || cleared || newError || reopenedLookupCount > lookup.count
-        ? announceWhile(errorText ? `${lookupText} ${errorText}` : lookupText)
-        : lookup.clear;
-      lookupAnnouncement.current = { count: reopenedLookupCount, error: prepareError, clear };
-      return;
-    }
-    lookupAnnouncement.current = null;
-    if (errorText && (cleared || newError)) announce(errorText);
+    const previous = lookupAnnouncement.current;
+    const cleared = previous.clear?.();
+    const newError = prepareError !== previous.error ? prepareError : null;
+    // A new error already announced. Add the count only if a later message hasn't replaced it.
+    const sayLookup = reopenedLookupCount && (newError ? newError.clear() : cleared || reopenedLookupCount > previous.count);
+    const message = prepareError ? `${lookupText} ${prepareError.message}` : lookupText;
+    const clear = sayLookup ? announceWhile(message) : undefined;
+    lookupAnnouncement.current = { count: reopenedLookupCount, error: prepareError, clear };
+    if (!reopenedLookupCount && cleared && prepareError) announce(prepareError.message);
   }, [reopenedLookupCount, prepareError]);
 
   const reopen = (key: string) => {
