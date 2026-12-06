@@ -653,7 +653,7 @@ const idsHold = (markup) => {
 const labelFor = (markup, id) => {
   const found = [...markup.matchAll(/<label\b[^>]*\sfor="([^"]*)"[^>]*>/g)].filter(([, target]) => target === id);
   assert.equal(found.length, 1, `${found.length} labels for ${id}`);
-  return elementAt(markup, found[0].index).replaceAll("<!-- -->", "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replaceAll("&#x27;", "'");
+  return elementAt(markup, found[0].index).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replaceAll("&#x27;", "'");
 };
 /** The select each Save to box's group is labelled by: the one its title is the label of. */
 const groupSelects = (markup) => [...markup.matchAll(/<div role="group" aria-labelledby="([^"]*)"/g)].map(([, id]) =>
@@ -715,18 +715,24 @@ test("each Save to box says under its account choice whether it was chosen last 
   assert.ok(!markup.includes("where there was one"));
 
   // #418: the parser can return the same folio under both names of its fund house. One box takes both, with one note.
-  const entries = [{ ...folio, schemes: [] }, { ...folio, amc: "IDFC Mutual Fund", schemes: [] }];
-  assert.equal(folioKey(entries[1]), folioBox.key);
-  const title = `${components.foliosName(entries)} (no PAN printed)`;
-  assert.equal(title, "Bandhan Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)");
-  // A name printed again in other case or spacing is said once, as first printed.
-  assert.equal(components.foliosName([entries[1], { ...folio, amc: " IDFC  MUTUAL FUND " }, entries[0]]), "IDFC Mutual Fund and Bandhan Mutual Fund folio 123");
-  const both = detailed([{ ...folioBox, title, folios: entries }]);
+  const statement = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
+  const [current, former] = statement.folios;
+  statement.folios = [{ ...current, ...folio, PAN: null }, { ...former, ...folio, amc: "IDFC Mutual Fund", PAN: null }];
+  assert.equal(folioKey(statement.folios[1]), folioBox.key);
+  const review = renderToStaticMarkup(createElement(components.DetailedImport, detailedReview(statement, {
+    accounts, allAccounts: accounts, accountChoices: { [folioBox.key]: "mf" },
+  })));
+  const saveTo = /<section aria-labelledby="([^"]+)-save-to-heading"/.exec(review);
+  assert.ok(saveTo);
+  const both = elementAt(review, saveTo.index);
   idsHold(both);
   assert.deepEqual(groupSelects(both), [folioBox.key]);
-  assert.equal(labelFor(both, folioBox.key), title);
-  assert.deepEqual([...both.matchAll(/<p id="(save-to-\d+-remembered)"/g)].map(([, id]) => id), ["save-to-0-remembered"]);
-  assert.deepEqual(describing(both, "save-to-0-remembered"), [folioBox.key]);
+  assert.equal(labelFor(both, folioBox.key), "Bandhan Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)");
+  const noteId = `${saveTo[1]}-save-to-0-remembered`;
+  assert.deepEqual([...both.matchAll(/<p id="([^"]+-save-to-\d+-remembered)"/g)].map(([, id]) => id), [noteId]);
+  assert.deepEqual(describing(both, noteId), [folioBox.key]);
+  // A name printed again in other case or spacing is said once, as first printed.
+  assert.equal(components.foliosName([statement.folios[1], { ...folio, amc: " IDFC  MUTUAL FUND " }, statement.folios[0]]), "IDFC Mutual Fund and Bandhan Mutual Fund folio 123");
 });
 
 /** Each select's id and the ids of its description, in the order the screen shows the selects. */

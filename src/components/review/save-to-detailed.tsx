@@ -2,7 +2,7 @@ import type { Account } from "@wealthfolio/addon-sdk";
 import { Label } from "@wealthfolio/ui";
 import type { ReactNode } from "react";
 import type { CasFolio } from "../../cas/types";
-import { bankKey, folioKey, fundKey, LEFT_OUT, NO_BANK } from "../../lib/choices";
+import { bankKey, folioKey, fundKey, LEFT_OUT, NO_BANK, panKey } from "../../lib/choices";
 import type { AccountLabel } from "../../lib/account-labels";
 import { list } from "../../lib/asks";
 import { isProposed } from "../../lib/new-accounts";
@@ -65,14 +65,17 @@ export interface FolioChoice {
   /** `foliosName`'s. */
   name: string;
 }
-/** A box's folios by their choices, in the order printed, each once. */
+/** Folios in printed order, combining entries that share both a folio key and a PAN (or no PAN). */
 export function folioChoices(folios: readonly CasFolio[]): FolioChoice[] {
-  const byKey = new Map<string, CasFolio[]>();
+  const groups = new Map<string, { key: string; folios: CasFolio[] }>();
   for (const folio of folios) {
     const key = folioKey(folio);
-    byKey.set(key, [...(byKey.get(key) ?? []), folio]);
+    const inBox = folio.PAN ? `${panKey(folio.PAN)}|${key}` : key;
+    const group = groups.get(inBox);
+    if (group) group.folios.push(folio);
+    else groups.set(inBox, { key, folios: [folio] });
   }
-  return [...byKey].map(([key, folios]) => ({ key, folios, name: foliosName(folios) }));
+  return [...groups.values()].map(({ key, folios }) => ({ key, folios, name: foliosName(folios) }));
 }
 
 /**
