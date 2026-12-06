@@ -173,7 +173,7 @@ const KINDS: Record<TransactionType, Kind | null> = {
 
 /**
  * The transaction a row of this type makes, if any. A type casparser adds later makes none, and is
- * left out with UNKNOWN's warning.
+ * left out with UNKNOWN's warning, though `CasParser.parse` rejects a statement with one.
  */
 const kindOf = (type: TransactionType) => KINDS[type] ?? undefined;
 

@@ -1,4 +1,4 @@
-import { abs, add, cmp, dec, format, sub } from "../cas/decimal.ts";
+import { abs, add, boundedDecimal, cmp, dec, format, sub } from "../cas/decimal.ts";
 import { rowsMissClosing, UNIT_TOLERANCE } from "../cas/mapping.ts";
 import type { CasData, CasScheme } from "../cas/types.ts";
 import { fundKey, holdingKey } from "./choices.ts";
@@ -178,14 +178,8 @@ export function warningLine(warning: ParseWarning, context: WarningContext): War
   }
 }
 
-/** Two figures that are the same number, as casparser and the statement print them. */
-function sameFigure(a: string, b: string) {
-  try {
-    return cmp(dec(a), dec(b)) === 0;
-  } catch {
-    return false;
-  }
-}
+/** Compare a checked warning figure with a statement figure or a computed balance. */
+const sameFigure = (figure: string, value: string) => cmp(dec(figure), dec(value)) === 0;
 
 /** casparser's warning uses its running total after resetting it at printed discrepancies. */
 function parserClosing(scheme: CasScheme) {
@@ -217,7 +211,9 @@ export function warningLines(warnings: readonly string[], context: WarningContex
     const warning = readWarning(text);
     if (warning.kind === "closing" && context.asksUnbalanced) {
       const schemes = schemesOf(context.statement, warning.scheme);
-      const sameClosing = unasked.filter((s) => namesScheme(warning.scheme, s) && sameFigure(warning.printed, s.close));
+      const sameClosing = boundedDecimal(warning.printed) && boundedDecimal(warning.computed)
+        ? unasked.filter((s) => namesScheme(warning.scheme, s) && sameFigure(warning.printed, s.close))
+        : [];
       const candidates = sameClosing.length
         ? schemes.filter((s) => sameFigure(warning.printed, s.close) && sameFigure(warning.computed, parserClosing(s)))
         : [];

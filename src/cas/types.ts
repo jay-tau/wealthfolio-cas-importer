@@ -4,25 +4,28 @@
 
 export type Decimal = string;
 
-export type TransactionType =
-  | "PURCHASE"
-  | "PURCHASE_SIP"
-  | "REDEMPTION"
-  | "DIVIDEND_PAYOUT"
-  | "DIVIDEND_REINVEST"
-  | "SWITCH_IN"
-  | "SWITCH_IN_MERGER"
-  | "SWITCH_OUT"
-  | "SWITCH_OUT_MERGER"
-  | "STT_TAX"
-  | "STAMP_DUTY_TAX"
-  | "TDS_TAX"
-  | "SEGREGATION"
-  | "GIFT_IN"
-  | "GIFT_OUT"
-  | "MISC"
-  | "UNKNOWN"
-  | "REVERSAL";
+export const TRANSACTION_TYPES = [
+  "PURCHASE",
+  "PURCHASE_SIP",
+  "REDEMPTION",
+  "DIVIDEND_PAYOUT",
+  "DIVIDEND_REINVEST",
+  "SWITCH_IN",
+  "SWITCH_IN_MERGER",
+  "SWITCH_OUT",
+  "SWITCH_OUT_MERGER",
+  "STT_TAX",
+  "STAMP_DUTY_TAX",
+  "TDS_TAX",
+  "SEGREGATION",
+  "GIFT_IN",
+  "GIFT_OUT",
+  "MISC",
+  "UNKNOWN",
+  "REVERSAL",
+] as const;
+
+export type TransactionType = (typeof TRANSACTION_TYPES)[number];
 
 export interface CasTransaction {
   date: string;

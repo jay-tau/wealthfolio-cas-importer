@@ -7,13 +7,24 @@ export interface Dec {
   readonly scale: number;
 }
 
+const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
+
 export function dec(value: string): Dec {
-  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
+  const match = DECIMAL.exec(value);
   if (!match) throw new Error(`Not a decimal: ${value}`);
   const fraction = match[3] ?? "";
   const scale = fraction.length - Number(match[4] ?? 0);
   const n = BigInt(match[2] + fraction) * 10n ** BigInt(Math.max(0, -scale));
   return { n: match[1] ? -n : n, scale: Math.max(0, scale) };
+}
+
+/**
+ * Whether `dec` reads `value` within bounds that keep arithmetic on it small: at most 64 characters,
+ * with an exponent within ±64. Check figures read from a PDF this way before doing arithmetic on them.
+ */
+export function boundedDecimal(value: unknown): value is string {
+  const match = typeof value === "string" && value.length <= 64 ? DECIMAL.exec(value) : null;
+  return match !== null && Math.abs(Number(match[4] ?? 0)) <= 64;
 }
 
 /** 10^-places */

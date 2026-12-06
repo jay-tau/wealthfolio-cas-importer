@@ -3,7 +3,7 @@ import { Explained } from "../lib/explained.ts";
 import { mayBeCut, readableName } from "../lib/fund-name.ts";
 import type { WarningLine } from "../lib/parse-warnings.ts";
 import { type Counted, counts, exchangeOf, figure, grouped, longDate, quantity, rupees } from "../lib/review-format.ts";
-import { abs, add, cmp, dec, type Dec, div, format, isZero, mul, step, sub } from "./decimal.ts";
+import { abs, add, boundedDecimal, cmp, dec, type Dec, div, format, isZero, mul, step, sub } from "./decimal.ts";
 import type { FundAsset } from "./mapping.ts";
 import { countUnits, fundRef, localDay, sameUnits, statementDay } from "./plan.ts";
 import { type CasData, type CasScheme, type DematAccount, type DepositoryData, isDepository, type Statement } from "./types.ts";
@@ -138,10 +138,7 @@ function misread(h: StatementHolding) {
 }
 
 function accountAmount(value: string): Dec {
-  // Bound powers of ten before doing arithmetic on values read from the PDF.
-  if (typeof value !== "string" || value.length > 64 || Math.abs(Number(value.split(/[eE]/)[1] ?? 0)) > 64) {
-    throw new Error("Invalid account amount");
-  }
+  if (!boundedDecimal(value)) throw new Error("Invalid account amount");
   return dec(value);
 }
 

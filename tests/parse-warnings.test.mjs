@@ -232,3 +232,16 @@ test("a parser closing warning with the same figures as a settled fund can come 
   const context = { asksUnbalanced: true, unasked: [own], statement: { folios: [{ schemes: [other] }, { schemes: [own] }] } };
   assert.deepEqual(lines([parsed], context).map((line) => line.split(":")[0]).sort(), ["Fictiva Flexi Cap Fund", "Fictiva Liquid Fund"]);
 });
+
+test("a closing balance warning with either figure longer than 64 characters matches no fund's closing line (#384)", () => {
+  const said = "Fictiva Flexi Cap Fund: its rows add up to 2,798.066 units, but the statement's closing balance is 2,892.104. A row may be missing or misread.";
+  const unasked = { asksUnbalanced: true, unasked: [flexi] };
+  const [gap] = lines([flexiGap]);
+  // As printed, the warning is Flexi Cap's closing balance line.
+  assert.deepEqual(lines([closing(FLEXI, "2798.066", "2892.104", "-94.038"), flexiGap], unasked), [said, gap]);
+  // With leading zeroes past 64 characters it isn't, as with any other figure: the screen adds its own.
+  const pad = (figure) => figure.padStart(65, "0");
+  assert.deepEqual(lines([closing(FLEXI, "2798.066", pad("2892.104"), "-94.038"), flexiGap], unasked), [gap, said]);
+  assert.deepEqual(lines([closing(FLEXI, pad("2798.066"), "2892.104", "-94.038"), flexiGap], unasked), [gap, said]);
+  assert.deepEqual(lines([closing(FLEXI, "2798.066", "2892.105", "-94.039"), flexiGap], unasked), [gap, said]);
+});

@@ -1,8 +1,8 @@
 import type { AddonAssets } from "@wealthfolio/addon-sdk";
 import casParse from "./cas_parse.py?raw";
 import casparserIsin from "./casparser_isin.py?raw";
-import { statementDay } from "./plan";
 import type { Statement } from "./types";
+import { isStatement, readablePeriod, undetermined } from "./validate";
 import workerSource from "./worker.js?raw";
 
 const RUNTIME = "assets/runtime/";
@@ -30,9 +30,10 @@ interface RuntimeFiles {
   wheels: string[];
 }
 
-type ParseReply = { id: number; json: string } | { id: number; errorType: string };
+type ParseReply = { id: number; json: unknown } | { id: number; errorType: string };
 
 const STOPPED = "The parser stopped. Try reading the statement again.";
+const UNREADABLE = "Couldn't parse this PDF. Check that it is a CAMS, KFintech, NSDL or CDSL statement.";
 const KINDS: Record<string, string> = { CAMS: "CAMS", KFINTECH: "KFintech" };
 
 /**
@@ -146,19 +147,22 @@ export class CasParser {
       if (reply.errorType === "IncorrectPasswordError") {
         throw new CasError("password", "Wrong password for this PDF.");
       }
-      throw new CasError("parse", "Couldn't parse this PDF. Check that it is a CAMS, KFintech, NSDL or CDSL statement.");
+      throw new CasError("parse", UNREADABLE);
     }
-    // NSDL/CDSL results have no `cas_type` and a different shape.
-    const data = JSON.parse(reply.json) as Statement;
-    if ("cas_type" in data && data.cas_type !== "DETAILED" && data.cas_type !== "SUMMARY") {
-      const what = `Couldn't tell whether this ${data.file_type} statement is detailed or a summary.`;
-      throw new CasError("unsupported", what, `We couldn't tell whether this ${KINDS[data.file_type] ?? data.file_type} statement is detailed or a summary.`);
-    }
-    // casparser leaves the period's dates empty when it can't find them, rather than failing.
+    let data: unknown;
     try {
-      statementDay(data.statement_period.from);
-      statementDay(data.statement_period.to);
+      // A string only: JSON.parse would read an array holding the JSON as the JSON.
+      if (typeof reply.json === "string") data = JSON.parse(reply.json);
     } catch {
+      // Its message can quote the statement.
+    }
+    if (undetermined(data)) {
+      const what = `Couldn't tell whether this ${data.file_type} statement is detailed or a summary.`;
+      throw new CasError("unsupported", what, `We couldn't tell whether this ${KINDS[data.file_type]} statement is detailed or a summary.`);
+    }
+    if (!isStatement(data)) throw new CasError("parse", UNREADABLE);
+    // casparser leaves the period's dates empty when it can't find them, rather than failing.
+    if (!readablePeriod(data)) {
       throw new CasError(
         "parse",
         "casparser couldn't read this statement's date or period, so it can't be imported.",
