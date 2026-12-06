@@ -285,3 +285,23 @@ test("a failed canonical write preserves the former choice, and a reread waits f
     run.dispose();
   }
 });
+
+test("the asset a detailed import's units check found goes with the fund's choice, beside an asset priced from statements too (#411)", async () => {
+  const [scheme] = fixture.folios[0].schemes;
+  const key = choices.fundKey(scheme);
+  const choice = { symbol: scheme.isin, exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND", providerId: "YAHOO", name: scheme.scheme };
+  const handPriced = { symbol: scheme.isin, quoteCcy: "INR", instrumentType: "MUTUALFUND", name: scheme.scheme, statementPrices: true };
+  for (const before of [choice, { ...handPriced, transactions: choice }]) {
+    const { run, data, errors, read } = await page({ [pan()]: "mf", [key]: JSON.stringify(before) }, fixture.folios[0].amc);
+    let review = await read();
+    assert.deepEqual(review.fundChoices[key], { fund: choice });
+    review.onPriceAssets([[key, { ...choice, priceAssetId: "added-asset" }]]);
+    await run.flush();
+    const found = { ...choice, priceAssetId: "added-asset" };
+    assert.deepEqual(JSON.parse(data.get(key)), before.statementPrices ? { ...handPriced, transactions: found } : found);
+    assert.deepEqual(errors, []);
+    review = await read();
+    assert.deepEqual(review.fundChoices[key], { fund: found });
+    run.dispose();
+  }
+});

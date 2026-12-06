@@ -291,6 +291,9 @@ export function ImportPage({ ctx, location }: { ctx: AddonContext; location?: Ad
                 }
                 for (const [key, choice] of funds) chooseFund(key, choice, true);
               }}
+              onPriceAssets={(funds) => {
+                for (const [key, fund] of funds) chooseFund(key, { fund }, true);
+              }}
               onCreated={created}
               onAnother={another}
             />

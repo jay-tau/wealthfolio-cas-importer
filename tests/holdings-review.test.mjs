@@ -1743,6 +1743,59 @@ test("a remembered choice's saved asset with no preferred provider is priced fro
   assert.equal(await sourceWith({ quoteMode: "MARKET", providerConfig: { preferred_provider: " AMFI " } }, auto), "Prices from AMFI");
 });
 
+test("a remembered Yahoo choice from a new listing goes by the asset the units check found, while it's the same listing (#411)", async () => {
+  const { usePricesFrom } = await server.ssrLoadModule("/src/components/review/parts.tsx");
+  const fund = {
+    symbol: "0P0000ZZZZ", exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND", providerId: "YAHOO",
+    providerSymbol: "0P0000ZZZZ.BO", name: "Fictiva Liquid Dir Gr", priceAssetId: "added-asset",
+  };
+  // Wealthfolio saved the new listing as Auto (default), with its canonical type.
+  const auto = { instrumentSymbol: "0P0000ZZZZ", instrumentExchangeMic: "XBOM", instrumentType: "EQUITY", quoteMode: "MARKET" };
+  let reads = [];
+  const sourceWith = async (profile, { chosen = fund, remembered = true, item = { noun: "fund" } } = {}) => {
+    reads = [];
+    const ctx = { api: { assets: { getProfile: async (id) => {
+      reads.push(id);
+      if (profile instanceof Error) throw profile;
+      return { id, ...profile };
+    } } } };
+    active = controller({ ctx, item, fund: chosen }, ({ ctx, item, fund }) => usePricesFrom(ctx, item, fund, undefined, remembered));
+    await active.flush();
+    const source = active.tree;
+    active.dispose();
+    active = undefined;
+    return source;
+  };
+  assert.equal(await sourceWith(auto), "Prices from Wealthfolio's default source");
+  assert.deepEqual(reads, ["added-asset"]);
+  assert.equal(await sourceWith({ ...auto, instrumentSymbol: " 0p0000zzzz " }), "Prices from Wealthfolio's default source");
+  assert.equal(await sourceWith({ ...auto, providerConfig: { preferred_provider: "YAHOO" } }), "Prices from Yahoo Finance");
+  assert.equal(await sourceWith({ ...auto, quoteMode: "MANUAL" }), "Prices entered by hand");
+  assert.equal(await sourceWith({ ...auto, quoteMode: undefined, providerConfig: { preferred_provider: "AMFI" } }), "Prices from AMFI");
+  // Another listing's asset, an asset that can't be read, or one that gives neither a pricing mode nor a
+  // preferred provider confirms nothing: the remembered choice is only a Yahoo Finance listing.
+  const listing = "Yahoo Finance listing";
+  for (const [why, profile] of Object.entries({
+    "another symbol": { ...auto, instrumentSymbol: "0P0000YYYY" },
+    "another exchange": { ...auto, instrumentExchangeMic: "XNSE" },
+    "no exchange": { ...auto, instrumentExchangeMic: null },
+    "another type": { ...auto, instrumentType: "BOND" },
+    "no type": { ...auto, instrumentType: undefined },
+    "no pricing settings": { ...auto, quoteMode: undefined },
+    "a deleted asset": new Error("Asset not found"),
+  })) assert.equal(await sourceWith(profile), listing, why);
+  assert.equal(await sourceWith(auto, { chosen: { ...fund, priceAssetId: undefined } }), listing);
+  assert.deepEqual(reads, [], "nothing to read without the units check's asset");
+  assert.equal(await sourceWith(new Error("Asset not found"), { item: { noun: "share" } }), "BSE listing on Yahoo Finance");
+  // A Yahoo choice made in this review, or another provider's, keeps naming its provider.
+  assert.equal(await sourceWith(new Error("Asset not found"), { remembered: false }), "Prices from Yahoo Finance");
+  assert.equal(await sourceWith(auto, { chosen: { ...fund, priceAssetId: undefined }, remembered: false }), "Prices from Yahoo Finance");
+  assert.equal(await sourceWith(new Error("Asset not found"), { chosen: { ...fund, providerId: "AMFI" } }), "Prices from AMFI");
+  // A choice with its own asset reads that one, whatever its symbol now, as before.
+  assert.equal(await sourceWith({ ...auto, instrumentSymbol: "0P0000YYYY" }, { chosen: { ...fund, assetId: "own-asset" } }), "Prices from Wealthfolio's default source");
+  assert.deepEqual(reads, ["own-asset"]);
+});
+
 test("closing Change refreshes every ready row for the edited asset (#371)", async () => {
   const { ReadyTable } = await server.ssrLoadModule("/src/components/review/ready.tsx");
   const name = "Fictiva Liquid Dir Gr";

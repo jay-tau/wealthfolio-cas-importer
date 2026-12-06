@@ -421,21 +421,27 @@ export interface ChosenFund extends FundAsset {
    * symbol with its exchange's suffix. Only for its label, so not stored.
    */
   displaySymbol?: string;
+  /**
+   * The asset Wealthfolio added for a choice made from a new Yahoo Finance listing, as a detailed
+   * import's units check found it. Only for its price label: the choice still has no `assetId`, so
+   * imports keep matching the asset by its symbol and exchange.
+   */
+  priceAssetId?: string;
   statementPrices?: boolean;
 }
 
 /** The choice fields used in plans and answer comparisons. */
 export function fundForPlan(fund: ChosenFund | undefined) {
   if (!fund) return undefined;
-  const { defaultSource, displaySymbol, ...asset } = fund;
+  const { defaultSource, displaySymbol, priceAssetId, ...asset } = fund;
   return asset;
 }
 
 function asFund(value: unknown): ChosenFund | undefined {
   if (!record(value) || typeof value.symbol !== "string" || typeof value.quoteCcy !== "string" ||
       typeof value.name !== "string" || typeof value.instrumentType !== "string") return undefined;
-  const { manual, defaultSource, displaySymbol, transactions, ...choice } = value;
-  return choice as unknown as ChosenFund;
+  const { manual, defaultSource, displaySymbol, transactions, priceAssetId, ...choice } = value;
+  return { ...choice, ...(typeof priceAssetId === "string" && priceAssetId.trim() && { priceAssetId }) } as unknown as ChosenFund;
 }
 
 /**

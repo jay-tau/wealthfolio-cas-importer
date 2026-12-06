@@ -2828,6 +2828,66 @@ const runBrowser = async (browser, engine) => {
     await leaveDetailed();
 
     part();
+    // A fund confirmed from a new Yahoo Finance listing is remembered without an asset ID, and
+    // Wealthfolio can add its asset priced from its default source, "Auto (default)" in its asset
+    // editor. The units check after the import finds that asset, which the choice keeps for its price
+    // label alone. Read again into a new account once the first is archived, the fund's ready row says
+    // where the asset's prices come from now. When that asset can't be read, or isn't remembered, the
+    // row names only the Yahoo Finance listing, and the import is still offered (#411).
+    const beforeYahooLabel = await hosted(() => ({
+      activities: window.host.activities, assets: window.host.assets, storage: [...window.host.storage],
+      answers: window.host.answers, failGetProfileIds: window.host.failGetProfileIds, accounts: window.host.accounts,
+    }));
+    const yahooName = "Fictiva Liquid Dir Gr";
+    const yahooAsset = "asset-0P0000YLQ6";
+    await hosted(([pan, name]) => {
+      window.host.activities = [];
+      window.host.assets = {};
+      window.host.storage = new Map([[pan, "account-1"]]);
+      window.host.answers = { INFZ90K01LQ6: [{ ...window.host.make.listing("0P0000YLQ6"), providerId: "YAHOO", longName: name, shortName: name }] };
+    }, [panKey, yahooName]);
+    await readStatement();
+    await answerFunds();
+    const yahooRow = readyFund(yahooName);
+    await yahooRow.getByText(/^Prices from Yahoo Finance · chosen by you · Change$/).waitFor();
+    await importButton.click();
+    await imported();
+    const yahooChoice = async () => JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
+    await tab.frames()[1].waitForFunction((id) => JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6") ?? "null")?.priceAssetId === id, yahooAsset);
+    const yahooRemembered = await yahooChoice();
+    assert.deepEqual(
+      [yahooRemembered.assetId, yahooRemembered.symbol, yahooRemembered.exchangeMic, yahooRemembered.providerId],
+      [undefined, "0P0000YLQ6", "XBOM", "YAHOO"],
+    );
+    // Its rows went to the asset Wealthfolio added, which the fake host gives no preferred provider.
+    assert.deepEqual(await hosted((id) => window.host.activities.filter((a) => a.assetSymbol === "0P0000YLQ6").map((a) => a.assetId), yahooAsset), [yahooAsset, yahooAsset, yahooAsset]);
+    await editAccounts({ "account-1": { isArchived: true } });
+    const readIntoNew = async () => {
+      await readStatement();
+      await fundsBox().getByText(chooseAgain("Mutual funds, which is archived in Wealthfolio"), { exact: true }).waitFor();
+      await pickOption(fundsSelect(), "New: Mutual funds 2");
+    };
+    await readIntoNew();
+    await yahooRow.getByText(/^Prices from Wealthfolio's default source · chosen before · Change$/).waitFor();
+    assert.equal(await importButton.isDisabled(), false);
+    assert.deepEqual(await yahooChoice(), yahooRemembered, "reading it doesn't change the remembered choice");
+    // Without that asset's profile, or without the asset remembered, the row names only the listing.
+    await hosted((id) => { window.host.failGetProfileIds = [id]; }, yahooAsset);
+    await readIntoNew();
+    await yahooRow.getByText(/^Yahoo Finance listing · chosen before · Change$/).waitFor();
+    assert.equal(await importButton.isDisabled(), false);
+    await hosted(() => {
+      window.host.failGetProfileIds = [];
+      const { priceAssetId, ...choice } = JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6"));
+      window.host.storage.set("isin:INFZ90K01LQ6", JSON.stringify(choice));
+    });
+    await readIntoNew();
+    await yahooRow.getByText(/^Yahoo Finance listing · chosen before · Change$/).waitFor();
+    assert.equal(await importButton.isDisabled(), false);
+    await leaveDetailed();
+    await hosted((state) => { Object.assign(window.host, { ...state, storage: new Map(state.storage) }); }, beforeYahooLabel);
+
+    part();
     // A detailed statement read in the holdings checks below starts from the import above that
     // Wealthfolio rejected a row of: its activities, and the account and two funds it chose.
     await resetBank();

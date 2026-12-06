@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { importedRefs, planSnapshots, readHoldings, reconcileRecord, security, snapshotOf, undecided, unlistedRefs } from "../src/cas/holdings.ts";
 import { fundRef } from "../src/cas/plan.ts";
 import {
-  bankKey, folioKey, forgetFund, formerFolioKeys, fundKey, holdingKey, indexSources, investorKey, LEFT_OUT, NO_BANK, readFund, readImported, readRecordChoices,
+  bankKey, folioKey, forgetFund, formerFolioKeys, fundForPlan, fundKey, holdingKey, indexSources, investorKey, LEFT_OUT, NO_BANK, readFund, readImported, readRecordChoices,
   readUnlisted, RENAMED_HOUSES, saveFund, saveImported, saveImports, saveUnlisted, securityKey, settleRenamed,
 } from "../src/lib/choices.ts";
 import { sha256 } from "../src/lib/sha256.ts";
@@ -87,6 +87,30 @@ test("a holdings import's asset priced from statements keeps the fund a detailed
   await saveFund(store, key, handPriced);
   assert.deepEqual(stored(store, key), handPriced);
   assert.equal(await readFund(store, key, true), undefined);
+});
+
+test("a new listing's choice keeps the asset a units check found for its price label, apart from its plan (#411)", async () => {
+  const store = storage();
+  const choice = { symbol: "0P0000ZZZZ", exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND", providerId: "YAHOO", name: "Made-up Fund Dir Gr" };
+  const found = { ...choice, priceAssetId: "added-asset" };
+  await saveFund(store, "fund-choice", found, true);
+  assert.deepEqual(JSON.parse(store.data.get("fund-choice")), found);
+  assert.deepEqual(await readFund(store, "fund-choice", true), found);
+  assert.deepEqual(await readFund(store, "fund-choice"), found);
+  // A blank or malformed ID is read as none.
+  for (const priceAssetId of ["", " ", 7, null, ["added-asset"]]) {
+    store.data.set("fund-choice", JSON.stringify({ ...choice, priceAssetId }));
+    assert.deepEqual(await readFund(store, "fund-choice", true), choice, JSON.stringify(priceAssetId));
+  }
+  // Beside a holdings import's asset priced from statements, the detailed import's fund keeps it.
+  const key = "isin:INFZ90K01FC8";
+  await saveFund(store, key, handPriced);
+  await saveFund(store, key, found, true);
+  assert.deepEqual(stored(store, key), { ...handPriced, transactions: found });
+  assert.deepEqual(await readFund(store, key, true), found);
+  // Plans and answer comparisons go without it, as the import matches the asset by its symbol.
+  assert.deepEqual(fundForPlan(found), choice);
+  assert.deepEqual(fundForPlan({ ...found, assetId: "saved-asset" }), { ...choice, assetId: "saved-asset" });
 });
 
 test("a detailed import's choices beside an asset priced from statements change only its own fund", async () => {
