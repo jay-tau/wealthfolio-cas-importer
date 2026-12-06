@@ -7,7 +7,6 @@ settings:
 overrides:
   '@stryker-mutator/core@10.1.1>minimatch': ~11.0.10
   '@stryker-mutator/tap-runner@10.1.1>glob': ~14.0.6
-  typed-rest-client@2.3.1>qs: ^6.16.1
 
 importers:
 
@@ -2875,8 +2874,8 @@ packages:
     resolution: {integrity: sha512-0Ql2ORqBORLMdAW89TQKZsb1PQkFGImFfVmncXWe7a+AA3+7dh7Se9exxZowH4kbnlvKEFkMxUYdHUpjYWFJaA==}
     engines: {node: '>=18'}
 
-  typed-rest-client@2.3.1:
-    resolution: {integrity: sha512-k4kX5Up6qA68D0Cby2AK+6+vM5k3qTxe+/3FqhnHRExjY5cfbOnzjQZbP/LXleF8hVoDvDqxlgk9KK83HoBZlQ==}
+  typed-rest-client@2.3.0:
+    resolution: {integrity: sha512-FfBj5tjviexjIus3La4n4s9i+f81Zj7HU+lUlQWK219HMRfmzLsbIf4PZF2+X6EouJKyuANpvvef5VrUWM4AFw==}
     engines: {node: '>= 16.0.0'}
 
   typescript-eslint@8.74.0:
@@ -4170,7 +4169,7 @@ snapshots:
       tree-kill: 1.2.2
       tslib: 2.8.1
       typed-inject: 5.0.0
-      typed-rest-client: 2.3.1
+      typed-rest-client: 2.3.0
     transitivePeerDependencies:
       - '@types/node'
 
@@ -5762,7 +5761,7 @@ snapshots:
 
   typed-inject@5.0.0: {}
 
-  typed-rest-client@2.3.1:
+  typed-rest-client@2.3.0:
     dependencies:
       des.js: 1.1.0
       js-md4: 0.3.2
