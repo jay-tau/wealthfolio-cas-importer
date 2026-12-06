@@ -1054,13 +1054,13 @@ browser it prints how long each part of the run took. CI runs it as three jobs a
 each for Chromium, Firefox and WebKit. A failure in one doesn't stop the others, and CI fails if any
 of them fails.
 
-Chromium's run ends with `tests/browser/import-sequences.mjs`, which checks detailed and holdings
-imports of the same made-up fund in orders that [Hegel](https://hegel.dev/)'s stateful testing picks,
-and the fake host after each import. Its statements, `tests/fixtures/made-up-sequence-*.json`, are
-parsed statements without a PDF, so these imports don't start Python. `pnpm test:browser sequences`
-runs this check alone, in Chromium. It runs 15 examples of up to 6 completed steps each, then two fixed
-sequences that cover both orders of the two imports. For a longer run, set how many examples and how
-many steps each may have:
+Chromium's run ends with two more checks. First, `tests/browser/import-sequences.mjs` checks
+detailed and holdings imports of the same made-up fund in orders that [Hegel](https://hegel.dev/)'s
+stateful testing picks, and the fake host after each import. Its statements,
+`tests/fixtures/made-up-sequence-*.json`, are parsed statements without a PDF, so these imports don't
+start Python. `pnpm test:browser sequences` runs this check alone, in Chromium. It runs 15 examples of
+up to 6 completed steps each, then two fixed sequences that cover both orders of the two imports. For
+a longer run, set how many examples and how many steps each may have:
 
 ```bash
 SEQUENCE_EXAMPLES=200 SEQUENCE_STEPS=10 pnpm test:browser sequences
@@ -1076,6 +1076,11 @@ SEQUENCE_STEPS=10 SEQUENCE_REPLAY='paste the quoted text here' pnpm test:browser
 
 A failing fixed sequence prints the actions it attempted. Local runs keep confirmed generated failures
 in `.hegel/` and try them first next time.
+
+Then `tests/browser/parser-fuzz.mjs` gives the add-on's parser damaged copies of two made-up
+statements, cut short or with bytes changed. Each must read as a statement or end in a read error.
+`pnpm test:browser fuzz` runs this check alone, in Chromium.
+[docs/testing.md](docs/testing.md#parser-fuzz-check) says how to run more cases and replay a failure.
 
 To run CI's `browser` jobs on your own machine with [act](https://github.com/nektos/act), name one
 browser per run. Run the three one after another, each after the last one ends, so that only one

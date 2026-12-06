@@ -1,7 +1,9 @@
-# Coverage and mutation testing
+# Coverage, mutation testing and fuzzing
 
 `pnpm test:coverage` reports Node's test coverage for `src/`. `pnpm test:mutation` changes code in
 `src/cas` and `src/lib` to see whether a test fails. Both checks are opt-in and have no minimum score.
+The [parser fuzz check](#parser-fuzz-check) reads damaged PDFs with the add-on's parser. CI runs it
+in its Chromium job.
 
 Use Node 24.23.0 or a newer 24.x release and pnpm 10. Run `pnpm install` first.
 
@@ -106,3 +108,92 @@ one-minute sample. Stryker removes its temporary copy after a successful run.
 To run it on GitHub, open the repository's Actions tab, pick **Mutation testing** and press
 **Run workflow**. It runs `pnpm test:mutation` on Ubuntu 24.04 with Node 24 and pnpm 10 and
 uploads `mutation.html` as the `mutation-report` artifact.
+
+## Parser fuzz check
+
+`tests/browser/parser-fuzz.mjs` gives the add-on's parser damaged copies of two made-up statements:
+`tests/fixtures/made-up-cas.pdf`, read with its password `ABCDE1234F`, and
+`tests/fixtures/made-up-cas-no-password.pdf`, read with an empty password. It runs at the end of
+Chromium's `pnpm test:browser` run, so CI runs it in the `browser (chromium)` job. To run it alone:
+
+```bash
+pnpm runtime                               # Pyodide and the wheels the parser loads
+pnpm exec playwright-core install chromium
+pnpm test:browser fuzz
+```
+
+Its page runs the parser in the same sandboxed frame as the other browser checks. It starts one parser,
+with the add-on's Worker running Pyodide from the packaged files, and reads one PDF at a time through
+`CasParser.parse` in `src/cas/parser.ts`. Each read must end in one of these:
+
+- a statement that `isStatement` and `readablePeriod` in `src/cas/validate.ts` accept
+- a read error: a `CasError` of kind `parse`, `unsupported` or `password`
+
+A `runtime` error, which stops the parser, fails the check. So does any other error, a page crash
+or unexpected close, a browser disconnect, a read that takes over 30 seconds or a parser that
+takes over 90 seconds to start. On a stall, the runner closes the page and reports any failure to
+close it.
+
+The default run gives the parser these PDFs, in order:
+
+1. The first half of each statement, which ends before its cross-reference table. Both must be read
+   errors.
+2. 100 cases that [Hegel](https://hegel.dev/) draws from seed 402. Each takes one of the two statements
+   and either cuts it short or applies 1 to 8 XOR operations with masks from 1 to 255. Two operations
+   can touch the same byte.
+3. `made-up-cas-no-password.pdf`, intact, with an empty password. It must read as
+   `tests/fixtures/made-up-cas.json`.
+
+Hegel's cases must successfully exercise both kinds of damage on each fixture. The summary shows
+the counts for each fixture and damage type and how the reads ended.
+
+For more cases, set `FUZZ_CASES` to a positive safe integer. For different cases, set `FUZZ_SEED` to a
+whole number from 0 through 2⁶⁴ − 1.
+
+```bash
+FUZZ_CASES=500 pnpm test:browser fuzz
+FUZZ_CASES=500 FUZZ_SEED=$RANDOM pnpm test:browser fuzz
+```
+
+### Replaying a failure
+
+The parser reads every PDF in turn, so a failure may depend on the PDFs it read before. When a trial
+fails, the runner prints the first failure and every attempted trial through it. If a page crash,
+unexpected close or browser disconnect follows the reads and no trial has failed, it prints all
+attempted trials. The replay is a JSON array with one trial per line.
+
+```json
+[
+{"trial":1,"check":"severe truncation","fixture":"made-up-cas.pdf","password":"ABCDE1234F","mutations":[{"truncate":4435}],"expect":"read error"},
+{"trial":2,"check":"severe truncation","fixture":"made-up-cas-no-password.pdf","password":"","mutations":[{"truncate":3802}],"expect":"read error"},
+{"trial":3,"fixture":"made-up-cas.pdf","password":"ABCDE1234F","mutations":[{"flip":4021,"xor":90},{"flip":12,"xor":1}]}
+]
+```
+
+Each trial gives the statement, the password it was read with, and its mutations in order:
+`{"truncate": n}` keeps the first n bytes, and `{"flip": i, "xor": m}` XORs byte i with m.
+`"intact": true` marks a PDF that the mutations left unchanged. `check` names a fixed check, and
+`expect` says what that check requires. Save the array, from `[` to `]`, as a file, and give its
+trials to a new parser, with the same checks:
+
+```bash
+FUZZ_TRIALS=fuzz-trials.json pnpm test:browser fuzz
+```
+
+`FUZZ_TRIALS` runs the file's trials in order, including any fixed checks recorded in the file. Delete
+trials to see which ones the failure needs. Leave at least one trial. The runner numbers the trials
+again in file order and checks that every mutation fits the buffer at that point in the trial.
+
+A `runtime` error, a crash or a timeout ends Hegel's run at once. For other failures in generated
+cases, Hegel retries on the same parser and tries to shrink failures it can reproduce. When Hegel
+confirms a failure, it prints its draws and a `.reproduceFailure("…")` line. Set `FUZZ_REPLAY` to the
+quoted text to try that case on a fresh parser. Hegel can retry the same input there, too.
+
+```bash
+FUZZ_REPLAY='paste the quoted text here' pnpm test:browser fuzz
+```
+
+If the case no longer fails, Hegel reports `DidNotReproduceError`. Use the ordered trial file for
+failures that depend on earlier inputs. Set one replay option at a time. `FUZZ_CASES` and `FUZZ_SEED`
+apply to generated runs. Local generated runs use Hegel's `.hegel/` database to save and retry
+confirmed failures. Hegel's CI profile disables the database.

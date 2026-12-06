@@ -9,6 +9,7 @@
 // rules the add-on's writes keep as they land. The parser's Workers can be made to stall or stop.
 // Wealthfolio's own checks are left to the end-to-end run in the pull request. On the stubbed page
 // (#388), the page starts at once, with Workers that answer with parsed statements and never start Pyodide.
+// On the parser fuzz's page (#402), it starts only the parser, for tests/browser/parser-fuzz.mjs's reads.
 import type {
   ActivityCreate,
   ActivityDetails,
@@ -25,9 +26,10 @@ import type {
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { CasError, CasParser } from "../../src/cas/parser";
+import { CasError, type CasErrorKind, CasParser } from "../../src/cas/parser";
+import { isStatement, readablePeriod } from "../../src/cas/validate";
 import { ImportPage } from "../../src/pages/import-page";
-import type { CasData, CasScheme, DematAccount } from "../../src/cas/types";
+import type { CasData, CasScheme, DematAccount, Statement } from "../../src/cas/types";
 // The sandbox can't fetch, so the bundle carries it.
 import segregatedStatement from "../fixtures/made-up-cas-segregated.json";
 
@@ -230,6 +232,7 @@ const host = {
 declare global {
   interface Window {
     host: typeof host;
+    fuzz?: (pdf: string, password: string) => Promise<FuzzOutcome>;
   }
 }
 window.host = host;
@@ -1113,6 +1116,44 @@ class StubWorker {
   terminate() {}
 }
 
+/** How the parser fuzz's page read one PDF (#402). */
+type FuzzOutcome =
+  | { outcome: "statement"; data: Statement }
+  | { outcome: "read error"; kind: CasErrorKind }
+  | { outcome: "runtime"; message: string }
+  | { outcome: "unchecked statement" }
+  | { outcome: "thrown"; detail: string };
+const readErrors: CasErrorKind[] = ["parse", "unsupported", "password"];
+
+// The parser fuzz's page (#402): one parser with the real Worker and Pyodide, read through the
+// unwrapped `CasParser.parse`. `window.fuzz` reads a base64 PDF after Python starts.
+const startFuzz = async (assets: AddonAssets) => {
+  let result;
+  try {
+    const parser = new CasParser(assets);
+    // Private, but this check times Python's start apart from the reads.
+    await parser["ready"];
+    window.fuzz = async (pdf, password) => {
+      // A new buffer each time, as `parse` transfers it to the Worker.
+      const buffer = Uint8Array.from(atob(pdf), (char) => char.charCodeAt(0)).buffer;
+      try {
+        const data: unknown = await parse.call(parser, buffer, password);
+        return isStatement(data) && readablePeriod(data) ? { outcome: "statement", data } : { outcome: "unchecked statement" };
+      } catch (error) {
+        if (error instanceof CasError && readErrors.includes(error.kind)) return { outcome: "read error", kind: error.kind };
+        if (error instanceof CasError && error.kind === "runtime") return { outcome: "runtime", message: error.message };
+        const detail = error instanceof CasError ? `CasError (${error.kind}): ${error.message}`
+          : error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+        return { outcome: "thrown", detail };
+      }
+    };
+    result = { fuzz: "ready" };
+  } catch (error) {
+    result = { fuzz: "failed", error: String(error) };
+  }
+  parent.postMessage({ result }, "http://sandbox.test");
+};
+
 window.addEventListener("message", async ({ data }) => {
   // The stubbed page, for checks that read many statements: no parser checks first, no startup
   // pause before the saved password is read, and StubWorker in place of Pyodide.
@@ -1131,6 +1172,10 @@ window.addEventListener("message", async ({ data }) => {
   const assets = {
     getBlob: async (path: string) => data.files[path] ?? Promise.reject(new Error(`Not packaged: ${path}`)),
   } as unknown as AddonAssets;
+  if (data.fuzz) {
+    await startFuzz(assets);
+    return;
+  }
   const result: Record<string, unknown> = {};
   let maxGap = 0;
   let last = performance.now();

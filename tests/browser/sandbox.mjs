@@ -1,10 +1,10 @@
 // Checks the parser where it really runs: in a sandbox="allow-scripts" srcdoc iframe with
 // Wealthfolio's add-on CSP, starting its classic Worker from a blob URL. Then parses again
 // without the CSP.
-// Usage: pnpm runtime && node tests/browser/sandbox.mjs [chromium] [firefox] [webkit] [sequences]
+// Usage: pnpm runtime && node tests/browser/sandbox.mjs [chromium] [firefox] [webkit] [sequences] [fuzz]
 // Name the browsers to run (default `chromium firefox`; CI runs `chromium`, `firefox` and `webkit`,
-// each in a job of its own). Chromium's run ends with tests/browser/import-sequences.mjs, which
-// `sequences` runs on its own, in Chromium.
+// each in a job of its own). Chromium's run ends with tests/browser/import-sequences.mjs and then
+// tests/browser/parser-fuzz.mjs, which `sequences` and `fuzz` run on their own, in Chromium.
 // Needs Playwright's browsers (`pnpm exec playwright-core install chromium firefox`, and `webkit`
 // to run WebKit).
 import assert from "node:assert/strict";
@@ -59,10 +59,12 @@ if (browsers.some((name) => name !== "sequences")) {
 // header, which would garble the harness's non-ASCII text and so break its CSP hash. Still so in
 // Playwright 1.64.1 (microsoft/playwright#43649).
 // With `stubbed`, parsed statements by the text of the "PDF" that stands for each, the page sends
-// those instead, for the harness's stubbed page (#388).
-const page = (doc, stubbed) => `<!doctype html><meta charset="utf-8"><iframe sandbox="allow-scripts"></iframe><script>
+// those instead, for the harness's stubbed page (#388). With `fuzz`, it sends the packaged files
+// alone, for the parser fuzz's page (#402).
+const page = (doc, stubbed, fuzz) => `<!doctype html><meta charset="utf-8"><iframe sandbox="allow-scripts"></iframe><script>
 const paths = ${JSON.stringify(paths)};
 const stubbed = ${JSON.stringify(stubbed ?? null).replace(/<\//g, "<\\/")};
+const fuzz = ${Boolean(fuzz)};
 const frame = document.querySelector("iframe");
 addEventListener("message", async ({ data }) => {
   if (data.ready && stubbed) {
@@ -70,6 +72,7 @@ addEventListener("message", async ({ data }) => {
   } else if (data.ready) {
     const files = {};
     for (const path of paths) files[path] = await (await fetch("/" + path)).blob();
+    if (fuzz) return frame.contentWindow.postMessage({ files, fuzz }, "*");
     const pdf = await (await fetch("/tests/fixtures/made-up-cas.pdf")).blob();
     frame.contentWindow.postMessage({ files, pdf, password: "ABCDE1234F" }, "*");
   } else if (data.result) {
@@ -5722,19 +5725,25 @@ for (const name of browsers) {
   let browser;
   let engine = name;
   try {
-    browser = await engines[name === "sequences" ? "chromium" : name].launch();
+    browser = await engines[name === "sequences" || name === "fuzz" ? "chromium" : name].launch();
     engine = `${name} ${browser.version()}`;
-    if (name !== "sequences") await runBrowser(browser, engine);
+    if (name !== "sequences" && name !== "fuzz") await runBrowser(browser, engine);
+    const open = async () => {
+      const tab = await browser.newPage();
+      await routeSandbox(tab);
+      return tab;
+    };
     if (name === "sequences" || name === "chromium") {
       part("Import sequences (#388)");
       const { checkImportSequences, sequenceStatements } = await import("./import-sequences.mjs");
       pages.sequences ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), sequenceStatements);
-      const open = async () => {
-        const tab = await browser.newPage();
-        await routeSandbox(tab);
-        return tab;
-      };
       if (!(await checkImportSequences({ open, url: `${sandboxUrl}sequences` }))) failed = true;
+    }
+    if (name === "fuzz" || name === "chromium") {
+      part("Parser fuzz (#402)");
+      const { checkParserFuzz } = await import("./parser-fuzz.mjs");
+      pages.fuzz ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), null, true);
+      if (!(await checkParserFuzz({ open, url: `${sandboxUrl}fuzz` }))) failed = true;
     }
   } finally {
     if (browser) part("Closing the browser");
