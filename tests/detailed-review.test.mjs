@@ -1110,12 +1110,12 @@ test("after a payment check, the focus goes on in the order Save to shows, with 
     entries: [ENTRIES[1], { ...ENTRIES[0], accountId: "other" }],
     change(d) {
       const [fictiva, testbridge] = d.folios;
-      const folio = (from, amc, scheme, rta_code) => ({ ...from, amc, folio: "555", schemes: [{
-        ...from.schemes[1], scheme, rta_code, rta: "CAMS", isin: null,
+      const folio = (from, source, house, rta_code) => ({ ...from, amc: `${house} Mutual Fund`, folio: "555", schemes: [{
+        ...source, scheme: source.scheme.replace(from.amc.split(" ")[0], house), rta_code, rta: "CAMS", isin: null,
       }] });
       // Fictiva's, Bandhan's, Testbridge's, then IDFC's: folio 555 under both names, around Testbridge's.
-      d.folios = [fictiva, folio(fictiva, "Bandhan Mutual Fund", "Bandhan Liquid Fund - Direct Plan - Growth", "BLQDG"),
-        testbridge, folio(testbridge, "IDFC Mutual Fund", "IDFC Overnight Fund - Direct Plan - Growth", "IONDG")];
+      d.folios = [fictiva, folio(fictiva, fictiva.schemes[2], "Bandhan", "BBADR"),
+        testbridge, folio(testbridge, testbridge.schemes[1], "IDFC", "IONDG")];
       return d;
     },
     remembered: { [choices.panKey("ABCDE1234F")]: "mf", [choices.bankKey(choices.panKey("ABCDE1234F"))]: "bank", [choices.bankKey(keys0().testbridge)]: "other" },

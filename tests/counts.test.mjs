@@ -717,7 +717,12 @@ test("each Save to box says under its account choice whether it was chosen last 
   // #418: the parser can return the same folio under both names of its fund house. One box takes both, with one note.
   const statement = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
   const [current, former] = statement.folios;
-  statement.folios = [{ ...current, ...folio, PAN: null }, { ...former, ...folio, amc: "IDFC Mutual Fund", PAN: null }];
+  const balanced = current.schemes[2];
+  const bond = former.schemes[0];
+  statement.folios = [
+    { ...current, ...folio, PAN: null, schemes: [{ ...balanced, scheme: balanced.scheme.replace("Fictiva", "Bandhan"), rta_code: "BBADR" }] },
+    { ...former, ...folio, amc: "IDFC Mutual Fund", PAN: null, schemes: [{ ...bond, scheme: bond.scheme.replace("Testbridge", "IDFC"), rta: "CAMS", rta_code: "ICBRP" }] },
+  ];
   assert.equal(folioKey(statement.folios[1]), folioBox.key);
   const review = renderToStaticMarkup(createElement(components.DetailedImport, detailedReview(statement, {
     accounts, allAccounts: accounts, accountChoices: { [folioBox.key]: "mf" },
@@ -846,7 +851,7 @@ test("a bank choice that's also the funds' account reads its own warning last an
   const own = folioKey(folio);
   assert.equal(folioKey({ ...folio, amc: "IDFC Mutual Fund" }), own);
   const box = { key: own, name: "A. Investor", title: "Bandhan Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)", pan: false, folios: [folio, { ...folio, amc: "IDFC Mutual Fund" }] };
-  const panFolio = { amc: "Bandhan Mutual Fund", folio: "456", PAN: "ABCDE1234F", schemes: [{}] };
+  const panFolio = { amc: "Bandhan Mutual Fund", folio: "456", PAN: "ABCDE1234F", schemes: [{ isin: "INFZ90A01017" }] };
   const part = folioKey(panFolio);
   assert.equal(folioKey({ ...panFolio, amc: "IDFC Mutual Fund" }), part);
   const panBox = { key: "pan", name: "B. Investor", title: "B. Investor's funds", pan: true, folios: [panFolio, { ...panFolio, amc: "IDFC Mutual Fund" }] };
