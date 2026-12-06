@@ -499,6 +499,20 @@ export async function saveFund(storage: Storage, key: string, fund: ChosenFund, 
   await storage.set(key, JSON.stringify(value));
 }
 
+/** The units check can finish after the remembered choice changes. Update only the same listing. */
+export async function savePriceAsset(storage: Storage, key: string, reviewed: ChosenFund) {
+  const { priceAssetId } = reviewed;
+  if (!priceAssetId?.trim()) return;
+  const { fund, transactions } = parseChoice(await storage.get(key));
+  const current = fund?.statementPrices ? transactions : fund;
+  if (!current || current.assetId || current.priceAssetId === priceAssetId ||
+      current.symbol !== reviewed.symbol || current.exchangeMic !== reviewed.exchangeMic ||
+      current.instrumentType !== reviewed.instrumentType || current.quoteCcy !== reviewed.quoteCcy ||
+      current.providerId !== reviewed.providerId || current.providerSymbol !== reviewed.providerSymbol) return;
+  const updated = { ...current, priceAssetId };
+  await storage.set(key, JSON.stringify(fund?.statementPrices ? { ...fund, transactions: updated } : updated));
+}
+
 /**
  * Forgets the fund confirmed under `key`, for both kinds of import. Beside an asset priced from
  * statements, a detailed import forgets only its own.

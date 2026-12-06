@@ -5110,15 +5110,27 @@ test("the units check after importing remembers the asset Wealthfolio added for 
   assert.ok(imported.flat().every((r) => !("assetId" in r) && !("priceAssetId" in r)));
 });
 
-test("a choice already with the units check's asset isn't remembered again, nor one with its own asset ID (#411)", async () => {
-  const { run, props, priceAssets, liquid, overnight } = addingAssets("YAHOO");
-  props.fundChoices[liquid].fund.priceAssetId = "liquid-added";
+test("Check again finds the price-label asset for the new listing and skips a choice with its own asset ID (#411)", async () => {
+  const { run, props, api, priceAssets, imported, liquid, overnight } = addingAssets("YAHOO");
   props.fundChoices[overnight].fund.assetId = "overnight-added";
   await run.flush();
+  const getAll = api.activities.getAll;
+  let fail = true;
+  api.activities.getAll = async (accountId) => {
+    if (accountId && fail) throw new Error("made-up read failure");
+    return getAll(accountId);
+  };
   find(run, "Footer").action.onClick();
   await run.flush();
-  assert.ok(Array.isArray(find(run, "ImportResult").closing));
+  const result = find(run, "ImportResult");
+  assert.equal(result.closing, "failed");
   assert.deepEqual(priceAssets, []);
+  fail = false;
+  result.onCheckAgain();
+  await run.flush();
+  assert.ok(Array.isArray(find(run, "ImportResult").closing));
+  assert.equal(imported.length, 1);
+  assert.deepEqual(priceAssets.flat().map(([key, fund]) => [key, fund.priceAssetId, fund.assetId]), [[liquid, "liquid-added", undefined]]);
 });
 
 test("a remembered price-label asset that's gone or another listing's doesn't stop the review or go into the import (#411)", async () => {
@@ -5135,13 +5147,18 @@ test("a remembered price-label asset that's gone or another listing's doesn't st
     };
     await run.flush();
     assert.equal(find(run, "Footer").action.disabled, false);
+    const row = find(run, "FundsReadyTable").rows.find((row) => row.item.key === liquid);
+    assert.equal(row.fund.priceAssetId, "deleted-asset");
+    assert.ok(!("priceAssetId" in row.group.asset));
     assert.ok(!asked.includes("deleted-asset"), "the plan doesn't read it");
     find(run, "Footer").action.onClick();
     await run.flush();
     assert.equal(imported.length, 1);
     assert.ok(imported.flat().every((r) => !("assetId" in r) && !("priceAssetId" in r)));
     assert.ok(!asked.includes("deleted-asset"), "nor does the units check");
-    assert.ok(Array.isArray(find(run, "ImportResult").closing));
+    const { closing } = find(run, "ImportResult");
+    assert.ok(Array.isArray(closing) && closing.length > 0);
+    assert.ok(closing.every(({ asset }) => !("priceAssetId" in asset)));
     // The asset found in its place replaces it.
     assert.deepEqual(priceAssets.flat().map(([key, fund]) => [key, fund.priceAssetId, fund.assetId]), [[liquid, "liquid-added", undefined]]);
     run.dispose();

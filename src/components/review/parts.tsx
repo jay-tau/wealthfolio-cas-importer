@@ -241,7 +241,8 @@ export function Disclosure({
 }
 
 /** The asset whose settings a choice's price label reads: its own, or the one a units check found for it. */
-export const labelAssetId = (fund: ChosenFund | undefined) => fund?.assetId || fund?.priceAssetId;
+export const labelAssetId = (fund: ChosenFund | undefined) =>
+  fund?.assetId || (fund?.providerId?.trim() === YAHOO && !fund.statementPrices ? fund.priceAssetId : undefined);
 
 /**
  * What a remembered Yahoo Finance choice's row says when no asset confirms where it's priced from:
@@ -264,7 +265,7 @@ function yahooListing(item: Pick<FundItem, "noun">, fund: ChosenFund) {
  */
 export function usePricesFrom(ctx: AddonContext, item: Pick<FundItem, "noun">, fund: ChosenFund, changingAssetId?: string, remembered = false) {
   // The units check's asset is only for this label: the choice has no asset ID to import with.
-  const found = !fund.assetId;
+  const fromListing = !fund.assetId;
   const id = labelAssetId(fund);
   const changing = !!id && id === changingAssetId;
   const [read, setRead] = useState<{
@@ -301,10 +302,10 @@ export function usePricesFrom(ctx: AddonContext, item: Pick<FundItem, "noun">, f
     };
   }, [id, changing]);
   const unconfirmed = () =>
-    remembered && found && fund.providerId?.trim() === YAHOO && !fund.statementPrices ? yahooListing(item, fund) : pricesFrom(item, fund);
+    remembered && fromListing && fund.providerId?.trim() === YAHOO && !fund.statementPrices ? yahooListing(item, fund) : pricesFrom(item, fund);
   if (!id) return unconfirmed();
   if (read?.id !== id) return undefined;
-  if (found) {
+  if (fromListing) {
     const { source, listing } = read;
     const same = !!listing && listing.ref === fundRef(fund.symbol, fund.exchangeMic) && !!listing.type && listing.type === instrumentType(fund.instrumentType);
     if (!same || (source?.manual === undefined && !source?.providerId)) return unconfirmed();

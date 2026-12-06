@@ -588,7 +588,7 @@ export function DetailedImport({
 
   /** The account, fund and bank account of a folio's scheme, once all are chosen. */
   const target = (folio: CasFolio, scheme: CasScheme) => {
-    const fund = fundOf(fundKey(scheme));
+    const fund = fundForPlan(fundOf(fundKey(scheme)));
     if (!fund || folioState(folio) !== "ok") return undefined;
     return { accountId: accountOf(folio)!, asset: fund, bankAccountId: bankOf(folio) ?? undefined };
   };
@@ -1932,6 +1932,7 @@ export function DetailedImport({
     const after = (await Promise.all(accountIds.map((accountId) => api.activities.getAll(accountId)))).flat();
     const targetOf = (f: CasFolio, s: CasScheme) => (touched.has(s) ? inAccount(f, s) : undefined);
     const funds = await reviewed.fundsIn(after, (assetId) => api.assets.getProfile(assetId), targetOf);
+    const closing = closingUnits(data, targetOf, after, funds, await engineTimeZone(api.settings));
     // A Yahoo Finance choice made from a new listing has no asset ID, and Wealthfolio can save its asset
     // priced from its default source. The asset `fundsIn` found for it, with the choice's symbol,
     // exchange and type, goes with the choice for its price label alone: imports still match the asset
@@ -1943,11 +1944,11 @@ export function DetailedImport({
         const asset = targetOf(folio, scheme)?.asset;
         if (!asset || asset.assetId || asset.providerId?.trim() !== YAHOO) continue;
         const assetId = byRef.get(fundRef(asset.symbol, asset.exchangeMic));
-        if (assetId && assetId !== asset.priceAssetId) priced.set(fundKey(scheme), { ...asset, priceAssetId: assetId });
+        if (assetId) priced.set(fundKey(scheme), { ...asset, priceAssetId: assetId });
       }
     }
     if (priced.size) onPriceAssets([...priced]);
-    return closingUnits(data, targetOf, after, funds, await engineTimeZone(api.settings));
+    return closing;
   };
 
   /** Runs the units check for what's imported; one that fails says so, with Check again. */

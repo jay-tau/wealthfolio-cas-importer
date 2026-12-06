@@ -292,16 +292,71 @@ test("the asset a detailed import's units check found goes with the fund's choic
   const choice = { symbol: scheme.isin, exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND", providerId: "YAHOO", name: scheme.scheme };
   const handPriced = { symbol: scheme.isin, quoteCcy: "INR", instrumentType: "MUTUALFUND", name: scheme.scheme, statementPrices: true };
   for (const before of [choice, { ...handPriced, transactions: choice }]) {
-    const { run, data, errors, read } = await page({ [pan()]: "mf", [key]: JSON.stringify(before) }, fixture.folios[0].amc);
+    const { run, data, errors, read, api } = await page({ [pan()]: "mf", [key]: JSON.stringify(before) }, fixture.folios[0].amc);
     let review = await read();
     assert.deepEqual(review.fundChoices[key], { fund: choice });
-    review.onPriceAssets([[key, { ...choice, priceAssetId: "added-asset" }]]);
+    // The listing's name in storage changed after this review read it.
+    const renamed = { ...choice, name: "The saved listing name" };
+    data.set(key, JSON.stringify(before.statementPrices ? { ...handPriced, transactions: renamed } : renamed));
+    const writes = [];
+    const set = api.storage.set;
+    api.storage.set = async (key, value) => { writes.push(key); await set(key, value); };
+    const checked = [[key, { ...choice, priceAssetId: "added-asset" }]];
+    review.onPriceAssets(checked);
+    review.onPriceAssets(checked); // A later check still uses the original review's choice.
     await run.flush();
-    const found = { ...choice, priceAssetId: "added-asset" };
+    const found = { ...renamed, priceAssetId: "added-asset" };
     assert.deepEqual(JSON.parse(data.get(key)), before.statementPrices ? { ...handPriced, transactions: found } : found);
+    assert.deepEqual(writes, [key]);
+    assert.deepEqual(find(run, "DetailedImport").fundChoices[key], { fund: choice });
     assert.deepEqual(errors, []);
     review = await read();
     assert.deepEqual(review.fundChoices[key], { fund: found });
     run.dispose();
   }
+});
+
+test("a late units check leaves a different or forgotten stored Yahoo choice alone (#411)", async () => {
+  const [scheme] = fixture.folios[0].schemes;
+  const key = choices.fundKey(scheme);
+  const choice = { symbol: scheme.isin, exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND", providerId: "YAHOO", name: scheme.scheme };
+  const handPriced = { symbol: scheme.isin, quoteCcy: "INR", instrumentType: "MUTUALFUND", name: scheme.scheme, statementPrices: true };
+  const { run, data, errors, read } = await page({ [pan()]: "mf", [key]: JSON.stringify({ ...handPriced, transactions: choice }) }, fixture.folios[0].amc);
+  const review = await read();
+  for (const transactions of [{ ...choice, symbol: "OTHER" }, { ...choice, providerSymbol: "OTHER.BO" }, { ...choice, assetId: "explicit" }, undefined]) {
+    const current = { ...handPriced, ...(transactions && { transactions }) };
+    data.set(key, JSON.stringify(current));
+    review.onPriceAssets([[key, { ...choice, priceAssetId: "added-asset" }]]);
+    await run.flush();
+    assert.deepEqual(JSON.parse(data.get(key)), current);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("the units check waits for the import's choice write, and a different listing clears its old price asset (#411)", async () => {
+  const [scheme] = fixture.folios[0].schemes;
+  const key = choices.fundKey(scheme);
+  const choice = { symbol: scheme.isin, exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND", providerId: "YAHOO", name: scheme.scheme };
+  const { run, data, errors, read, api } = await page({ [pan()]: "mf" }, fixture.folios[0].amc);
+  let review = await read();
+  let resume;
+  const set = api.storage.set;
+  api.storage.set = async (key, value) => {
+    api.storage.set = set;
+    await new Promise((resolve) => { resume = resolve; });
+    await set(key, value);
+  };
+  review.onRemember({ accounts: [], funds: [[key, { fund: choice }]] });
+  review.onPriceAssets([[key, { ...choice, priceAssetId: "added-asset" }]]);
+  await run.flush();
+  assert.equal(data.has(key), false);
+  resume();
+  review = await read();
+  assert.deepEqual(review.fundChoices[key], { fund: { ...choice, priceAssetId: "added-asset" } });
+  const different = { ...choice, symbol: "OTHER" };
+  review.onRemember({ accounts: [], funds: [[key, { fund: different }]] });
+  review.onPriceAssets([[key, { ...choice, priceAssetId: "added-asset" }]]);
+  review = await read();
+  assert.deepEqual(review.fundChoices[key], { fund: different });
+  assert.deepEqual(errors, []);
 });

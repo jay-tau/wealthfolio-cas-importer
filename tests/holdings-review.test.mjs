@@ -1790,10 +1790,60 @@ test("a remembered Yahoo choice from a new listing goes by the asset the units c
   // A Yahoo choice made in this review, or another provider's, keeps naming its provider.
   assert.equal(await sourceWith(new Error("Asset not found"), { remembered: false }), "Prices from Yahoo Finance");
   assert.equal(await sourceWith(auto, { chosen: { ...fund, priceAssetId: undefined }, remembered: false }), "Prices from Yahoo Finance");
-  assert.equal(await sourceWith(new Error("Asset not found"), { chosen: { ...fund, providerId: "AMFI" } }), "Prices from AMFI");
+  assert.equal(await sourceWith(auto, { chosen: { ...fund, providerId: "AMFI" } }), "Prices from AMFI");
+  assert.deepEqual(reads, [], "another provider's choice doesn't read the price-only asset");
   // A choice with its own asset reads that one, whatever its symbol now, as before.
   assert.equal(await sourceWith({ ...auto, instrumentSymbol: "0P0000YYYY" }, { chosen: { ...fund, assetId: "own-asset" } }), "Prices from Wealthfolio's default source");
   assert.deepEqual(reads, ["own-asset"]);
+});
+
+function readySources(table) {
+  return nodes(table).filter((node) => node.type?.name === "RowHead").map((head) => {
+    const source = nodes(head.type(head.props)).find((node) => node.type?.name === "Source");
+    return textOf(source.type(source.props));
+  });
+}
+
+test("a remembered Yahoo holdings row refreshes its price-only asset when Change closes (#411)", async (t) => {
+  const { ReadyTable } = await server.ssrLoadModule("/src/components/review/ready.tsx");
+  const fund = { ...holding("INFZ90A01017"), kind: "fund" };
+  const { run, props, api } = setup([source("X", [fund])]);
+  props.fundChoices[holdingKey(fund)].fund.priceAssetId = "added-asset";
+  const reads = [];
+  let available = true;
+  api.assets.getProfile = async (id) => {
+    reads.push(id);
+    if (!available) throw new Error("Profile unavailable");
+    return { id, instrumentSymbol: fund.isin, instrumentExchangeMic: "XBOM", instrumentType: "EQUITY", quoteMode: "MARKET" };
+  };
+  await run.flush();
+  const ready = () => find(run, "ReadyTable");
+  assert.deepEqual(reads, [], "preparing the holdings plan does not read the price-only asset");
+  assert.equal(ready().rows[0].position.asset.priceAssetId, undefined);
+  assert.equal(ready().rows[0].fund.assetId, undefined);
+
+  const labels = controller({ ...ready() }, (props) => readySources(ReadyTable(props)));
+  t.after(() => labels.dispose());
+  await labels.flush();
+  const auto = "Prices from Wealthfolio's default source · chosen before · Change";
+  assert.deepEqual(labels.tree, [auto]);
+
+  ready().handlers.onChange(ready().rows[0]);
+  await run.flush();
+  assert.equal(ready().handlers.changingAssetId, "added-asset");
+  labels.update(ready());
+  await labels.flush();
+  assert.deepEqual(reads, ["added-asset"], "the open Change panel doesn't read the profile");
+  assert.deepEqual(labels.tree, [auto]);
+
+  available = false;
+  ready().handlers.onChange(ready().rows[0]);
+  await run.flush();
+  labels.update(ready());
+  await labels.flush();
+  assert.deepEqual(reads, ["added-asset", "added-asset"]);
+  assert.deepEqual(labels.tree, ["Yahoo Finance listing · chosen before · Change"]);
+  assert.equal(find(run, "Footer").action.disabled, false);
 });
 
 test("closing Change refreshes every ready row for the edited asset (#371)", async () => {
@@ -1814,10 +1864,7 @@ test("closing Change refreshes every ready row for the edited asset (#371)", asy
   const run = active = controller({}, ({ changing }) => {
     const handlers = { changing, changingItem: other.key, changingAssetId: changing ? fund.assetId : undefined, ids: () => ({}), changePanel: () => null };
     const table = ReadyTable({ ctx, rows: [row, secondRow], date: "2025-03-31", wide: false, handlers });
-    return nodes(table).filter((node) => node.type?.name === "RowHead").map((head) => {
-      const source = nodes(head.type(head.props)).find((node) => node.type?.name === "Source");
-      return textOf(source.type(source.props)).split(" · ")[0];
-    });
+    return readySources(table).map((label) => label.split(" · ")[0]);
   });
   const auto = "Prices from Wealthfolio's default source";
   await run.flush();
