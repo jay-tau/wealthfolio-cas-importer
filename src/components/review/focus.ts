@@ -3,7 +3,8 @@ import { focusDropped } from "../../lib/focus";
 
 /**
  * The Review screen's one status region and its focus moves. `announce` says what changed, read out
- * afresh even when it's the same text. `focusSoon` moves the focus once the element is on screen:
+ * afresh even when it's the same text. `announceWhile` returns a function that clears its own
+ * announcement if it's still the latest. `focusSoon` moves the focus once the element is on screen:
  * always for `force`, else only when the control pressed went away (`focusDropped`) or still holds
  * the focus while its request completes. An element with `data-focus-first` passes the focus to its
  * first radio, button or input.
@@ -15,6 +16,17 @@ export function useReviewFocus() {
     setSaid("");
     clearTimeout(sayTimer.current);
     sayTimer.current = setTimeout(() => setSaid(text), 60);
+  };
+  const announceWhile = (text: string) => {
+    announce(text);
+    const timer = sayTimer.current;
+    return () => {
+      if (sayTimer.current !== timer) return false;
+      clearTimeout(timer);
+      sayTimer.current = undefined;
+      setSaid("");
+      return true;
+    };
   };
   useEffect(() => () => clearTimeout(sayTimer.current), []);
 
@@ -40,5 +52,5 @@ export function useReviewFocus() {
     (first ?? element).focus();
     (first ?? element).scrollIntoView?.({ block: "nearest" });
   });
-  return { said, announce, focusSoon };
+  return { said, announce, announceWhile, focusSoon };
 }

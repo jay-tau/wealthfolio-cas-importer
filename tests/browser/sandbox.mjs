@@ -1476,6 +1476,44 @@ const runBrowser = async (browser, engine) => {
     await frame.getByRole("button", { name: "Change: Fund INFZ90K01LQ6, nothing new", exact: true }).waitFor();
     assert.equal(await transactionParts(), "13 imported before, skipped · 26 waiting for earlier purchases");
     await dFooter.getByText("Nothing is ready to import. See the transactions left out or waiting above.", { exact: true }).waitFor();
+    // This read didn't look up the funds chosen before, so Change on a line starts a lookup: the focus
+    // waits on the bar's summary, which says so, as does the status region. Once the question shows, the
+    // focus goes to its heading, even after the five seconds a focus move waits for its target, unless
+    // it was moved meanwhile (#413).
+    const nothingNewChange = (name) => frame.getByRole("button", { name: `Change: Fund ${fundCodes[name]}, nothing new`, exact: true });
+    await pause("market");
+    await nothingNewChange(detailed.liquid).press("Enter");
+    await waiting();
+    await focused(dSummary, "Change on a Nothing new line, during the lookup");
+    await dSummary.getByText("Looking up 1 fund…", { exact: true }).waitFor();
+    await dSaid.getByText("Looking up 1 fund…", { exact: true }).waitFor();
+    await tab.waitForTimeout(5_500);
+    await focused(dSummary, "Change on a Nothing new line, still looking up after five seconds");
+    await resume();
+    await focused(headingOf(detailed.liquid), "Change on a Nothing new line, after a lookup of over five seconds");
+    const elsewhere = fundsSelect();
+    const elsewhereFocused = () => elsewhere.evaluate((element) => document.hasFocus() && document.activeElement === element);
+    for (const [name, moved] of [[detailed.balanced, "in the add-on"], [detailed.overnight, "outside"]]) {
+      await pause("market");
+      await nothingNewChange(name).press("Enter");
+      await waiting();
+      await focused(dSummary, `Change on a Nothing new line, during the lookup, before the focus is moved ${moved}`);
+      await dSaid.getByText("Looking up 1 fund…", { exact: true }).waitFor();
+      if (moved === "outside") await clickOutside();
+      else {
+        await elsewhere.focus();
+        assert.equal(await elsewhereFocused(), true, "The funds account has focus before the lookup settles");
+      }
+      await resume();
+      // The heading's focus move runs when React puts it on screen.
+      await headingOf(name).waitFor();
+      if (moved === "outside") await stayedOutside("Change on a Nothing new line, the focus moved outside during the lookup");
+      else assert.equal(await elsewhereFocused(), true, "The funds account still has focus after the lookup settles");
+    }
+    for (const name of [detailed.liquid, detailed.balanced, detailed.overnight]) await useFund(name);
+    await dSettled();
+    assert.deepEqual(await nothingNewLines(), ["Fund INFZ90K01LQ6", "Fund INFZ90K01BA1", "Fund 0P0000TBCB", "Fund 0P0000TONF"].map((name) => `Nothing new for ${name}.`));
+    await dFooter.getByText("Nothing is ready to import. See the transactions left out or waiting above.", { exact: true }).waitFor();
     const finished = frame.getByText("Finished: nothing from made-up-cas.pdf was imported.", { exact: true });
     const finish = async () => {
       await dFooter.getByRole("button", { name: "Finish", exact: true }).click();

@@ -1,7 +1,7 @@
 import type { Account, ActivityDetails, ActivityImport, AddonContext, ImportActivitiesResult } from "@wealthfolio/addon-sdk";
 import { QueryKeys } from "@wealthfolio/addon-sdk";
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Spinner } from "@wealthfolio/ui";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EntryFacts, readEntryFacts, recheckEntries, recheckLink, reuseBankEntry, type StaleEntry } from "../cas/bank-entries";
 import { abs, add, cmp, dec, type Dec, format, isZero, mul, neg, sub } from "../cas/decimal";
 import { type Mapping, mapStatement } from "../cas/mapping";
@@ -462,7 +462,7 @@ export function DetailedImport({
   const [discard, setDiscard] = useState(false);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   // The plan couldn't be worked out: with the add-on's own explanation, if it has one.
-  const [prepareError, setPrepareError] = useState<{ why: string } | null>(null);
+  const [prepareError, setPrepareError] = useState<{ why: string; message: string; clear: () => boolean } | null>(null);
   const [imported, setImportedState] = useState<Imported | null>(null);
   // The latest result, for Try again, which goes on from it.
   const latestImported = useRef<Imported | null>(null);
@@ -479,7 +479,6 @@ export function DetailedImport({
   // Bumped when the page is opened again or bank entries changed: Wealthfolio may have changed meanwhile.
   const [generation, setGeneration] = useState(0);
   const wide = useWide();
-  const { said, announce, focusSoon } = useReviewFocus();
 
   // Each choice as its select shows it: an account ID, `LEFT_OUT`, `NO_BANK`, "" for Same as above or
   // None, null for none yet.
@@ -662,8 +661,8 @@ export function DetailedImport({
         if (run !== latestPrepare.current) return;
         api.logger.error(`Couldn't work out what will be imported: ${String(e)}`);
         const why = explanation(e);
-        setPrepareError({ why });
-        announce(`${CANT_PLAN}${why ? ` ${why}` : ""}`);
+        const message = `${CANT_PLAN}${why ? ` ${why}` : ""}`;
+        setPrepareError({ why, message, clear: announceWhile(message) });
         settleRetry(false);
       },
     );
@@ -1522,10 +1521,50 @@ export function DetailedImport({
       afterAnswer.current = from;
     }
   };
+  // A fund reopened before this read looked it up, until its lookup is done.
+  const reopenedLookup = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const reopenedKey = reopenedLookup.current;
+    if (!reopenedKey || lookingUp.includes(reopenedKey)) return;
+    reopenedLookup.current = null;
+    // In the commit that shows the question, however long the lookup took: its heading gets the focus
+    // only from the bar's summary, in the active frame.
+    if (!openKeys.includes(reopenedKey) || !document.hasFocus() || document.activeElement?.id !== ids.summary) return;
+    const heading = document.getElementById(ids.question(reopenedKey));
+    heading?.focus();
+    heading?.scrollIntoView?.({ block: "nearest" });
+  });
+  // Check the summary's focus before other Review moves in the same commit, such as Try again.
+  const { said, announce, announceWhile, focusSoon } = useReviewFocus();
+
+  const lookupText = `Looking up ${plural(lookingUp.length, "fund")}…`;
+  // A reopened fund has an answer entry with no choice. More than one can still be looking up.
+  const reopenedLookupCount = lookingUp.some((key) => key in answers) ? lookingUp.length : 0;
+  const lookupAnnouncement = useRef<{ count: number; error: typeof prepareError; clear?: () => boolean }>({ count: 0, error: null });
+  useLayoutEffect(() => {
+    const previous = lookupAnnouncement.current;
+    const cleared = previous.clear?.();
+    const newError = prepareError !== previous.error ? prepareError : null;
+    // A new error already announced. Add the count only if a later message hasn't replaced it.
+    const sayLookup = reopenedLookupCount && (newError ? newError.clear() : cleared || reopenedLookupCount > previous.count);
+    const message = prepareError ? `${lookupText} ${prepareError.message}` : lookupText;
+    // Once the lookups end, the error that's still there is said again, and taken back if it goes
+    // before it's read out, as when the folio is left out.
+    const clear = sayLookup
+      ? announceWhile(message)
+      : !reopenedLookupCount && cleared && prepareError ? announceWhile(prepareError.message) : undefined;
+    lookupAnnouncement.current = { count: reopenedLookupCount, error: prepareError, clear };
+  }, [reopenedLookupCount, prepareError]);
+
   const reopen = (key: string) => {
     if (busyEditor(`answer-${key}`)) return;
+    reopenedLookup.current = null;
     setAnswers((all) => ({ ...all, [key]: undefined }));
-    focusSoon(ids.question(key));
+    if (searched.current.has(key) || !foliosOf(key).some(included)) return focusSoon(ids.question(key));
+    // Its choice was remembered, so this read didn't look the fund up, and its question shows once the
+    // lookup is done. Meanwhile the focus waits on the bar's summary, which says so.
+    reopenedLookup.current = key;
+    focusSoon(ids.summary, false, document.activeElement);
   };
   // A payment check's answer doesn't change the plan, so the focus moves on at once.
   const answerCheck = (check: BankCheckModel, linked: boolean) => {
@@ -2833,17 +2872,20 @@ export function DetailedImport({
               }),
             };
           }
-          if (renaming) return { lines: [<p key="r" className="text-warning">Save or cancel the new account name first.</p>] };
+          const lookupLine = <p key="l">{lookupText}</p>;
+          const reopenedLines = reopenedLookupCount ? [lookupLine] : [];
+          if (renaming) return { lines: [...reopenedLines, <p key="r" className="text-warning">Save or cancel the new account name first.</p>] };
           if (prepareError && !nothing) {
             return {
               lines: [
+                ...reopenedLines,
                 <p key="x" className="text-destructive">{CANT_PLAN}</p>,
                 ...(prepareError.why ? [<p key="why">{prepareError.why}</p>] : []),
               ],
             };
           }
-          if (editor) return { lines: [<p key="e" className="text-warning">Save or cancel {editWhat} first.</p>] };
-          if (lookingUp.length) return { lines: [<p key="l">Looking up {plural(lookingUp.length, "fund")}…</p>] };
+          if (editor) return { lines: [...reopenedLines, <p key="e" className="text-warning">Save or cancel {editWhat} first.</p>] };
+          if (lookingUp.length) return { lines: [lookupLine] };
           if (questionCount) return { lines: [<p key="q">{leftWords}</p>] };
           if (nothing && counts?.total !== 0) return { lines: [<p key="n">Nothing from this statement will be imported.</p>] };
           if (!current || !counts) return { lines: [<p key="w" className="text-muted-foreground">Working out what will be imported…</p>] };

@@ -951,6 +951,136 @@ test("a failed remembered asset can be changed without a prepared plan", async (
   assert.deepEqual(remembers, []);
 });
 
+test("reopened lookups keep their count and respect focus while the plan still fails (#413)", async () => {
+  const { run, props, api, profiles } = setup({ entries: [] });
+  const [flexi, liquid, balanced] = props.data.folios[0].schemes;
+  const [bond] = props.data.folios[1].schemes;
+  const broken = props.fundChoices[choices.fundKey(flexi)].fund;
+  broken.assetId = "missing-type";
+  profiles[broken.assetId] = { instrumentSymbol: broken.symbol, instrumentExchangeMic: "XBOM" };
+  const pending = new Map();
+  api.market.searchTicker = (query) => new Promise((resolve, reject) => pending.set(query, { resolve, reject }));
+  const headingsFocused = [];
+  const summary = { id: "review-summary", dataset: {}, focus() { document.activeElement = this; } };
+  document.getElementById = (id) => {
+    if (id === summary.id) return summary;
+    return id.startsWith("review-q-") ? { dataset: {}, focus() { headingsFocused.push(id); } } : null;
+  };
+  const planError = "We couldn't work out what will be saved. Nothing was saved.";
+  const reopen = (scheme) => nodes(run.tree).find((node) => node.props?.["aria-label"] === `Change: ${scheme.scheme}`).props.onClick();
+  const question = (scheme) => nodes(run.tree).find((node) => node.type?.name === "QuestionCard" && node.props.item.key === choices.fundKey(scheme));
+  const checkLookupStatus = async (line) => {
+    assert.deepEqual(footer(run).slice(0, 2), [line, planError]);
+    assert.ok((await announced(run)).startsWith(`${line} ${planError}`));
+  };
+
+  await run.flush();
+  reopen(liquid);
+  await run.flush();
+  assert.equal(document.activeElement, summary);
+  await checkLookupStatus("Looking up 1 fund…");
+
+  reopen(balanced);
+  await run.flush();
+  await checkLookupStatus("Looking up 2 funds…");
+
+  document.activeElement = document.body;
+  pending.get(balanced.isin).reject(new Error("Search unavailable"));
+  await run.flush();
+  assert.ok(question(balanced), "A failed search still opens the question");
+  assert.deepEqual(headingsFocused, [], "Focus moved off the summary stays off it");
+  await checkLookupStatus("Looking up 1 fund…");
+
+  reopen(bond);
+  await run.flush();
+  await checkLookupStatus("Looking up 2 funds…");
+
+  // One automatic lookup can settle in the same render as a typed result, with another still waiting.
+  const { item, searches } = question(balanced).props;
+  document.activeElement = {};
+  searches.setText(item.key, "TYPED");
+  await run.flush();
+  searches.search(item);
+  pending.get(bond.isin).resolve([liquidScheme]);
+  pending.get("TYPED").resolve([liquidScheme]);
+  await run.flush();
+  assert.deepEqual(footer(run).slice(0, 2), ["Looking up 1 fund…", planError]);
+  assert.equal(await announced(run), "1 result found. Use it to continue.");
+
+  // Release the typed search in the plan's failure callback so the result is queued last.
+  let failRetry;
+  api.activities.getAll = () => new Promise((_, reject) => { failRetry = reject; });
+  find(run, "Footer").go.onClick();
+  searches.setText(item.key, "TYPED AGAIN");
+  await run.flush();
+  searches.search(item);
+  api.logger.error = () => pending.get("TYPED AGAIN").resolve([liquidScheme, switchedResult()]);
+  failRetry(new Error("Activities unavailable"));
+  await run.flush();
+  assert.deepEqual(footer(run).slice(0, 2), ["Looking up 1 fund…", planError]);
+  assert.equal(await announced(run), "2 results found. Choose one to continue.");
+
+  document.activeElement = summary;
+  pending.get(liquid.isin).resolve([liquidScheme]);
+  await run.flush();
+  assert.ok(question(liquid), "Change asks for a choice even when AMFI can match the fund");
+  assert.deepEqual(headingsFocused, [], "The older lookup no longer owns the focus move");
+  assert.equal(footer(run)[0], planError);
+  assert.equal(await announced(run), "2 results found. Choose one to continue.");
+});
+
+test("leaving out a reopened fund's folio doesn't announce the plan error it clears (#413)", async () => {
+  const { run, props, api, profiles, keys } = setup({ entries: [] });
+  const [flexi, liquid] = props.data.folios[0].schemes;
+  const broken = props.fundChoices[choices.fundKey(flexi)].fund;
+  broken.assetId = "missing-type";
+  profiles[broken.assetId] = { instrumentSymbol: broken.symbol, instrumentExchangeMic: "XBOM" };
+  api.market.searchTicker = () => new Promise(() => {});
+  const planError = "We couldn't work out what will be saved. Nothing was saved.";
+  await run.flush();
+  nodes(run.tree).find((node) => node.props?.["aria-label"] === `Change: ${liquid.scheme}`).props.onClick();
+  await run.flush();
+  assert.ok((await announced(run)).startsWith(`Looking up 1 fund… ${planError}`));
+  // The lookup ends with the folio, a commit before the plan's error is cleared, and within the
+  // status region's 60 ms delay. The plan is still being worked out again after it.
+  api.activities.checkImport = () => new Promise(() => {});
+  saveTo(run).onChange(keys.fictiva, choices.LEFT_OUT);
+  await run.flush();
+  assert.deepEqual(footer(run), ["Working out what will be imported…"]);
+  assert.equal(await announced(run), "");
+});
+
+test("a plan retry that settles with a reopened lookup still returns focus to the bar (#413)", async () => {
+  const { run, props, api, profiles } = setup({ entries: [] });
+  const [flexi, liquid] = props.data.folios[0].schemes;
+  const broken = props.fundChoices[choices.fundKey(flexi)].fund;
+  broken.assetId = "missing-type";
+  const profile = { instrumentSymbol: broken.symbol, instrumentExchangeMic: "XBOM" };
+  profiles[broken.assetId] = profile;
+  let finishLookup, finishPlan;
+  api.market.searchTicker = () => new Promise((resolve) => { finishLookup = resolve; });
+  const focusable = (id) => ({ id, dataset: {}, focus() { document.activeElement = this; } });
+  const summary = focusable("review-summary");
+  document.getElementById = (id) => id === summary.id ? summary : focusable(id);
+
+  await run.flush();
+  nodes(run.tree).find((node) => node.props?.["aria-label"] === `Change: ${liquid.scheme}`).props.onClick();
+  await run.flush();
+  assert.equal(document.activeElement, summary);
+
+  profile.instrumentType = "MUTUALFUND";
+  api.activities.getAll = () => new Promise((resolve) => { finishPlan = resolve; });
+  focusable("try-again").focus();
+  assert.equal(find(run, "Footer").go.label, "Try again");
+  find(run, "Footer").go.onClick();
+  await run.flush();
+  finishPlan([]);
+  finishLookup([liquidScheme]);
+  await run.flush();
+  assert.equal(find(run, "QuestionCard").item.key, choices.fundKey(liquid));
+  assert.equal(document.activeElement, summary);
+});
+
 test("chips count each PAN's own rows when one shared fund waits for earlier purchases", async () => {
   const { run, keys } = setup({ entries: [], change(data) {
     const liquid = data.folios[0].schemes.find((s) => s.scheme.includes("Liquid"));
@@ -3099,9 +3229,11 @@ test("a fund with nothing new still has Change on its line", async () => {
   const change = nodes(run.tree).find((node) => node.props?.["aria-label"]?.endsWith("nothing new") && node.props.onClick);
   // Named as its line names the fund, not by the statement's name.
   assert.equal(change.props["aria-label"], "Change: Fictiva Liquid Fund, nothing new");
+  assert.equal(await announced(run), "No questions for you.");
   change.props.onClick();
   await run.flush();
   assert.ok(find(run, "QuestionCard"));
+  assert.equal(await announced(run), "", "A completed lookup leaves no lookup announcement");
 });
 
 test("Nothing new's Change names the fund its line names, numbered when two funds read the same (#349)", async () => {
