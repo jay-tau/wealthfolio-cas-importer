@@ -221,10 +221,8 @@ export async function checkImportSequences({ open, url }) {
         await retry.click();
         await frame.getByText("The import history was saved.", { exact: true }).first().waitFor();
         await settled();
-        const made = await writesSince(before);
-        for (const label of ["snapshots.save", "quotes.update", "assets.updateProfile"]) {
-          assert.ok(!made.includes(label), `Try again saves only the import history, not ${label}: ${made}`);
-        }
+        // `host.writes` leaves out the add-on's storage, where the import history goes.
+        assert.deepEqual(await writesSince(before), [], "Try again saves only the import history: no snapshot, quote or profile");
         await checkHistory(await hostState(), true);
       }
       await leave();
@@ -243,7 +241,7 @@ export async function checkImportSequences({ open, url }) {
       await frame.getByRole("button", { name: "Finish", exact: true }).click();
       await frame.getByText("Finished: nothing from made-up-sequence-detailed.pdf was imported.", { exact: true }).waitFor();
       await settled();
-      assert.ok(!(await writesSince(before.writes)).includes("activities.import"), "the reread imports nothing");
+      assert.deepEqual(await writesSince(before.writes), [], "the reread and Finish write nothing to the portfolio, no import included");
       assert.deepEqual((await hostState()).activities, before.activities, "the reread leaves the activities as they were");
     },
 
@@ -254,7 +252,7 @@ export async function checkImportSequences({ open, url }) {
       const row = frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: Samplefolk Bluechip Fund$/ }) });
       await row.getByText(/^Prices from the statement · chosen before · Change$/).waitFor();
       await leave();
-      assert.ok(!(await writesSince(before)).includes("snapshots.save"), "the reread and leaving save no snapshot");
+      assert.deepEqual(await writesSince(before), [], "the reread and leaving write nothing to the portfolio, no snapshot included");
     },
   };
 
@@ -280,10 +278,13 @@ export async function checkImportSequences({ open, url }) {
     const asset = host.assets[statementAsset];
     assert.equal(asset?.symbol, isin, "the host made the statement-priced asset under the ISIN");
     assert.equal(asset.exchangeMic, null);
-    const { holdings } = host.snapshots[holdingsAccount.id][snapshotDate];
+    const { holdings, cash } = host.snapshots[holdingsAccount.id][snapshotDate];
+    // The account had no snapshot, so no cash to keep.
+    assert.deepEqual(cash, {}, "the snapshot adds no cash");
     assert.equal(holdings.length, 1);
     const [holding] = holdings;
     assert.equal(holding.symbol, isin);
+    assert.equal(holding.currency, "INR", "the snapshot's holding is in rupees");
     assert.equal(holding.exchangeMic ?? null, null);
     assert.equal(holding.assetId ?? statementAsset, statementAsset);
     assert.ok(sameUnits(holding.quantity, summaryScheme.close), `units ${holding.quantity}`);
