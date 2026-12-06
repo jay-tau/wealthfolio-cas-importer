@@ -572,9 +572,17 @@ export function importRows(
   return plan.flatMap((t) => {
     if (t.transaction.held) return [];
     const rows = t.transaction.bank && reuseBankRow(t) ? t.rows.filter((r) => r.activity === t.transaction.activity) : t.rows;
-    if (t.status === "new") return rows.map((r) => r.activity);
-    if (t.status === "invalid" || t.status === "held" || t.transaction.arriving || !importAnyway(t)) return [];
-    return rows.map((r) => ({ ...r.activity, forceImport: true }));
+    switch (t.status) {
+      case "new":
+        return rows.map((r) => r.activity);
+      case "invalid":
+      case "held":
+        return [];
+      case "existing":
+      case "duplicate":
+        if (t.transaction.arriving || !importAnyway(t)) return [];
+        return rows.map((r) => ({ ...r.activity, forceImport: true }));
+    }
   });
 }
 

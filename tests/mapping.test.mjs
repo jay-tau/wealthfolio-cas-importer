@@ -1668,6 +1668,19 @@ test("rows #1 leaves for later are warnings; event-only rows are skipped", () =>
   );
 });
 
+test("a row type casparser adds later is left out with UNKNOWN's warning, and doesn't change another row's ID", () => {
+  const unsupported = "casparser couldn't tell what this row is, so it isn't imported.";
+  // Not a TransactionType, with the units and amount of a purchase on its day.
+  const later = tx("2024-01-10", "MADE_UP", "1000.00", "100.000", "10.0000");
+  const mapping = map(statement(scheme("A", [later])));
+  assert.deepEqual(summary(mapping), { rows: [], warnings: [unsupported] });
+  assert.deepEqual(mapping.outcomes.map((o) => o.leftOut), [{ kind: "row", reason: unsupported }]);
+  // The purchase's ID counts equal rows before it that make a transaction; neither of these does.
+  const bought = tx("2024-01-10", "PURCHASE", "1000.00", "100.000", "10.0000");
+  const ids = (...rows) => map(statement(scheme("A", rows))).transactions.map((t) => t.activity.sourceRecordId);
+  for (const before of [later, { ...later, type: "UNKNOWN" }]) assert.deepEqual(ids(before, bought), ids(bought), before.type);
+});
+
 test("units moved without a payment are warnings, whatever casparser calls them", () => {
   const mapping = map(
     statement(
