@@ -1,7 +1,7 @@
 import type { Account, ActivityDetails, ActivityImport, AddonContext, ImportActivitiesResult } from "@wealthfolio/addon-sdk";
 import { QueryKeys } from "@wealthfolio/addon-sdk";
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Spinner } from "@wealthfolio/ui";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EntryFacts, readEntryFacts, recheckEntries, recheckLink, reuseBankEntry, type StaleEntry } from "../cas/bank-entries";
 import { abs, add, cmp, dec, type Dec, format, isZero, mul, neg, sub } from "../cas/decimal";
 import { type Mapping, mapStatement } from "../cas/mapping";
@@ -479,7 +479,7 @@ export function DetailedImport({
   // Bumped when the page is opened again or bank entries changed: Wealthfolio may have changed meanwhile.
   const [generation, setGeneration] = useState(0);
   const wide = useWide();
-  const { said, announce, focusSoon } = useReviewFocus();
+  const { said, announce, announceWhile, focusSoon } = useReviewFocus();
 
   // Each choice as its select shows it: an account ID, `LEFT_OUT`, `NO_BANK`, "" for Same as above or
   // None, null for none yet.
@@ -661,9 +661,7 @@ export function DetailedImport({
       (e) => {
         if (run !== latestPrepare.current) return;
         api.logger.error(`Couldn't work out what will be imported: ${String(e)}`);
-        const why = explanation(e);
-        setPrepareError({ why });
-        announce(`${CANT_PLAN}${why ? ` ${why}` : ""}`);
+        setPrepareError({ why: explanation(e) });
         settleRetry(false);
       },
     );
@@ -1524,22 +1522,46 @@ export function DetailedImport({
   };
   // A fund reopened before this read looked it up, until its lookup is done.
   const reopenedLookup = useRef<string | null>(null);
-  useEffect(() => {
-    const key = reopenedLookup.current;
-    if (!key || !searched.current.has(key)) return;
+  const lookupText = `Looking up ${plural(lookingUp.length, "fund")}…`;
+  // A reopened fund has an answer entry with no choice. More than one can still be looking up.
+  const reopenedLookupText = lookingUp.some((key) => key in answers) ? lookupText : null;
+  const lookupAnnouncement = useRef<{ error: typeof prepareError; clear: () => boolean } | null>(null);
+  // Says how many funds are looked up while a reopened one is, with the plan's error if it failed
+  // meanwhile. Once they're done, it takes its words back unless a newer message replaced them, and
+  // says the error again if it's still there.
+  useLayoutEffect(() => {
+    const errorText = prepareError ? `${CANT_PLAN}${prepareError.why ? ` ${prepareError.why}` : ""}` : "";
+    if (reopenedLookupText) {
+      const clear = announceWhile(errorText ? `${reopenedLookupText} ${errorText}` : reopenedLookupText);
+      lookupAnnouncement.current = { error: prepareError, clear };
+      return;
+    }
+    const lookup = lookupAnnouncement.current;
+    lookupAnnouncement.current = null;
+    const cleared = lookup?.clear();
+    // Keep a newer message when the only change is that the lookup ended.
+    if (errorText && (!lookup || cleared || lookup.error !== prepareError)) announce(errorText);
+  }, [reopenedLookupText, prepareError]);
+  useLayoutEffect(() => {
+    const reopenedKey = reopenedLookup.current;
+    if (!reopenedKey || lookingUp.includes(reopenedKey)) return;
     reopenedLookup.current = null;
-    // However long the lookup took, the focus goes on to the question from the bar's summary.
-    if (openKeys.includes(key)) focusSoon(ids.question(key), false, document.getElementById(ids.summary));
+    // In the commit that shows the question, however long the lookup took: its heading gets the focus
+    // only from the bar's summary, in the active frame.
+    if (!openKeys.includes(reopenedKey) || !document.hasFocus() || document.activeElement?.id !== ids.summary) return;
+    const heading = document.getElementById(ids.question(reopenedKey));
+    heading?.focus();
+    heading?.scrollIntoView?.({ block: "nearest" });
   });
   const reopen = (key: string) => {
     if (busyEditor(`answer-${key}`)) return;
+    reopenedLookup.current = null;
     setAnswers((all) => ({ ...all, [key]: undefined }));
     if (searched.current.has(key) || !foliosOf(key).some(included)) return focusSoon(ids.question(key));
     // Its choice was remembered, so this read didn't look the fund up, and its question shows once the
     // lookup is done. Meanwhile the focus waits on the bar's summary, which says so.
     reopenedLookup.current = key;
     focusSoon(ids.summary, false, document.activeElement);
-    announce(`Looking up ${plural(lookingUp.length + 1, "fund")}…`);
   };
   // A payment check's answer doesn't change the plan, so the focus moves on at once.
   const answerCheck = (check: BankCheckModel, linked: boolean) => {
@@ -2847,17 +2869,20 @@ export function DetailedImport({
               }),
             };
           }
-          if (renaming) return { lines: [<p key="r" className="text-warning">Save or cancel the new account name first.</p>] };
+          const lookupLine = <p key="l">{lookupText}</p>;
+          const reopenedLines = reopenedLookupText ? [lookupLine] : [];
+          if (renaming) return { lines: [...reopenedLines, <p key="r" className="text-warning">Save or cancel the new account name first.</p>] };
           if (prepareError && !nothing) {
             return {
               lines: [
+                ...reopenedLines,
                 <p key="x" className="text-destructive">{CANT_PLAN}</p>,
                 ...(prepareError.why ? [<p key="why">{prepareError.why}</p>] : []),
               ],
             };
           }
-          if (editor) return { lines: [<p key="e" className="text-warning">Save or cancel {editWhat} first.</p>] };
-          if (lookingUp.length) return { lines: [<p key="l">Looking up {plural(lookingUp.length, "fund")}…</p>] };
+          if (editor) return { lines: [...reopenedLines, <p key="e" className="text-warning">Save or cancel {editWhat} first.</p>] };
+          if (lookingUp.length) return { lines: [lookupLine] };
           if (questionCount) return { lines: [<p key="q">{leftWords}</p>] };
           if (nothing && counts?.total !== 0) return { lines: [<p key="n">Nothing from this statement will be imported.</p>] };
           if (!current || !counts) return { lines: [<p key="w" className="text-muted-foreground">Working out what will be imported…</p>] };

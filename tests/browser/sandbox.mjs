@@ -1488,9 +1488,11 @@ const runBrowser = async (browser, engine) => {
     await dSummary.getByText("Looking up 1 fund…", { exact: true }).waitFor();
     await dSaid.getByText("Looking up 1 fund…", { exact: true }).waitFor();
     await tab.waitForTimeout(5_500);
+    await focused(dSummary, "Change on a Nothing new line, still looking up after five seconds");
     await resume();
     await focused(headingOf(detailed.liquid), "Change on a Nothing new line, after a lookup of over five seconds");
-    const elsewhere = nothingNewChange(detailed.corporate);
+    const elsewhere = fundsSelect();
+    const elsewhereFocused = () => elsewhere.evaluate((element) => document.hasFocus() && document.activeElement === element);
     for (const [name, moved] of [[detailed.balanced, "in the add-on"], [detailed.overnight, "outside"]]) {
       await pause("market");
       await nothingNewChange(name).press("Enter");
@@ -1498,13 +1500,15 @@ const runBrowser = async (browser, engine) => {
       await focused(dSummary, `Change on a Nothing new line, during the lookup, before the focus is moved ${moved}`);
       await dSaid.getByText("Looking up 1 fund…", { exact: true }).waitFor();
       if (moved === "outside") await clickOutside();
-      else await elsewhere.focus();
+      else {
+        await elsewhere.focus();
+        assert.equal(await elsewhereFocused(), true, "The funds account has focus before the lookup settles");
+      }
       await resume();
+      // The heading's focus move runs when React puts it on screen.
       await headingOf(name).waitFor();
-      await dSettled();
-      await painted();
       if (moved === "outside") await stayedOutside("Change on a Nothing new line, the focus moved outside during the lookup");
-      else await focused(elsewhere, "Change on a Nothing new line, the focus moved in the add-on during the lookup");
+      else assert.equal(await elsewhereFocused(), true, "The funds account still has focus after the lookup settles");
     }
     for (const name of [detailed.liquid, detailed.balanced, detailed.overnight]) await useFund(name);
     await dSettled();
