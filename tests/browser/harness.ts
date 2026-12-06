@@ -7,7 +7,8 @@
 // asset's average cost as its quote for the day, and profile updates store every field as sent,
 // both as Wealthfolio does. Activity imports, created transfers and links are checked against the
 // rules the add-on's writes keep as they land. The parser's Workers can be made to stall or stop.
-// Wealthfolio's own checks are left to the end-to-end run in the pull request.
+// Wealthfolio's own checks are left to the end-to-end run in the pull request. On the stubbed page
+// (#388), the page starts at once, with Workers that answer with parsed statements and never start Pyodide.
 import type {
   ActivityCreate,
   ActivityDetails,
@@ -79,6 +80,10 @@ const host = {
   // entry into a transfer, linking the two, or returning the successful link's answer.
   failLinkStep: "" as "" | "create" | "update" | "link" | "answer",
   storage: new Map<string, string>(),
+  // Storage refuses to set keys that start with this, before changing anything. Each key it refused,
+  // with how many snapshot saves had been sent by then.
+  failSetPrefix: "",
+  failedSets: [] as { key: string; saves: number }[],
   secrets: new Map<string, string>(),
   activities: [] as ActivityDetails[],
   searches: [] as string[],
@@ -138,6 +143,8 @@ const host = {
   failQuoteIds: [] as string[],
   failSearchQueries: [] as string[],
   emptySearchQueries: [] as string[],
+  // Skip the default synthetic results for queries without a fixture or a saved asset.
+  noDefaultSearchResults: false,
   // AMFI added in Wealthfolio's Settings → Market data. Off until a test adds it, as in a new profile.
   amfi: false,
   // How the market data providers are listed: as Wealthfolio 3.13.0 does, with AMFI's `enabled`
@@ -167,6 +174,8 @@ const host = {
   saves: [] as { accountId: string; date: string }[],
   // What accounts that track transactions hold, by symbol on XBOM.
   held: {} as Record<string, string[]>,
+  // Instead of `held`, an account without a snapshot holds what its trades and transfers add up to, as in Wealthfolio.
+  holdingsFromActivities: false,
   parsed: 0,
   // The password each read was given, in order.
   passwords: [] as string[],
@@ -215,6 +224,8 @@ const host = {
     inflight: new Set<string>(),
     saves: [] as { account: string; date: string; sentAt: string; doneAt?: string; error?: string }[],
   },
+  // Parsed statements by the text of the "PDF" that stands for them, for the stubbed page.
+  stubbed: {} as Record<string, unknown>,
 };
 declare global {
   interface Window {
@@ -452,7 +463,7 @@ const stored = (row: ActivityImport, i: number) =>
     assetId: row.symbol ? assetId({ symbol: row.symbol, exchangeMic: row.exchangeMic, instrumentType: row.instrumentType } as SnapshotHoldingInput) : "",
     assetSymbol: row.symbol ?? "",
     status: "POSTED",
-    fee: null,
+    fee: row.fee == null ? null : String(row.fee),
     comment: undefined,
   }) as unknown as ActivityDetails;
 
@@ -634,6 +645,20 @@ const api = {
       if (archivedOther(accountId)) return [];
       const date = latest(accountId);
       if (date) return snapshotHoldings(accountId, date);
+      if (host.holdingsFromActivities) {
+        const units = new Map<string, { symbol: string; quantity: number }>();
+        for (const a of host.activities) {
+          const sign = { BUY: 1, TRANSFER_IN: 1, SELL: -1, TRANSFER_OUT: -1 }[a.activityType as string];
+          if (a.accountId !== accountId || !a.assetId || !sign) continue;
+          const held = units.get(a.assetId) ?? { symbol: a.assetSymbol, quantity: 0 };
+          units.set(a.assetId, { ...held, quantity: held.quantity + sign * Number(a.quantity) });
+        }
+        return [...units].filter(([, h]) => h.quantity !== 0).map(([id, { symbol, quantity }]) => ({
+          holdingType: "security",
+          instrument: { id, symbol, exchangeMic: assetOf(id).exchangeMic, quoteMode: host.pricingModes[symbol] ?? "MARKET" },
+          quantity,
+        }));
+      }
       return (host.held[accountId] ?? []).map((symbol) => ({
         holdingType: "security",
         instrument: { id: `asset-${symbol}`, symbol: host.assets[`asset-${symbol}`]?.displayCode ?? symbol, exchangeMic: "XBOM", quoteMode: host.pricingModes[symbol] ?? "MARKET" },
@@ -949,6 +974,7 @@ const api = {
       const schemes = amfi.filter((r) => !existing.some((e) => e.canonicalSymbol === r.symbol && !e.exchangeMic));
       return [...existing, ...(amfi.length && /^INF/.test(query) && existing.some((e) => !e.exchangeMic) ? [fund(query)] : []), ...schemes];
     }
+    if (host.noDefaultSearchResults) return [];
     // Like Yahoo, no NPS schemes and few Indian bonds. One bond is listed under its ISIN.
     if (query === "INEZ93A08016") return [{ ...fund(query), canonicalExchangeMic: undefined, exchangeMic: undefined, quoteType: "BOND", longName: "Democorp Infra 7.60% 2033" }];
     if (/^INE\w{4}0[78]\d{3}$/.test(query) || /\b(NCD|BD)\b/.test(query) || query.startsWith("NPS TRUST")) return [];
@@ -968,6 +994,10 @@ const api = {
     set: async (key: string, value: string) => {
       await wait("set");
       await wait(`set:${value}`);
+      if (host.failSetPrefix && key.startsWith(host.failSetPrefix)) {
+        host.failedSets.push({ key, saves: host.saves.length });
+        throw new Error("Storage unavailable");
+      }
       host.storage.set(key, value);
     },
     delete: async (key: string) => {
@@ -1055,7 +1085,49 @@ const api = {
   }
 }
 
+// Shows the import page on the fake host, with `assets` as its packaged files.
+const mount = (assets: AddonAssets) => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const ctx = { assets, api } as unknown as AddonContext;
+  let opens = 0;
+  const location = () => ({ pathname: "/addons/cas-importer", search: "", hash: "", params: {} });
+  host.reopen = () => flushSync(() => root.render(createElement(ImportPage, { ctx, location: location(), key: ++opens })));
+  host.revisit = () => flushSync(() => root.render(createElement(ImportPage, { ctx, location: location(), key: opens })));
+  host.reopen();
+};
+
+// The parser's Worker on the stubbed page. It starts without Python's files, and answers each PDF,
+// whose text names a statement in `host.stubbed`, with that statement as casparser parsed it.
+class StubWorker {
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+
+  postMessage(message: { type: string; id?: number; pdf?: ArrayBuffer }) {
+    const statement = message.pdf && host.stubbed[new TextDecoder().decode(message.pdf)];
+    const reply = message.type === "boot"
+      ? { type: "ready" }
+      : statement ? { id: message.id, json: JSON.stringify(statement) } : { id: message.id, errorType: "CASParseError" };
+    setTimeout(() => this.onmessage?.({ data: reply }));
+  }
+
+  terminate() {}
+}
+
 window.addEventListener("message", async ({ data }) => {
+  // The stubbed page, for checks that read many statements: no parser checks first, no startup
+  // pause before the saved password is read, and StubWorker in place of Pyodide.
+  if (data.stubbed) {
+    host.stubbed = data.stubbed;
+    host.pause = "";
+    window.Worker = StubWorker as unknown as typeof Worker;
+    const runtime = new Blob([JSON.stringify({ files: [], wasmParts: [], wheels: [] })]);
+    mount({ getBlob: async (path: string) => {
+      if (path === "assets/runtime/files.json") return runtime;
+      throw new Error(`Not packaged: ${path}`);
+    } } as unknown as AddonAssets);
+    parent.postMessage({ result: { stubbed: true } }, "http://sandbox.test");
+    return;
+  }
   const assets = {
     getBlob: async (path: string) => data.files[path] ?? Promise.reject(new Error(`Not packaged: ${path}`)),
   } as unknown as AddonAssets;
@@ -1085,14 +1157,8 @@ window.addEventListener("message", async ({ data }) => {
   clearInterval(timer);
   result.maxFrameGapMs = Math.round(maxGap);
   parser.dispose();
-  const root = createRoot(document.body.appendChild(document.createElement("div")));
-  const ctx = { assets, api } as unknown as AddonContext;
-  let opens = 0;
-  const location = () => ({ pathname: "/addons/cas-importer", search: "", hash: "", params: {} });
-  host.reopen = () => flushSync(() => root.render(createElement(ImportPage, { ctx, location: location(), key: ++opens })));
-  host.revisit = () => flushSync(() => root.render(createElement(ImportPage, { ctx, location: location(), key: opens })));
-  host.reopen();
-  // Only to the test's own pages, both at sandbox.test in sandbox.mjs.
+  mount(assets);
+  // Only to the test's own pages, all at sandbox.test in sandbox.mjs.
   parent.postMessage({ result }, "http://sandbox.test");
 });
 parent.postMessage({ ready: true }, "*");

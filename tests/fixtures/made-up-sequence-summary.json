@@ -1,0 +1,47 @@
+{
+  "statement_period": {
+    "from": "30-Jun-2025",
+    "to": "30-Jun-2025"
+  },
+  "folios": [
+    {
+      "folio": "95123456 / 78",
+      "amc": "Samplefolk Mutual Fund",
+      "name": null,
+      "PAN": "",
+      "KYC": null,
+      "PANKYC": null,
+      "schemes": [
+        {
+          "scheme": "Samplefolk Bluechip Fund - Direct Plan - Growth",
+          "advisor": null,
+          "rta_code": "SBCDG",
+          "rta": "CAMS",
+          "type": "N/A",
+          "isin": "INFZ95S01BC9",
+          "amfi": null,
+          "nominees": [],
+          "open": "199.990",
+          "close": "199.990",
+          "close_calculated": "199.990",
+          "valuation": {
+            "date": "2025-06-30",
+            "nav": "60.0000",
+            "cost": "9999.50",
+            "value": "11999.40"
+          },
+          "transactions": []
+        }
+      ]
+    }
+  ],
+  "investor_info": {
+    "name": "MEERA J SAMPLEWALA",
+    "email": "meera.samplewala@example.com",
+    "address": "House 4, Sample Lane\nDemo Nagar\nFakeville 999999\nMaharashtra, India",
+    "mobile": "+910000000000"
+  },
+  "cas_type": "SUMMARY",
+  "file_type": "CAMS",
+  "parse_warnings": []
+}

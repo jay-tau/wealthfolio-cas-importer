@@ -1,0 +1,70 @@
+{
+  "statement_period": {
+    "from": "01-Apr-2024",
+    "to": "31-Mar-2025"
+  },
+  "folios": [
+    {
+      "folio": "95123456 / 78",
+      "amc": "Samplefolk Mutual Fund",
+      "name": "MEERA J SAMPLEWALA",
+      "PAN": "KLMPS6789Q",
+      "KYC": "OK",
+      "PANKYC": "OK",
+      "schemes": [
+        {
+          "scheme": "Samplefolk Bluechip Fund - Direct Plan - Growth",
+          "advisor": "DIRECT",
+          "rta_code": "SBCDG",
+          "rta": "CAMS",
+          "type": "EQUITY",
+          "isin": "INFZ95S01BC9",
+          "amfi": null,
+          "nominees": [],
+          "open": "0.000",
+          "close": "199.990",
+          "close_calculated": "199.990",
+          "valuation": {
+            "date": "2025-03-31",
+            "nav": "55.0000",
+            "cost": "9999.50",
+            "value": "10999.45"
+          },
+          "transactions": [
+            {
+              "date": "2024-06-10",
+              "description": "Purchase - Online",
+              "amount": "9999.50",
+              "units": "199.990",
+              "nav": "50.0000",
+              "balance": "199.990",
+              "type": "PURCHASE",
+              "dividend_rate": null,
+              "gift_folio": null
+            },
+            {
+              "date": "2024-06-10",
+              "description": "*** Stamp Duty ***",
+              "amount": "0.50",
+              "units": null,
+              "nav": null,
+              "balance": null,
+              "type": "STAMP_DUTY_TAX",
+              "dividend_rate": null,
+              "gift_folio": null
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "investor_info": {
+    "name": "MEERA J SAMPLEWALA",
+    "email": "meera.samplewala@example.com",
+    "address": "House 4, Sample Lane\nDemo Nagar\nFakeville 999999\nMaharashtra, India",
+    "mobile": "+910000000000"
+  },
+  "cas_type": "DETAILED",
+  "file_type": "CAMS",
+  "parse_warnings": []
+}

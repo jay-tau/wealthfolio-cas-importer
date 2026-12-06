@@ -1,9 +1,10 @@
 // Checks the parser where it really runs: in a sandbox="allow-scripts" srcdoc iframe with
 // Wealthfolio's add-on CSP, starting its classic Worker from a blob URL. Then parses again
 // without the CSP.
-// Usage: pnpm runtime && node tests/browser/sandbox.mjs [chromium] [firefox] [webkit]
+// Usage: pnpm runtime && node tests/browser/sandbox.mjs [chromium] [firefox] [webkit] [sequences]
 // Name the browsers to run (default `chromium firefox`; CI runs `chromium`, `firefox` and `webkit`,
-// each in a job of its own).
+// each in a job of its own). Chromium's run ends with tests/browser/import-sequences.mjs, which
+// `sequences` runs on its own, in Chromium.
 // Needs Playwright's browsers (`pnpm exec playwright-core install chromium firefox`, and `webkit`
 // to run WebKit).
 import assert from "node:assert/strict";
@@ -12,6 +13,8 @@ import { readFile } from "node:fs/promises";
 import tailwindcss from "@tailwindcss/vite";
 import { chromium, firefox, webkit } from "playwright-core";
 import { build } from "vite";
+
+const browsers = process.argv.length > 2 ? process.argv.slice(2) : ["chromium", "firefox"];
 
 // From wealthfolio/wealthfolio apps/frontend/addon-sandbox.html (v3.11.0), with the hash of
 // Wealthfolio's bootstrap script replaced by the hash of this harness.
@@ -47,18 +50,24 @@ const { output } = await build({
 });
 const wealthfolioCss = output.find((file) => file.fileName.endsWith(".css")).source;
 
-const runtime = JSON.parse(await readFile("assets/runtime/files.json", "utf8"));
-const paths = ["files.json", ...runtime.files, ...runtime.wasmParts, ...runtime.wheels].map(
-  (name) => `assets/runtime/${name}`,
-);
+const paths = [];
+if (browsers.some((name) => name !== "sequences")) {
+  const runtime = JSON.parse(await readFile("assets/runtime/files.json", "utf8"));
+  paths.push(...["files.json", ...runtime.files, ...runtime.wasmParts, ...runtime.wheels].map((name) => `assets/runtime/${name}`));
+}
 // The meta charset matters: Playwright's WebKit reads a routed page as windows-1252 despite the
 // header, which would garble the harness's non-ASCII text and so break its CSP hash. Still so in
 // Playwright 1.64.1 (microsoft/playwright#43649).
-const page = (doc) => `<!doctype html><meta charset="utf-8"><iframe sandbox="allow-scripts"></iframe><script>
+// With `stubbed`, parsed statements by the text of the "PDF" that stands for each, the page sends
+// those instead, for the harness's stubbed page (#388).
+const page = (doc, stubbed) => `<!doctype html><meta charset="utf-8"><iframe sandbox="allow-scripts"></iframe><script>
 const paths = ${JSON.stringify(paths)};
+const stubbed = ${JSON.stringify(stubbed ?? null).replace(/<\//g, "<\\/")};
 const frame = document.querySelector("iframe");
 addEventListener("message", async ({ data }) => {
-  if (data.ready) {
+  if (data.ready && stubbed) {
+    frame.contentWindow.postMessage({ stubbed }, "*");
+  } else if (data.ready) {
     const files = {};
     for (const path of paths) files[path] = await (await fetch("/" + path)).blob();
     const pdf = await (await fetch("/tests/fixtures/made-up-cas.pdf")).blob();
@@ -207,6 +216,12 @@ const engines = { chromium, firefox, webkit };
 const sandboxUrl = "http://sandbox.test/";
 const noCspUrl = `${sandboxUrl}no-csp`;
 let failed = false;
+// Serves the pages above, and the repository's files.
+const routeSandbox = (tab) => tab.route(`${sandboxUrl}**`, async (route) => {
+  const path = new URL(route.request().url()).pathname.slice(1);
+  if (Object.hasOwn(pages, path)) return route.fulfill({ contentType: "text/html; charset=utf-8", body: pages[path] });
+  return route.fulfill({ body: await readFile(path) });
+});
 const runBrowser = async (browser, engine) => {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(30_000);
@@ -217,11 +232,7 @@ const runBrowser = async (browser, engine) => {
     if (/Content.Security.Policy|Refused/i.test(message.text())) violations.push(message.text());
     if (message.type() === "error") errors.push(message.text());
   });
-  await tab.route(`${sandboxUrl}**`, async (route) => {
-    const path = new URL(route.request().url()).pathname.slice(1);
-    if (Object.hasOwn(pages, path)) return route.fulfill({ contentType: "text/html; charset=utf-8", body: pages[path] });
-    return route.fulfill({ body: await readFile(path) });
-  });
+  await routeSandbox(tab);
   try {
     part("The parser's first checks");
     await tab.goto(sandboxUrl);
@@ -5704,16 +5715,27 @@ const runBrowser = async (browser, engine) => {
     console.log("  FAILED: CSP messages:", violations);
   }
 };
-for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium", "firefox"]) {
+for (const name of browsers) {
   parts = [];
   checkTimes = new Map();
   part("Launching the browser");
   let browser;
   let engine = name;
   try {
-    browser = await engines[name].launch();
+    browser = await engines[name === "sequences" ? "chromium" : name].launch();
     engine = `${name} ${browser.version()}`;
-    await runBrowser(browser, engine);
+    if (name !== "sequences") await runBrowser(browser, engine);
+    if (name === "sequences" || name === "chromium") {
+      part("Import sequences (#388)");
+      const { checkImportSequences, sequenceStatements } = await import("./import-sequences.mjs");
+      pages.sequences ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), sequenceStatements);
+      const open = async () => {
+        const tab = await browser.newPage();
+        await routeSandbox(tab);
+        return tab;
+      };
+      if (!(await checkImportSequences({ open, url: `${sandboxUrl}sequences` }))) failed = true;
+    }
   } finally {
     if (browser) part("Closing the browser");
     try {
