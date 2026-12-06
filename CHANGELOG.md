@@ -8,15 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+
+## [3.4.0] - 2026-12-06
+
+### Added
 - Check each detailed import and holdings save against the Review screen before writing to Wealthfolio. If a check fails, the add-on stops that attempt and asks you to report the issue. Earlier writes and pending retries stay. If Wealthfolio returns an unusable ID for a new account, the review stops any later attempt that needs that account. A holdings retry keeps your approval to replace a snapshot for the same date, even after you reopen the page.
 
 ### Changed
 - Say "the", "both" or "all" in a detailed import's result when every bank entry you chose is linked: "Linked the bank entry you chose with its transaction.", "Linked both bank entries you chose with their transactions." or "Linked all 3 bank entries you chose with their transactions." When only some are linked, the line counts them out of every entry chosen for the import, including one whose trade Wealthfolio rejected before it could be linked, as in "Linked 1 of 2 bank entries you chose with their transactions." It counts the same way after **Try again**, and shows only once at least one entry is linked. Before, it read "Linked 2 of 2 bank entries you chose with their transactions." when both were linked, and "Linked 1 of 1 bank entry you chose with its transaction." when one of two was linked and the other's trade was rejected
 - Put "Chosen last time." or "Used again for your next statement." under the main account choice in each **Save to** box on the Review screen, after any new-account or "Chosen before" line. Screen readers read it with that choice, after the note on numbered accounts when it applies. On a detailed statement, each box says it for its own funds account, above the bank account, including the box of a folio printed without a PAN. On a holdings Review screen, **Save part of it to another account** has its own line below the box. Before, the line was outside the boxes: beside **Save part of it to another account** on a holdings Review screen, and under all the boxes on a detailed one, after the bank account and any payment check, where it could seem to describe the bank account too. When only some investors' choices were remembered, it said "Chosen last time where there was one." without saying which
-
-### Deprecated
-
-### Removed
 
 ### Fixed
 - Show the read error, "We couldn't read this as a CAS from CAMS, KFintech, NSDL or CDSL. Nothing was saved.", when casparser returns a missing or invalid field needed for import or Review. The add-on stops before preparing transactions or holdings and leaves the unreadable value out of Wealthfolio's log. A transaction type outside casparser's list now stops the read. Previously the add-on could leave out just that row. An impossible period date such as 29-Feb-2023 shows the usual reason, "We couldn't find its date or the period it covers." On Review, a figure in a closing balance warning longer than 64 characters or with an exponent outside ±64 matches no fund's closing balance
@@ -25,8 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep **Nothing new for …** and its **Change** beside a fund on a detailed statement's Review screen when another fund of the statement, confirmed as the same listing in the same account, has transactions left out, waiting or skipped, or a section held back. Each fund gets its own line when Wealthfolio has all of its transactions in that account and none of its sections is held back, unless **Ready to import** already lists it. In step 4.6 of the v3.3.1 Windows check (#362), the Overnight fund confirmed as the Flexi Cap fund's listing now keeps its line after **Skip this fund** on the Flexi Cap fund's question. Before, the line disappeared, and the Overnight fund's listing could be changed only with **Change answer** under **Show answers**, which doesn't list a choice remembered from an earlier read
 - Leave the import notes off a transaction marked **Can't import** in **See every transaction**, which keeps why it can't be imported and its other status notes. The two credits of segregated units in the v3.3.1 Linux check (#362) now open with the reason that names the purchases Wealthfolio already has. A credit already in Wealthfolio keeps "Units credited in a segregated portfolio, imported at a stand-in cost of ₹0 with no cash." Before, each left-out credit began with that note, though it wasn't imported. A gift's "Imported at NAV …", a gift between folios' "A gift to folio …: Wealthfolio links this transfer out with that folio's transfer in, …" and a trade's "… It's imported at … using the printed units and NAV." no longer show on such a row either
 - Say "Wealthfolio's default source" for a fund or share saved in Wealthfolio with market prices and no preferred provider, which Wealthfolio's asset editor shows as **Auto (default)**. Wealthfolio 3.13.1 can save a Yahoo Finance listing this way when its ticker needs no override. A fund's search result now reads "Wealthfolio's default source · [ticker]" with the ticker Wealthfolio shows for it, such as one ending in `.BO`. When the asset's profile confirms those settings, its row under **Ready to import** or **Ready to save** reads "Prices from Wealthfolio's default source", even when the fund was chosen before from a Yahoo Finance result. A BSE share's ready row reads "Prices from BSE on Wealthfolio's default source". Before, the result read "Unknown source" with the ticker without its exchange's suffix, as in the v3.3.1 Windows check (#362), and the row read "Price source unknown", or named the provider remembered with the choice
-
-### Security
 
 ## [3.3.1] - 2026-11-23
 
