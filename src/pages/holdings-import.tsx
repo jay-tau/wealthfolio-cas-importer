@@ -1,6 +1,6 @@
 import type { Account, AddonContext, Asset, Holding, Quote, UpdateAssetProfile } from "@wealthfolio/addon-sdk";
 import { QueryKeys } from "@wealthfolio/addon-sdk";
-import { Alert, AlertDescription, Badge, Button, Spinner } from "@wealthfolio/ui";
+import { Alert, AlertDescription, AlertTitle, Badge, Button, Spinner } from "@wealthfolio/ui";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { abs, add, dec, format, sub } from "../cas/decimal";
 import {
@@ -28,7 +28,6 @@ import {
   pricesToSave,
   reconcileRecord,
   replacesSnapshot,
-  snapshotOf,
   type Source,
   splitSince,
   statementAsset,
@@ -40,6 +39,7 @@ import {
   unlistedRefs,
 } from "../cas/holdings";
 import { engineTimeZone, fundRef } from "../cas/plan";
+import { checkSave, checkSnapshotPlace, createdId, PLAN_BUG, PlanBug, snapshotPlace } from "../cas/plan-checks";
 import { isDepository, type Statement } from "../cas/types";
 import { type Ignored, NewAccountLine, type Proposed, type Renaming } from "../components/account-choices";
 import type { AmfiCheck } from "../components/amfi-banner";
@@ -532,6 +532,8 @@ export function HoldingsImport({
   const [result, setResult] = useState<SaveResult | null>(null);
   // Accounts the last save couldn't create; it saved nothing else, so the review stays.
   const [notCreated, setNotCreated] = useState<NotCreated[]>([]);
+  // The last save stopped at a check of what it was about to write (`PlanBug`).
+  const [stopped, setStopped] = useState(false);
   const [saving, setSaving] = useState<Record<string, "saving" | "saved" | "failed">>({});
   // Bumped when the page is opened again: Wealthfolio may have changed meanwhile.
   const [generation, setGeneration] = useState(0);
@@ -1270,6 +1272,7 @@ export function HoldingsImport({
     row: (row: ReadyRow, item = row.item) => ({ change: id(`change-${row.id}${item.key === row.item.key ? "" : `-${item.key}`}`), cost: id(`cost-${row.id}`), field: id(`cost-field-${row.id}`) }),
     showAll: id("show-all"),
     notCreated: id("not-created"),
+    stopped: id("stopped"),
   };
   /** Focuses the first account question, opening Save part of it to another account when it's there. */
   const focusAccountQuestion = (force = false, origin?: Element | null) => {
@@ -1732,6 +1735,9 @@ export function HoldingsImport({
       tracked: trackedSummary(),
       kept: keptPlans.map((plan) => `${accountName(plan.accountId)}: the holdings already saved for ${date} were kept; nothing changed there.`),
       doubles: doubles.map((d) => d.text),
+      selected: toSave,
+      replacing: new Set(toSave.filter((plan) => sameDate.get(plan.accountId) === false).map((plan) => plan.accountId)),
+      keptPlaces: new Set(keptPlans.map((plan) => snapshotPlace(plan.accountId, plan.date))),
     });
     // Only what was reviewed and confirmed is saved; a retry goes on with what an earlier save left.
     if (!run || (!again && !canSave)) return;
@@ -1740,14 +1746,40 @@ export function HoldingsImport({
     const pressed = document.activeElement;
     setBusy("import");
     setNotCreated([]);
+    setStopped(false);
     // A retry keeps what was saved, and replaces what it tries again.
     const before = again && result ? result : undefined;
+    /** The account a plan goes to, as far as it's known: the one created for a proposal, once it is. */
+    const accountOf = (accountId: string) => created.current.get(accountId)?.id ?? accountId;
+    // Before anything is written: what's saved is what was approved, from the review or for a retry
+    // from what the save it goes on with left, with the snapshots it saves.
+    let snapshots: ReturnType<typeof checkSave>;
+    try {
+      snapshots = checkSave({
+        plans: run.plans,
+        choices: run.choices,
+        expected: again ? (before?.pending?.plans ?? []).filter((plan) => run.plans.includes(plan)) : toSave,
+        approved: again ? before?.pending?.choices ?? new Map() : new Map(toSave.map((plan) => [plan.accountId, choicesFor(plan.accountId, plan)])),
+        replaces: again ? (plan) => !!before?.pending?.replacing.has(plan.accountId) : (plan) => sameDate.get(plan.accountId) === false,
+        saved: before?.savedPlans ?? new Set(),
+        accountOf,
+      });
+    } catch (e) {
+      api.logger.error(`Nothing was saved: ${String(e)}`);
+      setStopped(true);
+      setBusy("");
+      announce(PLAN_BUG);
+      focusSoon(before ? ids.stopped : ids.notCreated, false, pressed);
+      return;
+    }
     const retried = new Set(run.plans.map((plan) => plan.accountId));
     const inRetried = (accountId: string) => run.plans.some((plan) => (created.current.get(plan.accountId)?.id ?? plan.accountId) === accountId);
     const outcomes = new Map((before?.saved.accounts ?? []).map((a) => [a.key, a]));
     const unfinished = (before?.saved.unfinished ?? []).filter((u) => !inRetried(u.accountId));
     const history = (before?.saved.history ?? []).filter((h) => !inRetried(h.accountId));
     const savedPlans = new Set(before?.savedPlans ?? []);
+    const savedPlaces = new Set(before?.savedPlaces ?? []);
+    let bug = false;
     const missing: NotCreated[] = [];
     const left: AccountPlan[] = [];
     const made: Account[] = [];
@@ -1784,6 +1816,8 @@ export function HoldingsImport({
               setSaving((all) => ({ ...all, [plan.accountId]: "failed" }));
               continue;
             }
+            // Its ID is checked before it's recorded or used: one the review knows already stops the save.
+            createdId(account, [...accounts, ...allAccounts, ...created.current.values()].map((a) => a.id));
             created.current.set(accountId, account);
             made.push(account);
             // The choices that pointed at it are remembered now that it exists.
@@ -1796,13 +1830,21 @@ export function HoldingsImport({
         outcome.accountId = accountId;
         outcome.name = accountName(plan.accountId);
         const into: AccountPlan = accountId === plan.accountId ? plan : { ...plan, accountId };
-        const { holdings: positions, cash } = snapshotOf(plan, chosen);
+        const { holdings: positions, cash } = snapshots.get(plan)!;
         // The assets the save created or found, read once, and again for a retry.
         let assetIds: Promise<Map<string, string>> | undefined;
         const savedIds = (fresh = false) => (fresh ? savedAssets(api, accountId, plan.date) : (assetIds ??= savedAssets(api, accountId, plan.date)));
+        // Right before saving: a real account, where no other plan of the review goes, as far as its
+        // account is known, and where the user didn't keep the holdings, nor this review saved them.
+        checkSnapshotPlace(accountId, plan.date, [
+          ...run.selected.filter((p) => p !== plan).map((p) => snapshotPlace(accountOf(p.accountId), p.date)),
+          ...run.keptPlaces,
+          ...savedPlaces,
+        ]);
         try {
           await api.snapshots.save(accountId, positions, cash, plan.date);
           savedPlans.add(plan.accountId);
+          savedPlaces.add(snapshotPlace(accountId, plan.date));
         } catch (e) {
           api.logger.error(`Couldn't save the snapshot of ${realAccountName(accountId)} on ${plan.date}: ${String(e)}`);
           outcomes.set(plan.accountId, { ...outcome, state: "failed" });
@@ -1842,6 +1884,7 @@ export function HoldingsImport({
     } catch (e) {
       // Saving stopped part-way: the plans it didn't get to can be tried again.
       api.logger.error(`Saving stopped: ${String(e)}`);
+      bug = e instanceof PlanBug;
       for (const plan of run.plans.filter((p) => !done.has(p))) {
         left.push(plan);
         outcomes.set(plan.accountId, {
@@ -1863,9 +1906,12 @@ export function HoldingsImport({
         focusSoon(ids.notCreated, false, pressed);
       } else {
         const stillLeft = [...(before?.pending?.plans ?? []).filter((plan) => !retried.has(plan.accountId)), ...left];
+        setStopped(bug);
+        if (bug) focusSoon(ids.stopped, false, pressed);
         setResult({
           saved: { accounts, unfinished, history },
           savedPlans,
+          savedPlaces,
           tracked: run.tracked,
           conflicts: run.warnings.filter((w) => savedPlans.has(w.accountId)),
           pending: stillLeft.length ? { ...run, plans: stillLeft } : undefined,
@@ -1876,14 +1922,16 @@ export function HoldingsImport({
           // The retried account's line says how it went, and takes the focus if its button went away.
           const outcome = outcomes.get(run.plans[0].accountId)!;
           announce([
+            ...(bug ? [PLAN_BUG] : []),
             outcome.state === "saved" ? accountWords(outcome) : `The holdings in ${outcome.name} still weren't saved. Try again.`,
             ...unfinished.filter((u) => inRetried(u.accountId)).map((u) => `${unfinishedWords(u)} ${u.what === "price" ? "Retry saving the price." : "Retry saving the details."}`),
             ...(history.some((h) => inRetried(h.accountId)) ? ["Holdings saved, but the import history couldn't be saved. The next import may not know which holdings this statement added. Try again to save the import history."] : []),
           ].join(" "));
-          focusSoon(resultIds(id("result")).account(outcome.key), false, pressed);
+          if (!bug) focusSoon(resultIds(id("result")).account(outcome.key), false, pressed);
         } else {
           const saved = accounts.filter((a) => a.state === "saved").length;
           announce([
+            ...(bug ? [PLAN_BUG] : []),
             saved === accounts.length ? "Holdings saved." : saved ? `Holdings saved in ${saved} of ${plural(accounts.length, "account")}.` : "No holdings were saved.",
             ...accounts.filter((a) => a.state !== "saved").map((a) => `${accountWords(a)} Try again for ${a.name}.`),
             ...unfinished.map((u) => `${unfinishedWords(u)} ${u.what === "price" ? "Retry saving the price." : "Retry saving the details."}`),
@@ -2004,6 +2052,13 @@ export function HoldingsImport({
       <div className="grid grid-cols-1 gap-6">
         {header}
         {status}
+        {stopped && (
+          <div id={ids.stopped} tabIndex={-1}>
+            <Alert variant="destructive">
+              <AlertTitle>{PLAN_BUG}</AlertTitle>
+            </Alert>
+          </div>
+        )}
         {(result.saved.accounts.length > 0 || !result.kept.length) && (
           <HoldingsResult
             result={result.saved}
@@ -2401,9 +2456,15 @@ export function HoldingsImport({
         onReopen={reopen}
         partId={id("not-included")}
       />
-      {missingNow.length > 0 && (
+      {(missingNow.length > 0 || stopped) && (
         <div id={ids.notCreated} tabIndex={-1} className="grid gap-2">
           <NotCreatedAlert accounts={missingNow} nothing="saved" />
+          {stopped && (
+            <Alert variant="destructive">
+              <AlertTitle>{PLAN_BUG}</AlertTitle>
+              <AlertDescription>The review is as you left it.</AlertDescription>
+            </Alert>
+          )}
           <WrapButton type="button" variant="outline" className="justify-self-start" aria-label="Try again saving holdings" onClick={() => start(api.logger, runSave())} disabled={!canSave}>
             Try again
           </WrapButton>
@@ -2606,12 +2667,20 @@ interface Pending {
   /** Accounts whose holdings saved for the date were kept, and what that still counts twice. */
   kept: string[];
   doubles: string[];
+  /** Every plan the review approved for saving. */
+  selected: readonly AccountPlan[];
+  /** The plans the user answered Replace for, by account ID in the review: their date has holdings saved already. */
+  replacing: ReadonlySet<string>;
+  /** Where the user kept the holdings saved for the date, as `snapshotPlace`. */
+  keptPlaces: ReadonlySet<string>;
 }
 
 interface SaveResult {
   saved: SavedSnapshots;
   /** The plans saved, by their account ID in the review: a new account's proposed ID. */
   savedPlans: ReadonlySet<string>;
+  /** Where they were saved, as `snapshotPlace`. */
+  savedPlaces: ReadonlySet<string>;
   tracked?: TrackedSummary;
   conflicts: { accountId: string; name: string; warning: string }[];
   /** What some accounts didn't get, which each one's Try again saves. */

@@ -5819,3 +5819,21 @@ for (const message of ["Duplicate activity", ""]) {
     assert.match(nodes(run.tree).find((n) => n.props?.role === "status").props.children, /^Still not done\. The trade is in Wealthfolio, but Wealthfolio refused the fund account's transfer as a duplicate/);
   });
 }
+
+test("a new account Wealthfolio creates with a known account's ID stops the import before anything is imported (#386)", async () => {
+  const { run, keys, api, asked, imported, logged } = withNewAccounts({ accounts: [account("mf", "Mutual funds")] });
+  const create = api.accounts.create;
+  api.accounts.create = async (payload) => ({ ...(await create(payload)), id: "mf" });
+  await run.flush();
+  saveTo(run).onChange(keys.pan, "mf");
+  await run.flush();
+  saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
+  await run.flush();
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(asked.map((a) => a.name), ["Testbridge Mutual Fund folio 1040012345"]);
+  assert.deepEqual(imported, []);
+  assert.equal(find(run, "ImportResult"), undefined, "the review stays");
+  assert.ok(textOfLine(run.tree).includes("The add-on found a bug in the import plan and stopped. Please report this issue."));
+  assert.match(logged.at(-1), /^The import stopped: PlanBug: Wealthfolio returned a new account with the ID of an account the review already has\.$/);
+});
