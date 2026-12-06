@@ -75,7 +75,7 @@ import { StatementWarnings } from "../components/review/statement-warnings";
 import { SearchDown } from "../components/review/trouble";
 import { Disclosure, labelAssetId, LinkButton, shownName, useWide, WrapButton } from "../components/review/parts";
 import { AnsweredLine, answerWords, nothingFound, Picker, pickerIds, QuestionCard } from "../components/review/question";
-import { folioName, type FundsBox, NOT_FOR_FUNDS, SaveToDetailed } from "../components/review/save-to-detailed";
+import { folioChoices, folioName, foliosName, type FundsBox, NOT_FOR_FUNDS, SaveToDetailed } from "../components/review/save-to-detailed";
 import { useHoldingSearches } from "../components/review/search";
 import { bankKey, type ChosenFund, folioKey, fundForPlan, fundKey, LEFT_OUT, NO_BANK, panKey } from "../lib/choices";
 import { fundName, readableName } from "../lib/fund-name";
@@ -350,26 +350,17 @@ export function DetailedImport({
     return labels.get(accountId)?.text ?? "the bank account";
   }
 
-  // Who each folio belongs to: a box per PAN, and one per folio printed without a PAN.
+  // Who each folio belongs to: a box per PAN, and one per folio printed without a PAN, which takes in
+  // its entry under its fund house's other name, as their choices are one.
   const boxes = useMemo(() => {
     const found: FundsBox[] = [];
     for (const folio of data.folios) {
-      if (!folio.PAN) {
-        found.push({
-          key: folioKey(folio),
-          name: folio.name?.trim() || data.investor_info.name?.trim() || "This investor",
-          who: "",
-          title: `${folioName(folio)} (no PAN printed)`,
-          folios: [folio],
-          pan: false,
-        });
-        continue;
-      }
-      const key = panKey(folio.PAN);
+      const key = folio.PAN ? panKey(folio.PAN) : folioKey(folio);
       const box = found.find((b) => b.key === key);
       if (box) box.folios.push(folio);
-      else found.push({ key, name: folio.name?.trim() || "", who: "", title: "", folios: [folio], pan: true });
+      else found.push({ key, name: folio.name?.trim() || "", who: "", title: "", folios: [folio], pan: !!folio.PAN });
     }
+    const investor = data.investor_info.name?.trim() || "This investor";
     const pans = found.filter((b) => b.pan);
     for (const box of pans) {
       // One of several PANs printed without a name goes by its PAN on the screen, and its new account
@@ -379,10 +370,14 @@ export function DetailedImport({
         box.name = `PAN ${pan}`;
         box.who = pan.length > 4 ? `PAN ending ${pan.slice(-4)}` : "This investor";
       }
-      box.name ||= data.investor_info.name?.trim() || "This investor";
+      box.name ||= investor;
       box.name = box.name.replace(/\s+/g, " ");
     }
-    for (const box of found) box.who ||= box.name;
+    for (const box of found) {
+      box.name ||= investor;
+      box.who ||= box.name;
+      if (!box.pan) box.title = `${foliosName(box.folios)} (no PAN printed)`;
+    }
     for (const box of pans) {
       const same = pans.filter((b) => b.name === box.name).length > 1;
       box.title = `${box.name}${same ? ` (PAN ${box.folios[0].PAN})` : ""}'s funds`;
@@ -403,7 +398,7 @@ export function DetailedImport({
   const proposalNames = proposedNames(
     [
       ...boxes.map((box, i) => ({ key: box.key, base: "Mutual funds", who: i ? box.who : undefined })),
-      ...boxes.filter((b) => b.pan).flatMap((b) => b.folios.map((f) => ({ key: folioKey(f), base: folioName(f) }))),
+      ...boxes.filter((b) => b.pan).flatMap((b) => folioChoices(b.folios).map((c) => ({ key: c.key, base: folioName(c.folios[0]) }))),
     ],
     allAccounts.flatMap((a) => [a.name, labels.get(a.id)!.text]),
     { ...tried.current, ...renamed },
@@ -538,12 +533,14 @@ export function DetailedImport({
    * in more than one: "8.053 units", "in 1 of its 2 folios".
    */
   const onStatement = (key: string) => {
-    const all = foliosOf(key);
-    const imported = all.filter(included);
-    const total = imported.flatMap((f) => f.schemes.filter((s) => fundKey(s) === key)).reduce((sum, s) => add(sum, dec(s.close)), dec("0"));
+    const sections = foliosOf(key);
+    const includedSections = sections.filter(included);
+    const all = folioChoices(sections).length;
+    const imported = folioChoices(includedSections).length;
+    const total = includedSections.flatMap((f) => f.schemes.filter((s) => fundKey(s) === key)).reduce((sum, s) => add(sum, dec(s.close)), dec("0"));
     return {
       units: `${units(format(total))} units`,
-      where: all.length < 2 ? undefined : imported.length < all.length ? `in ${imported.length} of its ${all.length} folios` : `in ${all.length} folios`,
+      where: all < 2 ? undefined : imported < all ? `in ${imported} of its ${all} folios` : `in ${all} folios`,
     };
   };
 
@@ -1036,7 +1033,8 @@ export function DetailedImport({
     const choice = choiceOf(item.key);
     return choice && !("fund" in choice) && foliosOf(item.key).some(included);
   });
-  const notImported = data.folios.filter((f) => folioAccount(f) === LEFT_OUT);
+  // Each folio left out, its funds counted as its row under Save to counts them.
+  const notImported = folioChoices(data.folios.filter((f) => folioAccount(f) === LEFT_OUT)).map(({ name, funds }) => `${name} (${plural(funds, "fund")})`);
   // Each fund's possible duplicates skipped by an answer, counted as the bar counts them.
   const skippedDuplicates = (() => {
     const byFund = new Map<string, Set<PlannedTransaction>>();
@@ -1405,7 +1403,7 @@ export function DetailedImport({
    * they're for; then the funds to match, the funds whose rows don't add up and possible duplicates.
    */
   const questionOrder = (): QuestionStop[] => [
-    ...boxes.flatMap((box) => [box.key, bankKey(box.key), ...(box.pan ? box.folios.flatMap((f) => [folioKey(f), bankKey(folioKey(f))]) : [])])
+    ...boxes.flatMap((box) => [box.key, bankKey(box.key), ...(box.pan ? folioChoices(box.folios).flatMap(({ key }) => [key, bankKey(key)]) : [])])
       .flatMap((key) => [
         ...undecidedFolios.filter((f) => questionKey(f) === key).slice(0, 1).map((folio): QuestionStop => ({
           id: `account|${key}`,
@@ -2076,7 +2074,7 @@ export function DetailedImport({
         return [{ t, rows, entry: row && { row, facts: checked.facts.get(row.id)! } }];
       });
       const pointing = new Map<string, string[]>();
-      for (const key of [...boxes.map((b) => b.key), ...data.folios.map(folioKey)]) {
+      for (const key of new Set([...boxes.map((b) => b.key), ...data.folios.map(folioKey)])) {
         const value = valueOf(key);
         if (isProposed(value)) pointing.set(value, [...(pointing.get(value) ?? []), key]);
       }
@@ -2319,13 +2317,13 @@ export function DetailedImport({
       const waitingFor = [...new Set(unfinished.flatMap(waitsFor).filter((a) => a !== key))].map(accountName).join(" and ");
       const proposal = isProposed(key) ? proposalKey(key) : "";
       const box = boxes.find((b) => b.key === proposal);
-      const folio = data.folios.find((f) => folioKey(f) === proposal);
+      const folio = uncreated && !box ? folioChoices(data.folios.filter((f) => folioKey(f) === proposal))[0] : undefined;
       return {
         key,
         accountId: created.current.get(key)?.id ?? (isProposed(key) ? undefined : key),
         name: accountName(key),
         isNew: isProposed(key),
-        who: uncreated ? (box ? `${box.name}'s` : folio ? `${folioName(folio)}'s` : undefined) : undefined,
+        who: uncreated ? (box ? `${box.name}'s` : folio ? `${folio.name}'s` : undefined) : undefined,
         imported,
         waiting,
         retryable,
@@ -2779,7 +2777,7 @@ export function DetailedImport({
         earlier={earlier}
         skipped={skipped.map((item) => ({ key: item.key, name: labelOf.get(item.key)! }))}
         unbalanced={skippedUnbalanced}
-        notImported={notImported.map((f) => `${folioName(f)} (${plural(f.schemes.length, "fund")})`)}
+        notImported={notImported}
         duplicates={skippedDuplicates}
         leftOut={leftOutFunds}
         registrar={registrar}

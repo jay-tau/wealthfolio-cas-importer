@@ -641,6 +641,23 @@ const boxAround = (markup, id) => {
 /** The ids of the elements whose aria-describedby names `id`. */
 const describing = (markup, id) =>
   [...markup.matchAll(/<[^>]*\saria-describedby="([^"]*)"[^>]*>/g)].filter((m) => m[1].split(" ").includes(id)).map((m) => m[0].match(/\sid="([^"]*)"/)?.[1]);
+/** Asserts that each id in `markup` is its element's alone, and that each for, aria-labelledby and aria-describedby names one of them. */
+const idsHold = (markup) => {
+  const ids = [...markup.matchAll(/\sid="([^"]*)"/g)].map(([, id]) => id);
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], "repeated ids");
+  const named = [...markup.matchAll(/\s(?:for|aria-labelledby|aria-describedby)="([^"]*)"/g)].flatMap(([, refs]) => refs.split(" "));
+  assert.ok(named.length > 0);
+  assert.deepEqual(named.filter((id) => !ids.includes(id)), [], "names of missing ids");
+};
+/** The text of the one label for the element with this id, and of what each group is labelled by: its title's. */
+const labelFor = (markup, id) => {
+  const found = [...markup.matchAll(/<label\b[^>]*\sfor="([^"]*)"[^>]*>/g)].filter(([, target]) => target === id);
+  assert.equal(found.length, 1, `${found.length} labels for ${id}`);
+  return elementAt(markup, found[0].index).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replaceAll("&#x27;", "'");
+};
+/** The select each Save to box's group is labelled by: the one its title is the label of. */
+const groupSelects = (markup) => [...markup.matchAll(/<div role="group" aria-labelledby="([^"]*)"/g)].map(([, id]) =>
+  markup.match(new RegExp(`<label\\b[^>]*\\sid="${id}"[^>]*>`))[0].match(/\sfor="([^"]*)"/)[1]);
 /** Asserts that each of `parts` is in `html`, in this order. */
 const inOrder = (html, parts) => {
   const at = parts.map((part) => html.indexOf(part));
@@ -697,16 +714,30 @@ test("each Save to box says under its account choice whether it was chosen last 
   assert.ok(markup.endsWith(`${two}</section>`), markup.slice(-300));
   assert.ok(!markup.includes("where there was one"));
 
-  // The parser can return the same folio under both names. The rendered notes have separate IDs.
-  const former = { ...folioBox, key: folioKey({ ...folio, amc: "IDFC Mutual Fund" }), title: "IDFC Mutual Fund folio 123 (no PAN printed)" };
-  assert.equal(former.key, folioBox.key);
-  const split = detailed([folioBox, former]);
-  const noteIds = ["save-to-0-remembered", "save-to-1-remembered"];
-  assert.deepEqual([...split.matchAll(/<p id="(save-to-\d+-remembered)"/g)].map(([, id]) => id), noteIds);
-  for (const id of noteIds) {
-    assert.deepEqual(describing(split, id), [folioBox.key]);
-    assert.deepEqual(describing(boxAround(split, id), id), [folioBox.key]);
-  }
+  // #418: the parser can return the same folio under both names of its fund house. One box takes both, with one note.
+  const statement = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
+  const [current, former] = statement.folios;
+  const balanced = current.schemes[2];
+  const bond = former.schemes[0];
+  statement.folios = [
+    { ...current, ...folio, PAN: null, schemes: [{ ...balanced, scheme: balanced.scheme.replace("Fictiva", "Bandhan"), rta_code: "BBADR" }] },
+    { ...former, ...folio, amc: "IDFC Mutual Fund", PAN: null, schemes: [{ ...bond, scheme: bond.scheme.replace("Testbridge", "IDFC"), rta: "CAMS", rta_code: "ICBRP" }] },
+  ];
+  assert.equal(folioKey(statement.folios[1]), folioBox.key);
+  const review = renderToStaticMarkup(createElement(components.DetailedImport, detailedReview(statement, {
+    accounts, allAccounts: accounts, accountChoices: { [folioBox.key]: "mf" },
+  })));
+  const saveTo = /<section aria-labelledby="([^"]+)-save-to-heading"/.exec(review);
+  assert.ok(saveTo);
+  const both = elementAt(review, saveTo.index);
+  idsHold(both);
+  assert.deepEqual(groupSelects(both), [folioBox.key]);
+  assert.equal(labelFor(both, folioBox.key), "Bandhan Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)");
+  const noteId = `${saveTo[1]}-save-to-0-remembered`;
+  assert.deepEqual([...both.matchAll(/<p id="([^"]+-save-to-\d+-remembered)"/g)].map(([, id]) => id), [noteId]);
+  assert.deepEqual(describing(both, noteId), [folioBox.key]);
+  // A name printed again in other case or spacing is said once, as first printed.
+  assert.equal(components.foliosName([statement.folios[1], { ...folio, amc: " IDFC  MUTUAL FUND " }, statement.folios[0]]), "IDFC Mutual Fund and Bandhan Mutual Fund folio 123");
 });
 
 /** Each select's id and the ids of its description, in the order the screen shows the selects. */
@@ -748,20 +779,24 @@ test("each Save to select is described by its own Chosen before lines, in the or
   checkChosenBefore(holdings, ["Chosen before: Old demat, which is archived in Wealthfolio, so choose again.", missing]);
   inOrder(holdings, [' id="pan"', ' id="save-to-again"', ' id="save-to-remembered"', ` id="${first}"`, ' id="save-to-source-0-again"', ` id="${second}"`]);
 
-  // Both names of a renamed fund house can give two boxes without a PAN, or two rows within one PAN box.
+  // #418: a folio printed under both names of a renamed fund house has one box without a PAN, or one
+  // row within its PAN's box, with both names.
   const funds = ["mf1", "mf2"].map((id) => ({ id, name: "Mutual funds", currency: "INR", trackingMode: "TRANSACTIONS" }));
-  const folio = { amc: "Bandhan Mutual Fund", folio: "123" };
-  const both = [folio, { ...folio, amc: "IDFC Mutual Fund" }].map((f) => ({ key: folioKey(f), name: "A. Investor", title: `${f.amc} folio 123 (no PAN printed)`, pan: false, folios: [] }));
-  const own = both[0].key;
-  assert.equal(both[1].key, own);
-  const panFolio = { amc: "Bandhan Mutual Fund", folio: "456", PAN: "ABCDE1234F", schemes: [{}] };
+  const folio = { amc: "Bandhan Mutual Fund", folio: "123", schemes: [] };
+  const entries = [folio, { ...folio, amc: "IDFC Mutual Fund" }];
+  const own = folioKey(folio);
+  assert.equal(folioKey(entries[1]), own);
+  const title = "Bandhan Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)";
+  const box = { key: own, name: "A. Investor", title, pan: false, folios: entries };
+  // Two sections of one fund under the two names, and another fund.
+  const panFolio = { amc: "Bandhan Mutual Fund", folio: "456", PAN: "ABCDE1234F", schemes: [{ isin: "INFZ90A01017" }, { isin: "INFZ90A01025" }] };
   // A differently capitalized printed name can share the key while a saved choice under the old spelling is still found.
-  const panFormer = { ...panFolio, amc: "IDFC Mutual fund" };
+  const panFormer = { ...panFolio, amc: "IDFC Mutual fund", schemes: [{ isin: "INFZ90A01017" }] };
   const part = folioKey(panFolio);
   assert.equal(folioKey(panFormer), part);
   const panBox = { key: "pan", name: "A. Investor", title: "A. Investor's funds", pan: true, folios: [panFolio, panFormer] };
   const detailed = renderToStaticMarkup(createElement(components.SaveToDetailed, {
-    boxes: [...both, panBox], targets: funds, funds, labels: accountLabels(funds), proposed: () => undefined, newLine: () => null,
+    boxes: [box, panBox], targets: funds, funds, labels: accountLabels(funds), proposed: () => undefined, newLine: () => null,
     values: { [own]: null, [bankKey(own)]: null, pan: "mf1", "bank-pan": null, [part]: null, [bankKey(part)]: "" },
     ignored: {
       [own]: { name: "Old funds", state: "archived" },
@@ -772,31 +807,34 @@ test("each Save to select is described by its own Chosen before lines, in the or
     formerNames: { [part]: "IDFC Mutual Fund", [bankKey(part)]: "IDFC Mutual Fund" },
     conflicts: new Set(), remembered: new Set(["pan"]), open: { pan: true }, onOpen() {}, onChange() {}, checks: () => null, partId: "save-to",
   })).replaceAll("&#x27;", "'");
+  idsHold(detailed);
   assert.deepEqual(selects(detailed), [
     [own, ["save-to-numbered", "save-to-0-again", "save-to-0-remembered"]],
     [bankKey(own), ["save-to-0-bank-hint", "save-to-numbered", "save-to-0-bank-again"]],
-    [own, ["save-to-numbered", "save-to-1-again", "save-to-1-remembered"]],
-    [bankKey(own), ["save-to-1-bank-hint", "save-to-numbered", "save-to-1-bank-again"]],
-    ["pan", ["save-to-numbered", "save-to-2-remembered"]],
-    ["bank-pan", ["save-to-2-bank-hint", "save-to-numbered", "save-to-2-bank-again"]],
-    [part, ["save-to-numbered", "save-to-2-folio-0-again", "save-to-2-folio-0-former"]],
-    [bankKey(part), ["save-to-2-folio-0-bank-hint", "save-to-numbered", "save-to-2-folio-0-bank-former"]],
-    [part, ["save-to-numbered", "save-to-2-folio-1-again", "save-to-2-folio-1-former"]],
-    [bankKey(part), ["save-to-2-folio-1-bank-hint", "save-to-numbered", "save-to-2-folio-1-bank-former"]],
+    ["pan", ["save-to-numbered", "save-to-1-remembered"]],
+    ["bank-pan", ["save-to-1-bank-hint", "save-to-numbered", "save-to-1-bank-again"]],
+    [part, ["save-to-numbered", "save-to-1-folio-0-again", "save-to-1-folio-0-former"]],
+    [bankKey(part), ["save-to-1-folio-0-bank-hint", "save-to-numbered", "save-to-1-folio-0-bank-former"]],
+  ]);
+  // Each select's label, and each box's group's, is its own.
+  assert.deepEqual(groupSelects(detailed), [own, "pan"]);
+  const name = "Bandhan Mutual Fund and IDFC Mutual fund folio 456";
+  assert.deepEqual(selects(detailed).map(([id]) => labelFor(detailed, id)), [
+    title, `Bank account for purchases and payouts (optional) : ${title}`,
+    "A. Investor's funds", "Bank account for purchases and payouts (optional) : A. Investor's funds",
+    `${name} · 2 funds`, `Bank account for ${name}`,
   ]);
   const archived = "Chosen before: Old funds, which is archived in Wealthfolio, so choose again.";
   const different = "Chosen before under this fund house's names: Savings for Bandhan Mutual Fund and None for IDFC Mutual Fund, so choose again.";
   const hidden = "Chosen before: Old funds, which is hidden in Wealthfolio, so choose again.";
   const former = "Chosen before, when this fund house was IDFC Mutual Fund.";
-  checkChosenBefore(detailed, [archived, different, archived, different, missing, hidden, former, former, hidden, former, former]);
-  for (const at of ["save-to-0", "save-to-1"]) {
-    // Each box's lines are in it, under the select they describe.
-    inOrder(boxAround(detailed, `${at}-again`), [` id="${own}"`, ` id="${at}-again"`, ` id="${at}-remembered"`,
-      ` id="${bankKey(own)}"`, ` id="${at}-bank-again"`, ` id="${at}-bank-hint"`]);
-  }
-  inOrder(detailed, [' id="bank-pan"', ' id="save-to-2-bank-again"', ' id="save-to-2-bank-hint"',
-    "Bandhan Mutual Fund folio 456", ' id="save-to-2-folio-0-again"', ' id="save-to-2-folio-0-former"', ' id="save-to-2-folio-0-bank-former"', ' id="save-to-2-folio-0-bank-hint"',
-    "IDFC Mutual fund folio 456", ' id="save-to-2-folio-1-again"', ' id="save-to-2-folio-1-former"', ' id="save-to-2-folio-1-bank-former"', ' id="save-to-2-folio-1-bank-hint"']);
+  checkChosenBefore(detailed, [archived, different, missing, hidden, former, former]);
+  // The box's lines are in it, under the select they describe.
+  inOrder(boxAround(detailed, "save-to-0-again"), [` id="${own}"`, ' id="save-to-0-again"', ' id="save-to-0-remembered"',
+    ` id="${bankKey(own)}"`, ' id="save-to-0-bank-again"', ' id="save-to-0-bank-hint"']);
+  assert.equal(lineText(detailed, "save-to-0-remembered"), "Used again for your next statement.");
+  inOrder(detailed, [' id="bank-pan"', ' id="save-to-1-bank-again"', ' id="save-to-1-bank-hint"',
+    name, ' id="save-to-1-folio-0-again"', ' id="save-to-1-folio-0-former"', ' id="save-to-1-folio-0-bank-former"', ' id="save-to-1-folio-0-bank-hint"']);
   for (const [, ids] of selects(detailed)) {
     if (ids[0].endsWith("-hint")) assert.equal(lineText(detailed, ids[0]), components.BANK_HINT);
   }
@@ -808,28 +846,30 @@ test("a bank choice that's also the funds' account reads its own warning last an
   const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts");
   // Two accounts of one name, so the note on numbered accounts describes every select.
   const funds = ["mf1", "mf2"].map((id) => ({ id, name: "Mutual funds", currency: "INR", trackingMode: "TRANSACTIONS" }));
-  // Both names of a renamed fund house give two boxes without a PAN that share a key, and two rows that share one in a PAN box.
-  const folio = { amc: "Bandhan Mutual Fund", folio: "123" };
-  const both = [folio, { ...folio, amc: "IDFC Mutual Fund" }].map((f) => ({ key: folioKey(f), name: "A. Investor", title: `${f.amc} folio 123 (no PAN printed)`, pan: false, folios: [] }));
-  const own = both[0].key;
-  assert.equal(both[1].key, own);
-  const panFolio = { amc: "Bandhan Mutual Fund", folio: "456", PAN: "ABCDE1234F", schemes: [{}] };
+  // #418: both names of a renamed fund house give one box without a PAN, and one row in a PAN box.
+  const folio = { amc: "Bandhan Mutual Fund", folio: "123", schemes: [] };
+  const own = folioKey(folio);
+  assert.equal(folioKey({ ...folio, amc: "IDFC Mutual Fund" }), own);
+  const box = { key: own, name: "A. Investor", title: "Bandhan Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)", pan: false, folios: [folio, { ...folio, amc: "IDFC Mutual Fund" }] };
+  const panFolio = { amc: "Bandhan Mutual Fund", folio: "456", PAN: "ABCDE1234F", schemes: [{ isin: "INFZ90A01017" }] };
   const part = folioKey(panFolio);
   assert.equal(folioKey({ ...panFolio, amc: "IDFC Mutual Fund" }), part);
   const panBox = { key: "pan", name: "B. Investor", title: "B. Investor's funds", pan: true, folios: [panFolio, { ...panFolio, amc: "IDFC Mutual Fund" }] };
-  // The boxes without a PAN put their funds and bank transfers in one account. The PAN box's bank account
-  // is another, but its folios' rows take their funds' account as theirs.
+  // The box without a PAN puts its funds and bank transfers in one account. The PAN box's bank account
+  // is another, but its folio's row takes its funds' account as its own.
   const render = (conflicts) => renderToStaticMarkup(createElement(components.SaveToDetailed, {
-    boxes: [...both, panBox], targets: funds, funds, labels: accountLabels(funds), proposed: () => undefined, newLine: () => null,
+    boxes: [box, panBox], targets: funds, funds, labels: accountLabels(funds), proposed: () => undefined, newLine: () => null,
     values: { [own]: "mf1", [bankKey(own)]: "mf1", pan: "mf1", "bank-pan": "mf2", [part]: "", [bankKey(part)]: "mf1" },
     ignored: {}, formerNames: { [bankKey(own)]: "IDFC Mutual Fund" },
     conflicts, remembered: new Set(), open: { pan: true }, onOpen() {}, onChange() {}, checks: () => null, partId: "save-to",
   })).replaceAll("&#x27;", "'");
   const markup = render(new Set([bankKey(own), bankKey(part)]));
   const plain = render(new Set());
+  idsHold(markup);
+  idsHold(plain);
   /** Each select's aria-invalid, in the order the screen shows the selects. */
   const invalid = (markup) => [...markup.matchAll(/<button [^>]*role="combobox"[^>]*>/g)].map(([tag]) => tag.match(/\saria-invalid="([^"]*)"/)?.[1] ?? null);
-  const warnings = ["save-to-0-bank-conflict", "save-to-1-bank-conflict", "save-to-2-folio-0-bank-conflict", "save-to-2-folio-1-bank-conflict"];
+  const warnings = ["save-to-0-bank-conflict", "save-to-1-folio-0-bank-conflict"];
   // Each rendered choice shows its own warning, with an ID of its own, which only its select reads.
   assert.deepEqual([...markup.matchAll(/<p id="([^"]*)"[^>]*>This is also the account for the funds/g)].map(([, id]) => id), warnings);
   assert.equal(markup.split("This is also the account for the funds").length - 1, warnings.length, "a warning without an id");
@@ -841,21 +881,18 @@ test("a bank choice that's also the funds' account reads its own warning last an
   assert.deepEqual(selects(markup)[1], [bankKey(own), ["save-to-0-bank-hint", "save-to-numbered", "save-to-0-bank-former", "save-to-0-bank-conflict"]]);
   // Each conflicting select adds only its own warning to the description it has without one, and is
   // marked invalid. The funds' selects and the PAN box's bank choice are neither.
-  const conflicting = new Map([[1, warnings[0]], [3, warnings[1]], [7, warnings[2]], [9, warnings[3]]]);
+  const conflicting = new Map([[1, warnings[0]], [5, warnings[1]]]);
   assert.deepEqual(selects(markup), selects(plain).map(([id, ids], i) => [id, conflicting.has(i) ? [...ids, conflicting.get(i)] : ids]));
-  assert.deepEqual(selects(markup).map(([id]) => id), [own, bankKey(own), own, bankKey(own), "pan", "bank-pan", part, bankKey(part), part, bankKey(part)]);
+  assert.deepEqual(selects(markup).map(([id]) => id), [own, bankKey(own), "pan", "bank-pan", part, bankKey(part)]);
   assert.deepEqual(invalid(markup), selects(markup).map((_, i) => (conflicting.has(i) ? "true" : null)));
-  assert.deepEqual(selects(markup)[5], ["bank-pan", ["save-to-2-bank-hint", "save-to-numbered"]]);
+  assert.deepEqual(selects(markup)[3], ["bank-pan", ["save-to-1-bank-hint", "save-to-numbered"]]);
   // Without a conflict there's no warning, and no select is invalid.
   assert.ok(!plain.includes("This is also the account for the funds"));
   assert.deepEqual(invalid(plain), invalid(plain).map(() => null));
   // Each warning is in its choice, under the select and any Chosen before line, above the bank hint.
-  for (const at of ["save-to-0", "save-to-1"]) {
-    inOrder(boxAround(markup, `${at}-bank-conflict`), [` id="${bankKey(own)}"`, ` id="${at}-bank-former"`, ` id="${at}-bank-conflict"`, ` id="${at}-bank-hint"`]);
-  }
-  inOrder(markup, [' id="bank-pan"', ' id="save-to-2-bank-hint"',
-    "Bandhan Mutual Fund folio 456", ` id="${bankKey(part)}"`, ' id="save-to-2-folio-0-bank-conflict"', ' id="save-to-2-folio-0-bank-hint"',
-    "IDFC Mutual Fund folio 456", ' id="save-to-2-folio-1-bank-conflict"', ' id="save-to-2-folio-1-bank-hint"']);
+  inOrder(boxAround(markup, "save-to-0-bank-conflict"), [` id="${bankKey(own)}"`, ' id="save-to-0-bank-former"', ' id="save-to-0-bank-conflict"', ' id="save-to-0-bank-hint"']);
+  inOrder(markup, [' id="bank-pan"', ' id="save-to-1-bank-hint"',
+    "Bandhan Mutual Fund and IDFC Mutual Fund folio 456", ` id="${bankKey(part)}"`, ' id="save-to-1-folio-0-bank-conflict"', ' id="save-to-1-folio-0-bank-hint"']);
 });
 
 /** A search state with nothing searched yet, and searches that do nothing, for rendering a question. */

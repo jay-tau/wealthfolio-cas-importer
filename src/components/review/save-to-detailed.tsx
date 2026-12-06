@@ -2,14 +2,18 @@ import type { Account } from "@wealthfolio/addon-sdk";
 import { Label } from "@wealthfolio/ui";
 import type { ReactNode } from "react";
 import type { CasFolio } from "../../cas/types";
-import { bankKey, folioKey, LEFT_OUT, NO_BANK } from "../../lib/choices";
+import { bankKey, folioKey, fundKey, LEFT_OUT, NO_BANK, panKey } from "../../lib/choices";
 import type { AccountLabel } from "../../lib/account-labels";
+import { list } from "../../lib/asks";
 import { isProposed } from "../../lib/new-accounts";
 import { plural } from "../../lib/plural";
 import { AccountSelect, ChooseAgain, described, type Ignored, newLabel, NumberedNote, numbers, type Proposed, RememberedNote } from "../account-choices";
 import { Disclosure } from "./parts";
 
-/** One investor's funds, by PAN, or a folio printed without a PAN, which goes by itself. */
+/**
+ * One investor's funds, by PAN, or a folio printed without a PAN, which goes by itself, with its
+ * entry under its fund house's other name when the statement prints it under both.
+ */
 export interface FundsBox {
   /** The PAN's key, or the folio's for a folio without one: its account choice's storage key. */
   key: string;
@@ -17,7 +21,10 @@ export interface FundsBox {
   name: string;
   /** Who its new account is named for: `name`, "PAN ending 234F", or "This investor" if too little of the PAN was read. */
   who: string;
-  /** Its heading: "A. Investor's funds", "Fictiva Mutual Fund folio 123 (no PAN printed)". */
+  /**
+   * Its heading: "A. Investor's funds", "Fictiva Mutual Fund folio 123 (no PAN printed)", "Bandhan
+   * Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)".
+   */
   title: string;
   folios: CasFolio[];
   /** A PAN's box; a folio without a PAN has no folios of its own to send elsewhere. */
@@ -37,14 +44,52 @@ export const BANK_CONFLICT =
 
 /** "Fictiva Mutual Fund folio 91234567 / 12" */
 export const folioName = (folio: CasFolio) => `${folio.amc} folio ${folio.folio}`;
+/**
+ * The entries of a folio whose choices share a key, by each fund house name printed for them, once,
+ * as first printed: "Bandhan Mutual Fund and IDFC Mutual Fund folio 123". One entry's is `folioName`'s.
+ */
+export const foliosName = (folios: readonly CasFolio[]) => {
+  const names = new Map<string, string>();
+  for (const { amc } of folios) {
+    const spelled = amc.trim().replace(/\s+/g, " ").toLowerCase();
+    if (!names.has(spelled)) names.set(spelled, amc);
+  }
+  return `${list([...names.values()])} folio ${folios[0].folio}`;
+};
+
+/** A folio's choices, with its entries that share them: one per name a renamed fund house's folio is printed under. */
+export interface FolioChoice {
+  /** The choices' storage key. */
+  key: string;
+  folios: CasFolio[];
+  /** `foliosName`'s. */
+  name: string;
+  /** How many funds its entries print, each once, whatever names or sections they're printed under. */
+  funds: number;
+}
+/** Folios in printed order, combining entries that share both a folio key and a PAN (or no PAN). */
+export function folioChoices(folios: readonly CasFolio[]): FolioChoice[] {
+  const groups = new Map<string, { key: string; folios: CasFolio[] }>();
+  for (const folio of folios) {
+    const key = folioKey(folio);
+    const inBox = folio.PAN ? `${panKey(folio.PAN)}|${key}` : key;
+    const group = groups.get(inBox);
+    if (group) group.folios.push(folio);
+    else groups.set(inBox, { key, folios: [folio] });
+  }
+  return [...groups.values()].map(({ key, folios }) => ({
+    key, folios, name: foliosName(folios), funds: new Set(folios.flatMap((f) => f.schemes.map(fundKey))).size,
+  }));
+}
 
 /**
  * Where a detailed statement's transactions go: one box per PAN, named by the investor, with the
  * account for its funds and the bank account for their purchases and payouts, and under Save part of
- * it to another account, each folio's own account and bank account. A folio without a PAN has a box
- * of its own. Each funds' select offers a new account of its own, created when the transactions are
- * imported, and no credit card; bank accounts are existing ones. Each select's id is its choice's
- * storage key. `checks` gives the bank matches shown right under the bank choice that set them.
+ * it to another account, each folio's own account and bank account, once for a folio printed under
+ * both names of a renamed fund house. A folio without a PAN has a box of its own. Each funds' select
+ * offers a new account of its own, created when the transactions are imported, and no credit card;
+ * bank accounts are existing ones. Each select's id is its choice's storage key. `checks` gives the
+ * bank matches shown right under the bank choice that set them.
  */
 export function SaveToDetailed({
   boxes,
@@ -155,7 +200,7 @@ export function SaveToDetailed({
         const account = values[box.key] === LEFT_OUT ? "Don't import" : nameOf(box.key, funds);
         const bank = values[bankKey(box.key)];
         const bankName = bank === "" || bank === NO_BANK ? "None" : nameOf(bankKey(box.key), targets);
-        // Folios under both names of a renamed fund house can share a storage key across boxes or within a PAN box.
+        // Ids of the lines under each select go by its place on the screen.
         const boxPrefix = `${partId}-${index}`;
         const rememberedId = `${boxPrefix}-remembered`;
         const before = chosenBefore(box.key, NOT_TRANSACTIONS, boxPrefix);
@@ -212,8 +257,7 @@ export function SaveToDetailed({
                   id={`${partId}-${box.key}-part`}
                 >
                   <div className="mt-2 grid gap-4 rounded-lg border p-4">
-                    {box.folios.map((folio, folioIndex) => {
-                      const key = folioKey(folio);
+                    {folioChoices(box.folios).map(({ key, name, funds: fundCount }, folioIndex) => {
                       const folioPrefix = `${boxPrefix}-folio-${folioIndex}`;
                       const folioBefore = chosenBefore(key, NOT_TRANSACTIONS, folioPrefix);
                       return (
@@ -221,8 +265,8 @@ export function SaveToDetailed({
                           <div className="grid gap-1">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <Label htmlFor={key} className="font-normal">
-                                {folioName(folio)}
-                                <span className="text-muted-foreground"> · {plural(folio.schemes.length, "fund")}</span>
+                                {name}
+                                <span className="text-muted-foreground"> · {plural(fundCount, "fund")}</span>
                               </Label>
                               <AccountSelect
                                 id={key}
@@ -237,14 +281,14 @@ export function SaveToDetailed({
                                 leaveOutLabel="Don't import"
                               />
                             </div>
-                            {isNew(key) && newLine(key, folioName(folio))}
+                            {isNew(key) && newLine(key, name)}
                             {folioBefore.lines}
                           </div>
                           {bankChoice(
                             bankKey(key),
                             `${folioPrefix}-bank`,
                             <>
-                              Bank account<span className="sr-only"> for {folioName(folio)}</span>
+                              Bank account<span className="sr-only"> for {name}</span>
                             </>,
                             (choice) => (
                               <AccountSelect
