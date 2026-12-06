@@ -927,6 +927,183 @@ test("a renamed folio without a PAN shows its recovered no-bank choice and requi
   assert.deepEqual(remembers.map((r) => r.accounts), [[[own, "mf"], [bank, ""]]]);
 });
 
+/**
+ * The made-up statement's two folios as one, printed under both names of a renamed fund house, with
+ * `pan` or none: Bandhan Mutual Fund's entry holds the Fictiva funds, IDFC Mutual Fund's the
+ * Testbridge ones, and its Overnight Fund is the Liquid Fund under the old name.
+ */
+const twoNames = (pan) => (d) => {
+  const [bandhan, idfc] = d.folios;
+  Object.assign(bandhan, { amc: "Bandhan Mutual Fund", PAN: pan });
+  Object.assign(idfc, { amc: "IDFC Mutual Fund", folio: bandhan.folio, PAN: pan });
+  idfc.schemes.find((s) => s.scheme.includes("Overnight")).isin = bandhan.schemes.find((s) => s.scheme.includes("Liquid")).isin;
+  return d;
+};
+/** Asserts that each id in `html` is its element's alone, and that each for, aria-labelledby and aria-describedby names one of them. */
+function idsHold(html) {
+  const ids = [...html.matchAll(/\sid="([^"]*)"/g)].map(([, id]) => id);
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], "repeated ids");
+  const named = [...html.matchAll(/\s(?:for|aria-labelledby|aria-describedby)="([^"]*)"/g)].flatMap(([, refs]) => refs.split(" "));
+  assert.ok(named.length > 0);
+  assert.deepEqual(named.filter((id) => !ids.includes(id)), [], "names of missing ids");
+}
+/** The text of each label for the element with this id. */
+const labelsFor = (html, id) => [...html.matchAll(/<label\b[^>]*\sfor="([^"]*)"[^>]*>(.*?)<\/label>/g)]
+  .filter(([, target]) => target === id).map(([, , inner]) => inner.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+/** Save to as shown. */
+const saveToMarkup = (run) => markup(nodes(run.tree).find((node) => node.type?.name === "SaveToDetailed"));
+/** Where the import sent each fund, and the bank account's transfers, by type and day. */
+function sentTo(imported) {
+  const rows = imported.flat();
+  return {
+    accounts: [...new Set(rows.map((r) => r.accountId))].sort(),
+    funds: [...new Set(rows.filter((r) => r.symbol).map((r) => `${r.symbol} → ${r.accountId}`))].sort(),
+    bank: rows.filter((r) => r.accountId === "bank").map((r) => `${r.activityType} ${r.date.slice(0, 10)}`).sort(),
+  };
+}
+// Bandhan's Balanced Advantage and Liquid funds and IDFC's Corporate Bond and Liquid funds, with each
+// one's purchases from Savings and sales and payouts to it. Flexi Cap waits for earlier purchases.
+const BOTH_ENTRIES = {
+  accounts: ["bank", "other"],
+  funds: ["INFZ90K01BA1 → other", "INFZ90K01LQ6 → other", "INFZ91T01CB6 → other"],
+  bank: [
+    "TRANSFER_IN 2023-12-28", "TRANSFER_IN 2024-06-28", "TRANSFER_IN 2024-11-18", "TRANSFER_IN 2024-12-27", "TRANSFER_IN 2025-03-10",
+    "TRANSFER_OUT 2023-05-05", "TRANSFER_OUT 2023-06-12", "TRANSFER_OUT 2023-07-03", "TRANSFER_OUT 2023-08-14",
+  ],
+};
+
+// #418: each entry had a box of its own, both with the same selects' ids and choices.
+test("a folio printed under both names of a renamed fund house without a PAN has one box, whose choices take both entries' transactions", async () => {
+  const { run, data, imported, remembers } = setup({ entries: [], remembered: {}, change: twoNames(null) });
+  await run.flush();
+  const key = choices.folioKey(data.folios[0]);
+  assert.equal(choices.folioKey(data.folios[1]), key);
+  const { boxes } = saveTo(run);
+  assert.deepEqual(boxes.map((b) => [b.key === key, b.title, b.folios.length, b.pan]), [
+    [true, "Bandhan Mutual Fund and IDFC Mutual Fund folio 91234567 / 12 (no PAN printed)", 2, false],
+  ]);
+  assert.deepEqual(footer(run), ["1 question left: the account choice before importing."]);
+  const html = saveToMarkup(run);
+  idsHold(html);
+  const title = boxes[0].title;
+  assert.deepEqual([labelsFor(html, key), labelsFor(html, choices.bankKey(key))], [[title], [`Bank account for purchases and payouts (optional) : ${title}`]]);
+  // The box is named by its title.
+  const group = html.match(/<div role="group" aria-labelledby="([^"]*)"/g);
+  assert.equal(group.length, 1);
+  assert.match(html, new RegExp(`<label[^>]*\\sid="${group[0].match(/aria-labelledby="([^"]*)"/)[1]}"[^>]*\\sfor="${key}"`));
+  saveTo(run).onChange(key, "other");
+  saveTo(run).onChange(choices.bankKey(key), "bank");
+  await run.flush();
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(sentTo(imported), BOTH_ENTRIES);
+  assert.deepEqual(remembers.map((r) => r.accounts), [[[key, "other"], [choices.bankKey(key), "bank"]]]);
+});
+
+// #418: each entry had a row of its own under Save part of it to another account, with the same ids,
+// and the payment check under each.
+test("a folio printed under both names of a renamed fund house with one PAN has one row, counting each fund once, whose check and question show once", async () => {
+  const { run, props, data, keys, imported } = setup({ change: twoNames("ABCDE1234F") });
+  const key = choices.folioKey(data.folios[0]);
+  const bank = choices.bankKey(key);
+  props.unavailable = { [key]: { name: "Old funds", state: "archived" } };
+  await run.flush();
+  assert.deepEqual(saveTo(run).boxes.map((b) => [b.key === keys.pan, b.folios.length]), [[true, 2]]);
+  assert.deepEqual(footer(run), ["1 question left: the account choice before importing."]);
+  document.activeElement = document.body;
+  const focused = [];
+  document.getElementById = (id) => ({ dataset: {}, focus() { focused.push(id); }, scrollIntoView() {} });
+  // Go to the question opens the box's folios at the folio's one account choice.
+  find(run, "Footer").go.onClick();
+  await run.flush();
+  assert.deepEqual(focused, [key]);
+  assert.equal(saveTo(run).open[keys.pan], true);
+  let html = saveToMarkup(run);
+  idsHold(html);
+  // Five sections, of four funds: the Liquid Fund is under both names.
+  const name = "Bandhan Mutual Fund and IDFC Mutual Fund folio 91234567 / 12";
+  assert.deepEqual([labelsFor(html, key), labelsFor(html, bank)], [[`${name} · 4 funds`], [`Bank account for ${name}`]]);
+  assert.equal(html.split(` id="${key}"`).length, 2);
+  saveTo(run).onChange(key, "other");
+  saveTo(run).onChange(bank, "bank");
+  await run.flush();
+  // One check for the folio's payments under both names, under its one bank choice.
+  const [check, ...more] = checksUnder(run, bank);
+  assert.deepEqual([check.check.pairs.map((p) => p.entry.id).sort(), more], [["dividend", "purchase"], []]);
+  html = saveToMarkup(run);
+  idsHold(html);
+  assert.equal(html.split(` id="${check.headingId}"`).length, 2);
+  assert.deepEqual(footer(run)[0], "1 question left: the payment check before importing.");
+  find(run, "Footer").go.onClick();
+  await run.flush();
+  assert.deepEqual(focused, [key, check.headingId]);
+  check.onNone();
+  await run.flush();
+  assert.deepEqual(focused, [key, check.headingId, "review-summary"]);
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(sentTo(imported), BOTH_ENTRIES);
+});
+
+// #418: each name had its own proposal for the one choice, and the result named one name's folio.
+test("a folio printed under both names of a renamed fund house with one PAN gets one new account, named after its first name, and the result names both", async () => {
+  const first = "Bandhan Mutual Fund folio 91234567 / 12";
+  const { run, data, keys, asked, imported } = withNewAccounts({ refuse: new Set([first]), change(d) {
+    // Bandhan's entry, then Testbridge's folio with its Corporate Bond Fund, then IDFC's entry with Testbridge's Overnight Fund.
+    const [fictiva, testbridge] = d.folios;
+    const overnight = testbridge.schemes.findIndex((s) => s.scheme.includes("Overnight"));
+    const idfc = { ...structuredClone(testbridge), amc: "IDFC Mutual Fund", folio: fictiva.folio, schemes: testbridge.schemes.splice(overnight, 1) };
+    d.folios = [{ ...fictiva, amc: "Bandhan Mutual Fund" }, testbridge, idfc];
+    return d;
+  } });
+  await run.flush();
+  const key = choices.folioKey(data.folios[0]);
+  assert.equal(choices.folioKey(data.folios[2]), key);
+  saveTo(run).onChange(key, proposedId(key));
+  await run.flush();
+  assert.deepEqual([saveTo(run).proposed(keys.pan).name, saveTo(run).proposed(key).name], ["Mutual funds", first]);
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(asked.map((a) => a.name), [first, "Mutual funds"]);
+  // Testbridge's funds went in; nothing printed under either name of the folio did.
+  assert.deepEqual([...new Set(imported.flat().map((r) => r.accountId))], ["created-1"]);
+  assert.deepEqual(find(run, "ImportResult").outcomes.map((a) => [a.name, a.state, a.who]), [
+    [first, "not-created", "Bandhan Mutual Fund and IDFC Mutual Fund folio 91234567 / 12's"],
+    ["Mutual funds", "imported", undefined],
+  ]);
+});
+
+// #418: the question order had a folio's choices once for each name it's printed under.
+test("after a payment check, the focus goes on in the order Save to shows, with a folio's choices once, where its first name is printed", async () => {
+  const { run, props, data, keys } = setup({
+    entries: [ENTRIES[1], { ...ENTRIES[0], accountId: "other" }],
+    change(d) {
+      const [fictiva, testbridge] = d.folios;
+      const folio = (from, amc) => ({ ...structuredClone(from), amc, folio: "555", schemes: [structuredClone(from.schemes[1])] });
+      // Fictiva's, Bandhan's, Testbridge's, then IDFC's: folio 555 under both names, around Testbridge's.
+      d.folios = [fictiva, folio(fictiva, "Bandhan Mutual Fund"), testbridge, folio(testbridge, "IDFC Mutual Fund")];
+      return d;
+    },
+    remembered: { [choices.panKey("ABCDE1234F")]: "mf", [choices.bankKey(choices.panKey("ABCDE1234F"))]: "bank", [choices.bankKey(keys0().testbridge)]: "other" },
+  });
+  const key = choices.folioKey(data.folios[1]);
+  assert.equal(choices.folioKey(data.folios[3]), key);
+  // Folio 555's account is to be chosen again, between the PAN's check and Testbridge's.
+  props.unavailable = { [key]: { name: "Old funds", state: "archived" } };
+  await run.flush();
+  const [pan] = checksUnder(run, choices.bankKey(keys.pan));
+  const [testbridge] = checksUnder(run, choices.bankKey(keys0().testbridge));
+  assert.deepEqual([pan.check.pairs.map((p) => p.entry.id), testbridge.check.pairs.map((p) => p.entry.id)], [["purchase"], ["dividend"]]);
+  assert.deepEqual(footer(run)[0], "3 questions left: the account choice and 2 payment checks before importing.");
+  document.activeElement = document.body;
+  const focused = [];
+  document.getElementById = (id) => ({ dataset: {}, focus() { focused.push(id); }, scrollIntoView() {} });
+  // Answered last, Testbridge's check sends the focus back to the first question above it.
+  testbridge.onNone();
+  await run.flush();
+  assert.deepEqual(focused, [pan.headingId]);
+});
+
 test("a failed remembered asset can be changed without a prepared plan", async () => {
   const { run, props, profiles, remembers } = setup({ entries: [] });
   const [key, choice] = Object.entries(props.fundChoices)[0];
