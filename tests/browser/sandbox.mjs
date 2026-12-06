@@ -170,6 +170,8 @@ const reportState = async (tab, url, errors) => {
 const source = (await readFile(new URL(import.meta.url), "utf8")).split("\n");
 let parts;
 let checkTimes;
+// While the add-on's frame is up, names each part there too, for the fake host's write checks (#389).
+let namePart;
 const part = (name) => {
   if (name === undefined) {
     const caller = new Error().stack?.split("\n")[2];
@@ -178,6 +180,7 @@ const part = (name) => {
     name = comment ? `line ${line + 1}: ${comment.slice(0, 70)}` : "Unnamed part";
   }
   parts.push([name, performance.now()]);
+  namePart?.(name);
 };
 const timed = (name, check) => async (...args) => {
   const start = performance.now();
@@ -199,6 +202,7 @@ const reportTimes = (engine) => {
 };
 
 const expected = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
+const mismatched = JSON.parse(await readFile("tests/fixtures/made-up-cas-mismatch.json", "utf8"));
 const engines = { chromium, firefox, webkit };
 const sandboxUrl = "http://sandbox.test/";
 const noCspUrl = `${sandboxUrl}no-csp`;
@@ -230,6 +234,9 @@ const runBrowser = async (browser, engine) => {
     // tab.frameLocator("iframe") look for the iframe again on every call, which took about 115 ms a call in
     // Chromium and 60 ms in Firefox, against under 2 ms from the frame itself (#346).
     const frame = tab.frames()[1];
+    // Sent ahead of the part's own calls to the frame, so a write lands after its part is named.
+    namePart = (name) => void frame.evaluate((name) => { window.host.scenario = name; }, name).catch(() => {});
+    namePart(parts.at(-1)[0]);
     const host = () => tab.frames()[1].evaluate(() => ({ secrets: [...window.host.secrets], storage: [...window.host.storage] }));
     const pause = (name) => tab.frames()[1].evaluate((name) => { window.host.pause = name; }, name);
     const waiting = () => tab.frames()[1].waitForFunction(() => window.host.resume);
@@ -1198,6 +1205,35 @@ const runBrowser = async (browser, engine) => {
       if (count === undefined) return assert.match(title, /^\d+ transactions? imported$/);
       assert.equal(title, count === total ? `${count} transaction${count === 1 ? "" : "s"} imported` : `${count} of ${total} transactions imported`);
     };
+    // The rows of a made-up statement's funds, by ISIN, as the add-on's metadata gives them (#389).
+    const statementRows = (statement, isins) => statement.folios.flatMap((folio) => folio.schemes
+      .filter((scheme) => isins.includes(scheme.isin))
+      .flatMap((scheme) => scheme.transactions.map((row) => ({ day: row.date, folio: folio.folio, casparserType: row.type, description: row.description }))));
+    const activityCount = () => hosted(() => window.host.activities.length);
+    // What the activities a save added since there were `from` say about their rows: each one's day
+    // and the add-on's metadata on it. Activities are only added or changed in place.
+    const addedRows = (from) => hosted((from) => window.host.activities.slice(from).map((a) => {
+      const { folio, casparserType, description } = a.metadata?.addons?.["cas-importer"] ?? {};
+      return { id: a.id, type: a.activityType, day: a.date.slice(0, 10), folio, casparserType, description };
+    }), from);
+    // The statement rows a save left out added none of its activities, trades, dividends and cash
+    // legs alike: none has a left-out row's day, folio, casparser type and description (#389).
+    const leftOut = async (from, rows, what) => {
+      const added = await addedRows(from);
+      assert.ok(added.length && added.every((a) => a.folio), `${what}: the save added activities, each with the add-on's metadata`);
+      const same = (a, row) => a.day === row.day && a.folio === row.folio && a.casparserType === row.casparserType && a.description === row.description;
+      assert.deepEqual(added.filter((a) => rows.some((row) => same(a, row))), [], `${what}: rows left out added no activities`);
+      return added;
+    };
+    // What a refused or stopped save leaves as it was (#389): taken after the test's fixture edits,
+    // and compared once the save has settled, before any retry.
+    const written = () => hosted(() => {
+      const { activities, assets, pricingModes, updates, links, spending: { splits, assignments } } = window.host;
+      return { activities, assets, pricingModes, updates, links, splits, assignments };
+    });
+    const leftAsItWas = async (before, what) => assert.deepEqual(await written(), before, `${what}: Wealthfolio is left as it was`);
+    // Rows the made-up statement's Flexi Cap fund has, which wait for earlier purchases.
+    const flexiRows = statementRows(expected, ["INFZ90K01FC8"]);
     const badges = (locator) => locator.locator("[data-slot=badge]").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
     const inUsd = "The statement's prices and amounts are in rupees, but this asset is quoted in USD. Check that it's the right listing.";
     const quotedIn = (locator) => locator.getByText(/^The statement's prices and amounts are in rupees, but /);
@@ -1358,6 +1394,7 @@ const runBrowser = async (browser, engine) => {
     // An import Wealthfolio refuses outright keeps the review as it was, says so in plain words, with
     // Try again, and takes the focus there.
     await hosted(() => { window.host.failImport = true; });
+    const beforeRefusal = await written();
     await importButton.press("Enter");
     const importFailed = frame.locator("[id$='-not-created']");
     await importFailed.getByText("Nothing was imported: Wealthfolio couldn't import the transactions.", { exact: true }).waitFor();
@@ -1366,8 +1403,11 @@ const runBrowser = async (browser, engine) => {
     await focused(importFailed, "Import, refused");
     assert.equal(await importFailed.getByRole("button", { name: "Try again importing transactions" }).count(), 1);
     await transactionsHeading.waitFor();
+    await dSettled();
+    await leftAsItWas(beforeRefusal, "Import, refused outright");
     await hosted(() => { window.host.failImport = false; });
     // While it imports, the page is locked and the status says so; the result takes the focus.
+    const beforeFirstImport = await activityCount();
     await pause("import");
     await importButton.press("Enter");
     await waiting();
@@ -1376,6 +1416,7 @@ const runBrowser = async (browser, engine) => {
     assert.equal(await fundsSelect().isDisabled(), true);
     await resume();
     await imported(13);
+    await leftOut(beforeFirstImport, flexiRows, "Import 13 transactions, the Flexi Cap fund waiting for earlier purchases");
     await focused(importTitle, "Import 13 transactions");
     assert.equal(await importFailed.count(), 0);
     await frame.getByText("13 transactions imported into Mutual funds", { exact: true }).waitFor();
@@ -1463,20 +1504,27 @@ const runBrowser = async (browser, engine) => {
       const a = window.host.activities.find((a) => a.assetId);
       window.host.assets[a.assetId] = { symbol: a.symbol, exchangeMic: a.exchangeMic, instrumentType: "METAL" };
     });
+    // Each of these failures leaves Wealthfolio as it was.
+    const beforeChangedAsset = await written();
     await revisit();
     await cantWorkOutImport("The symbol, exchange or type of Fund INFZ90K01LQ6 changed in Wealthfolio. Choose Change beside the fund and confirm it again.").waitFor();
     assert.equal(await importButton.isDisabled(), true);
+    await leftAsItWas(beforeChangedAsset, "A fund's asset changed");
     await hosted(() => { delete window.host.assets[window.host.activities.find((a) => a.assetId).assetId].instrumentType; });
+    const beforeUntypedAsset = await written();
     await tryAgain.click();
     await cantWorkOutImport("The type of Fund INFZ90K01LQ6 isn't set in Wealthfolio. Set its type there, then choose Change beside the fund and confirm it again.").waitFor();
+    await leftAsItWas(beforeUntypedAsset, "A fund's asset without a type");
     await hosted(() => { delete window.host.assets[window.host.activities.find((a) => a.assetId).assetId]; });
     // A profile that can't be read stops the plan instead of offering the trades again.
     await hosted(() => { window.host.failGetProfileIds = [window.host.activities.find((a) => a.assetId).assetId]; });
+    const beforeUnreadAsset = await written();
     await tryAgain.press("Enter");
     await cantWorkOutImport("A fund's asset couldn't be read in Wealthfolio. If it was deleted there, choose Change beside its fund and pick its replacement.").waitFor();
     // Try again stays, busy, while it works the plan out again, so it keeps the focus when that fails
     // again; once the plan is worked out, the focus goes to the bar's summary.
     await focused(tryAgain, "Try again, failed again");
+    await leftAsItWas(beforeUnreadAsset, "A fund's asset that can't be read");
     await hosted(() => { window.host.failGetProfileIds = []; });
     await tryAgain.press("Enter");
     await dSettled();
@@ -1777,9 +1825,11 @@ const runBrowser = async (browser, engine) => {
     assert.equal((await storage())[bankKey], "bank-1");
     // Linked: the trade, then the fund account's transfer, the bank entry changed into a transfer, and the link.
     await resetBank();
+    const beforeBanked = await activityCount();
     await linkedImport();
     await imported(13);
     await frame.getByText("Linked the bank entry you chose with its transaction.").waitFor();
+    await leftOut(beforeBanked, flexiRows, "Import with a bank entry linked, the Flexi Cap fund waiting for earlier purchases");
     const banked = await hosted(() => ({ activities: window.host.activities, links: window.host.links }));
     const byId = Object.fromEntries(banked.activities.map((a) => [a.id, a]));
     assert.equal(banked.links.length, 1);
@@ -1874,6 +1924,7 @@ const runBrowser = async (browser, engine) => {
       window.host.activities.find((a) => a.id === "bank-neft").comment = "NEFT FICTIVA MF SIP";
     });
     const rowsBefore = await hosted(() => window.host.activities.length);
+    const beforeChangedEntry = await written();
     await importButton.click();
     await frame.getByText("Nothing was imported: bank entries you chose changed", { exact: true }).waitFor();
     // The entry's amount and day as its review card gives them, and the fund by the name the review gives it.
@@ -1885,6 +1936,7 @@ const runBrowser = async (browser, engine) => {
     ).waitFor();
     assert.deepEqual(await hosted(() => [window.host.activities.length, window.host.updates, window.host.links]), [rowsBefore, [], []]);
     await dSettled();
+    await leftAsItWas(beforeChangedEntry, "Import, a chosen bank entry changed");
     // The check keeps its answer, with the entry as it is now, which the alert disclosed: the next
     // Import goes ahead.
     await fundsBox().getByRole("button", { name: /^Change answer: 1 of / }).waitFor();
@@ -1911,6 +1963,7 @@ const runBrowser = async (browser, engine) => {
     await readStatement();
     await linkSelected.click();
     await hosted(() => { window.host.activities = window.host.activities.filter((a) => a.id !== "bank-neft"); });
+    const beforeDeletedEntry = await written();
     await importButton.click();
     await frame.getByText(
       `${neftWithdrawal} (NEFT FICTIVA MF), chosen for ${liquidPurchaseName}, is no longer in Wealthfolio, so the transaction now comes with a new transfer out.`,
@@ -1918,6 +1971,8 @@ const runBrowser = async (browser, engine) => {
     ).waitFor();
     await savingsCheck.getByRole("heading", { name: "4 entries already in Savings look like these purchases and payouts", exact: true }).waitFor();
     await dFooter.getByText("1 question left: the payment check before importing.", { exact: true }).waitFor();
+    await dSettled();
+    await leftAsItWas(beforeDeletedEntry, "Import, a chosen bank entry deleted");
     await newTransfers.click();
     await importButton.click();
     await imported(13);
@@ -2206,8 +2261,12 @@ const runBrowser = async (browser, engine) => {
     await notIncluded.getByText("Skipped (1)", { exact: true }).waitFor();
     assert.equal(await transactionParts(), "10 to import · 26 waiting for earlier purchases · 3 in skipped funds");
     await hosted(() => { window.host.failDelete = true; });
+    // The skipped fund's rows add nothing, nor do those waiting for earlier purchases.
+    const liquidLeftOut = statementRows(expected, ["INFZ90K01FC8", "INFZ90K01LQ6"]);
+    const beforeSkipped = await activityCount();
     await importButton.click();
     await imported();
+    await leftOut(beforeSkipped, liquidLeftOut, "Import, the Liquid fund skipped");
     await tab.frames()[1].waitForFunction(() => window.host.toasts.length);
     assert.deepEqual(await hosted(() => window.host.toasts), ["Couldn't forget the fund chosen before. It can come back the next time you read a statement."]);
     assert.deepEqual(await storage(), beforeIgnoredDetailed);
@@ -2218,8 +2277,10 @@ const runBrowser = async (browser, engine) => {
     });
     await readStatement();
     await skipLiquid();
+    const beforeSkippedAgain = await activityCount();
     await importButton.click();
     await imported();
+    await leftOut(beforeSkippedAgain, liquidLeftOut, "Import, the Liquid fund skipped again");
     const { "isin:INFZ90K01LQ6": liquidChoice, ...withoutLiquid } = beforeIgnoredDetailed;
     assert.ok(liquidChoice);
     assert.deepEqual(await storage(), withoutLiquid);
@@ -2446,11 +2507,17 @@ const runBrowser = async (browser, engine) => {
     await gapChange.waitFor();
     await dSettled();
     assert.equal(await transactionParts(), "13 to import · 25 skipped by your answer about funds whose rows don't add up · 1 left out, listed under “Not included”");
+    const beforeGap = await activityCount();
     await importButton.click();
     await imported(13);
     const afterGap = await hosted(() => window.host.activities);
     assert.deepEqual(afterGap.filter((a) => a.assetSymbol === "INFZ90K01FC8").map((a) => a.id), ["flexi-opening"]);
     assert.equal(afterGap.length, 24);
+    // None of the skipped fund's rows add anything, nor does anything land on the day of the stamp
+    // duty whose purchase was dropped, and the opening purchase stays as it was.
+    const gapAdded = await leftOut(beforeGap, statementRows(mismatched, ["INFZ90K01FC8"]), "Import, the Flexi Cap fund skipped as its rows don't add up");
+    assert.deepEqual(gapAdded.filter((a) => a.day === "2023-09-10"), [], "nothing on the day of the stamp duty left out");
+    assert.deepEqual(afterGap.find((a) => a.id === "flexi-opening"), flexiOpening, "the opening purchase stays as it was");
     // A card's answer moves the focus on from where the card is too, once the plan is worked out again
     // with it. With a fund's question left open above and a possible duplicate below, the card for the
     // fund whose rows don't add up hands it down to the duplicate, whose answer, with none left below,
@@ -4951,8 +5018,10 @@ const runBrowser = async (browser, engine) => {
     await detailedChange.getByRole("button", { name: `Skip this fund: ${corporate}`, exact: true }).click();
     await detailedCorporate.waitFor({ state: "detached" });
     await answerFunds();
+    const beforeCorporateSkipped = await activityCount();
     await importButton.click();
     await imported();
+    await leftOut(beforeCorporateSkipped, statementRows(expected, ["INFZ90K01FC8", "INFZ91T01CB6"]), "Import without a password, the Corporate Bond fund skipped");
     assert.deepEqual(await corporateStored(), { symbol: "INFZ91T01CB6", quoteCcy: "INR", instrumentType: "MUTUALFUND", name: corporate, statementPrices: true });
     await hosted(() => { window.host.activities = []; });
     await readNoPassword();
@@ -4961,8 +5030,10 @@ const runBrowser = async (browser, engine) => {
     await corporateQuestion.getByRole("button", { name: `Search for ${corporate}`, exact: true }).click();
     await corporateQuestion.getByRole("button", { name: `Use this fund: Fund 0P0000TBCB, for ${corporate}`, exact: true }).click();
     await dSettled();
+    const beforeCorporateConfirmed = await activityCount();
     await importButton.click();
     await imported();
+    await leftOut(beforeCorporateConfirmed, flexiRows, "Import without a password, the Flexi Cap fund waiting for earlier purchases");
     const reconfirmed = await corporateStored();
     assert.deepEqual([reconfirmed.symbol, reconfirmed.statementPrices, reconfirmed.transactions.symbol, reconfirmed.transactions.exchangeMic], [
       "INFZ91T01CB6", true, "0P0000TBCB", "XBOM",
@@ -5567,6 +5638,19 @@ const runBrowser = async (browser, engine) => {
     failed = true;
     console.log(`  FAILED: ${engine} ${error.stack}`);
     await reportState(tab, sandboxUrl, errors);
+  }
+  namePart = undefined;
+  // Each activity write that broke a rule as it landed fails the run, with the part it landed in and
+  // the rule (#389), also when a later step failed because of it.
+  const addonFrame = tab.url() === sandboxUrl ? tab.frames()[1] : undefined;
+  const brokenWrites = addonFrame ? await within(addonFrame.evaluate(() => window.host?.writeFailures ?? [])) : [];
+  if (typeof brokenWrites === "string") {
+    failed = true;
+    console.log(`  FAILED: ${engine}: the fake host's write checks couldn't be read: ${brokenWrites}`);
+  } else if (brokenWrites.length) {
+    failed = true;
+    console.log(`  FAILED: ${engine}: activity writes broke the fake host's rules:`);
+    for (const { scenario, rule, detail } of brokenWrites) console.log(`    ${scenario}: ${rule}: ${detail}`);
   }
   // Pyodide refuses a classic Worker when its importScripts("data:...") probe works, which the CSP
   // would otherwise be all that prevents.

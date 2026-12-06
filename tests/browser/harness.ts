@@ -5,8 +5,9 @@
 // snapshots, a fund search, market data providers, recorded navigation and error toasts, and
 // an import that stores rows the way Wealthfolio returns them. Snapshot saves write a manual
 // asset's average cost as its quote for the day, and profile updates store every field as sent,
-// both as Wealthfolio does. The parser's Workers can be made to stall or stop. Wealthfolio's own
-// checks are left to the end-to-end run in the pull request.
+// both as Wealthfolio does. Activity imports, created transfers and links are checked against the
+// rules the add-on's writes keep as they land. The parser's Workers can be made to stall or stop.
+// Wealthfolio's own checks are left to the end-to-end run in the pull request.
 import type {
   ActivityCreate,
   ActivityDetails,
@@ -195,6 +196,11 @@ const host = {
   // Wealthfolio's timezone setting. Rows the add-on imports are stored at UTC midnight, on their day there too.
   timezone: "Asia/Kolkata",
   failSettings: false,
+  // The part of the browser run under way, which sandbox.mjs names here as each part starts.
+  scenario: "",
+  // Writes that broke a rule checked as they land (#389), with the part they landed in. sandbox.mjs
+  // fails the run with them. Kept apart from the host's answers, so its simulated errors still work.
+  writeFailures: [] as { scenario: string; rule: string; detail: string }[],
   // What the browser test prints when a step fails (#252), kept apart from the records above: the
   // last 80 timestamped entries for host calls that returned a promise or threw, the calls not
   // answered yet, and each snapshot save's account, date, and when it was sent and answered,
@@ -445,6 +451,80 @@ const stored = (row: ActivityImport, i: number) =>
     comment: undefined,
   }) as unknown as ActivityDetails;
 
+// The rules each activity write keeps (#389), checked as it lands, before a test's next fixture edit
+// can hide it. A broken rule goes to `host.writeFailures`; the write itself goes ahead.
+const broken = (rule: string, detail: string) => void host.writeFailures.push({ scenario: host.scenario, rule, detail });
+const described = (a: ActivityDetails) => `${a.id} (${a.activityType} in ${a.accountId} on ${String(a.date).slice(0, 10)})`;
+const RECORD_PREFIX = "addon:cas-importer:";
+// What `indexActivities` in src/cas/plan.ts matches the add-on's imported rows by: account and row ID.
+const recordKey = (a: ActivityDetails) => `${a.accountId} ${a.sourceRecordId}`;
+
+/**
+ * Each row an import saves has a row ID behind the add-on's prefix, saved once per account in the
+ * batch; only Import anyway repeats one Wealthfolio has. Rows without the add-on's ID, such as those
+ * a test enters by hand, don't count.
+ */
+function checkImported(added: (ActivityDetails & { forceImport?: boolean })[]) {
+  const had = new Set(host.activities.filter((a) => a.sourceRecordId?.startsWith(RECORD_PREFIX)).map(recordKey));
+  const batch = new Set<string>();
+  for (const a of added) {
+    const id = a.sourceRecordId ?? "";
+    if (!id.startsWith(RECORD_PREFIX) || id === RECORD_PREFIX) {
+      broken("an imported row has the add-on's row ID", `${described(a)} has ${JSON.stringify(a.sourceRecordId)}`);
+      continue;
+    }
+    const key = recordKey(a);
+    if (batch.has(key)) broken("an import saves each row ID once per account", `${described(a)} repeats ${id}`);
+    else if (had.has(key) && !a.forceImport) broken("only Import anyway repeats a row ID Wealthfolio has", `${described(a)} repeats ${id}`);
+    batch.add(key);
+  }
+}
+
+/** Each cash leg `activities.create` stores has its own `cas-importer-bank:<entry ID>` key. */
+function checkCreated(leg: ActivityDetails) {
+  const key = leg.idempotencyKey ?? "";
+  if (!/^cas-importer-bank:./.test(key)) broken("a cash leg's key names a bank entry", `${described(leg)} has ${JSON.stringify(leg.idempotencyKey)}`);
+  else if (host.activities.some((a) => a.idempotencyKey === key)) broken("each bank entry's key is on one cash leg", `${described(leg)} repeats ${key}`);
+}
+
+/**
+ * A link pairs a bank entry with the fund account's cash leg for it, as `linkBankRow` in
+ * src/cas/plan.ts makes them: two cash transfers, each a single row with no link yet, in different
+ * accounts. The fund leg's key names the bank entry, and its row ID, less `:cash`, is a trade's in
+ * its account: a purchase's cash goes into the fund account, and a sale's or payout's comes out,
+ * the bank entry going the other way. Their days and amounts can differ.
+ */
+function checkLink(bankId: string, fundId: string) {
+  const pair = `${bankId} and ${fundId}`;
+  const [bank, fund] = [bankId, fundId].map((id) => {
+    const rows = host.activities.filter((a) => a.id === id);
+    if (rows.length !== 1) broken("each linked ID is one activity", `${id} is ${rows.length} activities`);
+    return rows.length === 1 ? rows[0] : undefined;
+  });
+  const linked = [...host.linked, ...host.links.flat()];
+  for (const id of [bankId, fundId]) if (linked.includes(id)) broken("a linked activity had no link", `${id} is already linked`);
+  if (!bank || !fund) return;
+  for (const a of [bank, fund]) {
+    if (!/^TRANSFER_(IN|OUT)$/.test(a.activityType) || a.assetId) broken("linked activities are cash transfers", `${described(a)}, asset ${JSON.stringify(a.assetId)}`);
+  }
+  if (bank.accountId === fund.accountId) broken("linked activities are in different accounts", `${pair} are both in ${bank.accountId}`);
+  if (fund.idempotencyKey !== `cas-importer-bank:${bank.id}`) broken("the fund leg's key names the bank entry", `${described(fund)} has ${JSON.stringify(fund.idempotencyKey)}`);
+  const record = fund.sourceRecordId ?? "";
+  const trades = record.endsWith(":cash")
+    ? host.activities.filter((a) => a.accountId === fund.accountId && a.sourceRecordId === record.slice(0, -":cash".length) && /^(BUY|SELL|DIVIDEND)$/.test(a.activityType))
+    : [];
+  if (!trades.length) {
+    broken("the fund leg is a trade's cash", `${described(fund)} has ${JSON.stringify(fund.sourceRecordId)}, not a purchase's, sale's or payout's in its account plus :cash`);
+    return;
+  }
+  for (const trade of trades) {
+    const into = trade.activityType === "BUY";
+    if (fund.activityType !== (into ? "TRANSFER_IN" : "TRANSFER_OUT") || bank.activityType !== (into ? "TRANSFER_OUT" : "TRANSFER_IN")) {
+      broken("the legs move the trade's cash its way", `${described(trade)}: fund leg ${fund.activityType}, bank entry ${bank.activityType}`);
+    }
+  }
+}
+
 // Archived funds once a test archives it, when it tracks transactions: no holdings, and only its
 // calculated snapshots count.
 const archivedOther = (accountId: string) => accountId === "archived-1" && host.accounts.some((a) => a.id === accountId && a.isArchived);
@@ -680,6 +760,7 @@ const api = {
         }
       }
       const added = accepted.map(stored);
+      checkImported(added);
       // Like Wealthfolio's import, link a fund's transfer in with the first unused transfer out of the
       // same day, symbol and value in another account, and group them. Cash transfers' links are `linked`.
       const value = (a: ActivityDetails) => `${a.date}|${a.currency}|${a.assetSymbol}|${Number(a.quantity) * Number(a.unitPrice)}`;
@@ -704,6 +785,7 @@ const api = {
         sourceRecordId: (activity as ActivityCreate & { sourceRecordId?: string }).sourceRecordId,
         metadata: activity.metadata,
       } as ActivityDetails;
+      checkCreated(row);
       host.activities.push(row);
       return row;
     },
@@ -732,6 +814,8 @@ const api = {
     // Linking marks both legs as edited by the user.
     linkTransfer: async (a: string, b: string) => {
       if (host.failLinkStep === "link") throw new Error("Transfers can't be linked right now");
+      // Checked before it's stored, and so before an `answer` failure.
+      checkLink(a, b);
       host.links.push([a, b]);
       host.linked.push(a, b);
       for (const row of host.activities) if (row.id === a || row.id === b) row.isUserModified = true;
@@ -985,6 +1069,7 @@ window.addEventListener("message", async ({ data }) => {
   host.reopen = () => flushSync(() => root.render(createElement(ImportPage, { ctx, location: location(), key: ++opens })));
   host.revisit = () => flushSync(() => root.render(createElement(ImportPage, { ctx, location: location(), key: opens })));
   host.reopen();
-  parent.postMessage({ result }, "*");
+  // Only to the test's own pages, both at sandbox.test in sandbox.mjs.
+  parent.postMessage({ result }, "http://sandbox.test");
 });
 parent.postMessage({ ready: true }, "*");
