@@ -38,6 +38,40 @@ function statementKind(data) {
 
 const plainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
+/**
+ * The RULE_KEYS counts of a detailed statement's `mapping` and `rows`, `rowsOf(mapping)`: scheme
+ * sections whose rows miss their closing balance, each counted once, with a row whose transaction
+ * isn't held; each row with the account and nonempty source record ID of an earlier row; and held
+ * transactions with any of their rows, matched by line number, among `rows`.
+ */
+export function ruleCounts(mapping, rows) {
+  const unheld = new Set();
+  for (const { scheme, transaction } of mapping.outcomes) {
+    if (transaction && !transaction.held) unheld.add(scheme);
+  }
+  const ids = new Map();
+  let duplicates = 0;
+  for (const { accountId, sourceRecordId } of rows) {
+    if (!sourceRecordId) continue;
+    if (!ids.has(accountId)) ids.set(accountId, new Set());
+    const seen = ids.get(accountId);
+    if (seen.has(sourceRecordId)) duplicates++;
+    else seen.add(sourceRecordId);
+  }
+  const offered = new Set(rows.map((row) => row.lineNumber));
+  let heldOffered = 0;
+  for (const { held, activity, cash, bank, arriving, receiving } of mapping.transactions) {
+    if (held && [activity, cash, bank, arriving?.activity, receiving?.activity].some((row) => row && offered.has(row.lineNumber))) {
+      heldOffered++;
+    }
+  }
+  return {
+    "rules.unheldUnbalancedSchemes": [...unheld].filter(rowsMissClosing).length,
+    "rules.duplicateRowIds": duplicates,
+    "rules.heldTransactionsOffered": heldOffered,
+  };
+}
+
 /** A statement's counts. */
 function countStatement(data, kind) {
   const counts = new Map(COUNT_KEYS.map((key) => [key, 0]));
@@ -55,9 +89,11 @@ function countStatement(data, kind) {
       add(rowsMissClosing(scheme) ? "schemesOutsideTolerance" : "schemesWithinTolerance");
     }
     const mapping = mapStatement(withoutClosed(withReadableNames(data)), CHOICES);
-    for (const row of rowsOf(mapping)) add(`rows.${row.activityType}`);
+    const rows = rowsOf(mapping);
+    for (const row of rows) add(`rows.${row.activityType}`);
     add("heldTransactions", mapping.transactions.filter((t) => t.held).length);
     for (const { leftOut } of mapping.outcomes) if (leftOut) add(`leftOut.${leftOut.kind}`);
+    for (const [key, count] of Object.entries(ruleCounts(mapping, rows))) add(key, count);
   } else {
     const holdings = readHoldings(data);
     for (const source of holdings.sources) for (const holding of source.holdings) add(`holdings.${holding.kind}`);

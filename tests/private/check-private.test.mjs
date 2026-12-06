@@ -2,11 +2,12 @@
 // fresh temporary directories outside Git. Needs Linux, Bubblewrap, `pnpm install` and `pnpm runtime`;
 // `pnpm test:private` runs it, and CI's test job installs Bubblewrap first.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import childProcess, { execFile } from "node:child_process";
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { checkPrivate } from "../../scripts/check-private.mjs";
+import { checkPrivate, RULE_KEYS } from "../../scripts/check-private.mjs";
 import { EXPECTED } from "../check-private-counts.mjs";
 
 const PASSWORD = "ABCDE1234F";
@@ -65,6 +66,8 @@ const BASELINE = {
   S4: EXPECTED["made-up-cas"],
 };
 const BASELINE_FILE = "check-private-baseline.json";
+/** A slot's counts in the baseline format before the rule counts (#387). */
+const withoutRules = (counts) => Object.fromEntries(Object.entries(counts).filter(([key]) => !RULE_KEYS.includes(key)));
 
 test("creates a baseline of every statement's counts, then passes against it", async () => {
   const dir = await privateDir({ ...STATEMENTS, "unrelated.txt": "ignored" }, MANIFEST);
@@ -140,6 +143,71 @@ test("keeps the old baseline when it can't write the new one", { skip: process.g
   }
   assert.equal(await readFile(join(dir, BASELINE_FILE), "utf8"), old);
   assert.deepEqual((await readdir(dir)).sort(), [...Object.keys(STATEMENTS), "check-private.json", BASELINE_FILE].sort());
+});
+
+test("rejects an old baseline before starting the worker, then replaces it and passes against it", async (t) => {
+  const old = JSON.stringify({ S1: withoutRules(BASELINE.S1) });
+  const dir = await privateDir({ "a.pdf": STATEMENTS["a.pdf"], "password.txt": PASSWORD, [BASELINE_FILE]: old }, [MANIFEST[0]]);
+  const spawn = t.mock.method(childProcess, "spawn", () => { throw new Error("Worker started"); });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await checkPrivate({ env: { CAS_PRIVATE_DIR: dir } }), { status: 1, stdout: [], stderr: ["error: BaselineInvalid"] });
+    assert.equal(spawn.mock.callCount(), 0);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await check(dir, "--update-baseline"), { status: 0, stdout: "S1 pass\n", stderr: "" });
+  const baseline = await readFile(join(dir, BASELINE_FILE), "utf8");
+  printed.push(baseline);
+  assert.equal(baseline, `${JSON.stringify({ S1: BASELINE.S1 })}\n`);
+  assert.deepEqual(await check(dir), { status: 0, stdout: "S1 pass\n", stderr: "" });
+});
+
+test("fails a statement that breaks an import rule in both modes, whatever the baseline says, and keeps the baseline", async () => {
+  const counts = { S1: EXPECTED["made-up-cas"], S2: EXPECTED["made-up-summary-cams"], S3: EXPECTED["made-up-cas-mismatch"] };
+  const broken = {
+    ...counts,
+    S1: { ...counts.S1, "rules.duplicateRowIds": 1 },
+    S3: { ...counts.S3, "rules.unheldUnbalancedSchemes": 1, "rules.heldTransactionsOffered": 2 },
+  };
+  // In place of Bubblewrap: reports the sandbox's process started, and prints the worker's result.
+  const tools = await privateDir();
+  const bwrap = join(tools, "simulate-worker");
+  const result = JSON.stringify({ results: Object.entries(broken).map(([slot, counts]) => ({ slot, counts })) });
+  await writeFile(bwrap, `#!/bin/sh\nprintf '%s\\n' '{"child-pid":1}' >&4\nprintf '%s\\n' '${result}'\n`, { mode: 0o700 });
+  const files = { "a.pdf": "made-up statement", "b.pdf": "made-up statement", "c.pdf": "made-up statement" };
+  const manifest = Object.keys(files).map((pdf, i) => ({ slot: `S${i + 1}`, pdf, passwordFile: null }));
+  const run = async (dir, ...argv) => {
+    const outcome = await checkPrivate({ argv, env: { CAS_PRIVATE_DIR: dir }, bwrap });
+    printed.push(...outcome.stdout, ...outcome.stderr);
+    return outcome;
+  };
+  const failing = [
+    "S1 fail",
+    "  rules.duplicateRowIds 0 -> 1",
+    "S2 pass",
+    "S3 fail",
+    "  rules.unheldUnbalancedSchemes 0 -> 1",
+    "  rules.heldTransactionsOffered 0 -> 2",
+  ];
+
+  // A positive worker count still fails when the baseline has the same count.
+  // An old positive count in S2 has no effect on its zero result.
+  const same = { ...broken, S2: { ...broken.S2, "rules.duplicateRowIds": 1 } };
+  const sameDir = await privateDir({ ...files, [BASELINE_FILE]: JSON.stringify(same) }, manifest);
+  assert.deepEqual(await run(sameDir), { status: 1, stdout: failing, stderr: [] });
+
+  const changed = { ...counts, S1: { ...counts.S1, "rows.BUY": 28 } };
+  const old = JSON.stringify(changed);
+  const dir = await privateDir({ ...files, [BASELINE_FILE]: old }, manifest);
+  assert.deepEqual(await run(dir), {
+    status: 1,
+    stdout: ["S1 fail", "  rows.BUY 28 -> 29", ...failing.slice(1)],
+    stderr: [],
+  });
+  assert.deepEqual(await run(dir, "--update-baseline"), { status: 1, stdout: failing, stderr: ["error: BaselineNotUpdated"] });
+  assert.equal(await readFile(join(dir, BASELINE_FILE), "utf8"), old);
 });
 
 test("refuses its arguments and private directories it doesn't take", async () => {

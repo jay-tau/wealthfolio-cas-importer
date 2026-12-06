@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { ACTIVITY_TYPES } from "@wealthfolio/addon-sdk";
 import { COUNT_KEYS, SLOT_ERRORS, validateResult } from "../scripts/check-private.mjs";
-import { countJson } from "../scripts/check-private-worker.mjs";
+import { countJson, ruleCounts } from "../scripts/check-private-worker.mjs";
 import { EXPECTED } from "./check-private-counts.mjs";
 
 const fixture = (name) => readFile(`tests/fixtures/${name}.json`, "utf8");
@@ -44,6 +44,81 @@ test("refuses what the add-on doesn't read, with a fixed code", async () => {
   for (const [what, data, error] of cases) {
     assert.deepEqual(countJson(typeof data === "string" ? data : JSON.stringify(data)), { error }, what);
   }
+});
+
+// Made-up mapping and rows for the rule counts: only the fields they read, and equal-looking rows.
+const NO_BREACH = { "rules.unheldUnbalancedSchemes": 0, "rules.duplicateRowIds": 0, "rules.heldTransactionsOffered": 0 };
+const row = (lineNumber, accountId = "A", sourceRecordId = `id-${lineNumber}`) => ({
+  accountId,
+  sourceRecordId,
+  lineNumber,
+  activityType: "BUY",
+  symbol: "FUND",
+  date: "2025-01-15",
+  quantity: "10",
+  unitPrice: "12.5",
+  currency: "INR",
+});
+/** A scheme section whose rows miss its closing balance by more than casparser's tolerance, or not. */
+const section = (unbalanced) => ({ open: "0", close: "10.000", close_calculated: unbalanced ? "9.000" : "10.005" });
+const held = [{ folio: {}, scheme: section(true) }];
+
+test("counts once each unbalanced scheme section with a transaction that isn't held", () => {
+  const flagged = section(true);
+  // This section looks identical and shares a transaction, as two merger sections can.
+  const twin = section(true);
+  const first = { activity: row(1) };
+  const second = { activity: row(2) };
+  const withheld = { activity: row(3), held };
+  const balanced = { activity: row(4) };
+  const transactions = [first, second, withheld, balanced];
+  const rows = [first.activity, second.activity, balanced.activity];
+  const flaggedOutcomes = [
+    { scheme: flagged, transaction: withheld },
+    { scheme: flagged, transaction: first },
+    { scheme: flagged, transaction: second },
+    { scheme: flagged, transaction: withheld },
+  ];
+  assert.deepEqual(ruleCounts({ transactions, outcomes: flaggedOutcomes }, rows), {
+    ...NO_BREACH,
+    "rules.unheldUnbalancedSchemes": 1,
+  });
+  const outcomes = [
+    ...flaggedOutcomes,
+    { scheme: twin, transaction: first },
+    { scheme: section(true), transaction: withheld },
+    { scheme: section(true), leftOut: { kind: "row", reason: "" } },
+    { scheme: section(false), transaction: balanced },
+  ];
+  assert.deepEqual(ruleCounts({ transactions, outcomes }, rows), { ...NO_BREACH, "rules.unheldUnbalancedSchemes": 2 });
+});
+
+test("counts each import row with an earlier row's account and source record ID", () => {
+  const none = { transactions: [], outcomes: [] };
+  assert.deepEqual(ruleCounts(none, [row(1, "A", "x"), row(2, "A", "x"), row(3, "A", "x")]), { ...NO_BREACH, "rules.duplicateRowIds": 2 });
+  // Equal-looking rows with distinct IDs, one ID in two accounts, and rows without an ID.
+  assert.deepEqual(ruleCounts(none, [row(1, "A", "x"), row(1, "A", "y")]), NO_BREACH);
+  assert.deepEqual(ruleCounts(none, [row(1, "A", "x"), row(2, "B", "x"), row(3, "C", "x")]), NO_BREACH);
+  assert.deepEqual(ruleCounts(none, [row(1, "A", ""), row(2, "A", ""), { ...row(3), sourceRecordId: undefined }, { ...row(4), sourceRecordId: undefined }]), NO_BREACH);
+});
+
+test("counts once each held transaction with a row among the import rows", () => {
+  const paired = { activity: row(1), cash: row(2), held };
+  const banked = { activity: row(3), cash: row(4, "A", "id-3:cash"), bank: row(5, "B", "id-3:bank"), held };
+  const merger = { activity: row(6), arriving: { activity: row(7) }, held };
+  const gift = { activity: row(8), receiving: { activity: row(9, "B") }, held };
+  const whole = { activity: row(10), cash: row(11), held };
+  const kept = { activity: row(12), cash: row(13), held };
+  const open = { activity: row(14), cash: row(15) };
+  const primary = { activity: row(16), held };
+  const transactions = [paired, banked, merger, gift, whole, kept, open, primary];
+  // Give the copies different source IDs to test matching by line number alone.
+  const rows = [
+    paired.cash, banked.bank, merger.arriving.activity, gift.receiving.activity,
+    whole.activity, whole.cash, open.activity, primary.activity,
+  ].map((leg) => ({ ...leg, sourceRecordId: `offered-${leg.lineNumber}` }));
+  rows.push(row(17, "A", kept.activity.sourceRecordId));
+  assert.deepEqual(ruleCounts({ transactions, outcomes: [] }, rows), { ...NO_BREACH, "rules.heldTransactionsOffered": 6 });
 });
 
 const SLOTS = ["S1", "S2"];
@@ -94,6 +169,7 @@ test("rejects a malformed, incomplete or extra worker result whole", () => {
     ["an error that isn't a string", result(ok, { slot: "S2", error: ["ParseError"] })],
     ["counts that aren't an object", result(ok, { slot: "S2", counts: COUNT_KEYS.map(() => 0) })],
     ["a missing count", result(ok, without("rows.BUY"))],
+    ["a missing rule count", result(ok, without("rules.duplicateRowIds"))],
     ["an extra count", result(ok, withCount("rows.OTHER", 0))],
     ["a prototype key", `{"results":[${JSON.stringify(ok)},{"slot":"S2","counts":${JSON.stringify(COUNTS).slice(0, -1)},"__proto__":0}}]}\n`],
     ["a negative count", result(ok, withCount("folios", -1))],

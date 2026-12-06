@@ -1,12 +1,14 @@
 // Checks the owner's real statements offline and prints counts only (#379). Reads the statements
 // that $CAS_PRIVATE_DIR/check-private.json lists in a Bubblewrap sandbox without network
-// (check-private-worker.mjs), parses and prepares each as the add-on does, and compares their
-// counts with $CAS_PRIVATE_DIR/check-private-baseline.json. Linux and Node 24 or newer only.
+// (check-private-worker.mjs), parses and prepares each as the add-on does, compares their
+// counts with $CAS_PRIVATE_DIR/check-private-baseline.json, and fails each that breaks an import
+// rule (#387). Linux and Node 24 or newer only.
 //
 // Usage, from the repo root, after `pnpm install` and `pnpm runtime`:
 //   CAS_PRIVATE_DIR=<directory> node scripts/check-private.mjs [--update-baseline]
 //
-// It prints only slot IDs, pass or fail, the counts that changed, and fixed error codes.
+// It prints only slot IDs, pass or fail, the counts that changed or break a rule, and fixed error
+// codes.
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -47,12 +49,15 @@ const MAX_TEXT = 1024 * 1024;
 // The SDK's ACTIVITY_TYPES (tests/check-private.test.mjs checks they match).
 const ACTIVITY_TYPES = ["BUY", "SELL", "SPLIT", "DIVIDEND", "INTEREST", "DEPOSIT", "WITHDRAWAL", "TRANSFER_IN", "TRANSFER_OUT", "FEE", "TAX", "CREDIT", "ADJUSTMENT", "UNKNOWN"];
 
+/** These counts must be zero in both modes. */
+export const RULE_KEYS = ["unheldUnbalancedSchemes", "duplicateRowIds", "heldTransactionsOffered"].map((rule) => `rules.${rule}`);
+
 /**
  * Every count a statement gets, in this order, each zero where it doesn't apply: casparser's warnings
  * by kind; a detailed statement's folios, schemes, transaction rows, schemes whose rows add up to
  * their closing balance within casparser's tolerance or not, import rows by type, held
- * transactions and rows left out by kind; a summary or depository statement's holdings by kind,
- * holdings left out and accounts whose holdings don't add up to their printed values.
+ * transactions, rows left out by kind and RULE_KEYS; a summary or depository statement's holdings
+ * by kind, holdings left out and accounts whose holdings don't add up to their printed values.
  */
 export const COUNT_KEYS = [
   ...["balance", "closing", "skipped", "value", "other"].map((kind) => `warnings.${kind}`),
@@ -64,6 +69,7 @@ export const COUNT_KEYS = [
   ...ACTIVITY_TYPES.map((type) => `rows.${type}`),
   "heldTransactions",
   ...["unchosen", "opening", "scheme", "reversal", "row"].map((kind) => `leftOut.${kind}`),
+  ...RULE_KEYS,
   ...["fund", "share", "bond", "nps"].map((kind) => `holdings.${kind}`),
   "holdingsLeftOut",
   "accountGaps",
@@ -489,10 +495,12 @@ export async function checkPrivate({ argv = [], env = {}, bwrap = BWRAP } = {}) 
         stdout.push(`${slot} error ${error}`);
         continue;
       }
-      const changed = update ? [] : COUNT_KEYS.filter((key) => baseline.get(slot)[key] !== counts[key]);
+      const changed = (update ? RULE_KEYS : COUNT_KEYS).flatMap((key) => {
+        const expected = RULE_KEYS.includes(key) ? 0 : baseline.get(slot)[key];
+        return expected === counts[key] ? [] : [`  ${key} ${expected} -> ${counts[key]}`];
+      });
       if (changed.length) failed = true;
-      stdout.push(`${slot} ${changed.length ? "fail" : "pass"}`);
-      for (const key of changed) stdout.push(`  ${key} ${baseline.get(slot)[key]} -> ${counts[key]}`);
+      stdout.push(`${slot} ${changed.length ? "fail" : "pass"}`, ...changed);
     }
     if (update) {
       if (failed) throw new CheckError("BaselineNotUpdated");

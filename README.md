@@ -1070,11 +1070,11 @@ none. Never commit a real statement.
 ### Checking real statements offline
 
 `node scripts/check-private.mjs` parses statements kept outside Git and prepares them as the add-on
-does, offline and without Wealthfolio, then compares their counts with a baseline. It prints only
-slot IDs, pass or fail, each changed count with its old and new value, and fixed error codes. Run it
-from the repository root on Linux with Node 24 or newer and `/usr/bin/bwrap`. Run `pnpm install`
-and `pnpm runtime` separately to set up the runtime. `pnpm check:private` runs the same check
-with pnpm's own output lines.
+does, offline and without Wealthfolio, then compares their counts with a baseline and checks them
+against the import's rules. It prints only slot IDs, pass or fail, each changed count with its old
+and new value, each broken rule's count, and fixed error codes. Run it from the repository root on
+Linux with Node 24 or newer and `/usr/bin/bwrap`. Run `pnpm install` and `pnpm runtime` separately
+to set up the runtime. `pnpm check:private` runs the same check with pnpm's own output lines.
 
 Put the statements, their password files and a `check-private.json` directly in a directory outside
 every Git worktree and outside Git's metadata. Set `CAS_PRIVATE_DIR` to that directory.
@@ -1093,17 +1093,37 @@ symlinks or hard links. A password file holds the exact UTF-8 password. Every ch
 including any trailing newline. Use `null` for a PDF that has no password.
 
 ```bash
-CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs --update-baseline  # writes check-private-baseline.json
-CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs                    # compares with it
+CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs
 ```
 
-`--update-baseline` replaces the baseline only when every statement passes. The check exits with
-status 1 on a changed count or an error, such as `S2 error IncorrectPasswordError` or
+To create the first baseline, add `--update-baseline`.
+
+A detailed statement also gets three rule counts, which must be zero in both modes, whatever the
+baseline says. The check holds transactions when their scheme's rows miss its closing balance
+beyond casparser's tolerance. The add-on holds them by default too.
+
+- `rules.unheldUnbalancedSchemes` counts each section once when it misses its closing balance
+  beyond that tolerance and has a transaction that isn't held.
+- `rules.duplicateRowIds` counts each import row that repeats an earlier row's account and nonempty
+  source record ID.
+- `rules.heldTransactionsOffered` counts each held transaction once if any of its rows is offered
+  for import.
+
+All three rule counts are zero for summary and depository statements. A positive rule count fails
+its slot and prints as `rules.duplicateRowIds 0 -> 1`. Comparison with a baseline written before
+these counts fails with `error: BaselineInvalid`. To refresh it, use the same manifest, statements
+and password files for both runs. Compare on the last commit before these counts were added. If the
+comparison passes, switch to the commit that adds the counts and run `--update-baseline` once.
+
+`--update-baseline` replaces the baseline only when every statement passes. Only comparison mode
+checks ordinary counts against the old baseline. If a slot fails, the update reports
+`error: BaselineNotUpdated` and keeps the old baseline. The check exits with status 1 on a broken
+rule, a changed count in comparison mode or an error, such as `S2 error IncorrectPasswordError` or
 `error: UnsafePath S2`. It reads the statements in a Bubblewrap sandbox without network. Its
 read-only host file mounts include Node, its libraries, the code and runtime it needs, and each
-statement and password file. It sets a zero core dump limit before starting the sandbox, which
-systemd-coredump honours; a crash handler that ignores the limit could still keep the worker's
-memory, statements included. `pnpm test:private` tests the check and its sandbox on made-up
+statement and password file. It sets a zero core dump limit before starting the sandbox.
+systemd-coredump honours that limit, but a crash handler that ignores it could still keep the
+worker's memory, statements included. `pnpm test:private` tests the check and its sandbox on made-up
 statements. It needs `python3` too.
 
 ## Updating casparser and Pyodide
