@@ -4420,6 +4420,44 @@ test("a gift to an account Wealthfolio didn't create waits whole, and Try again 
   assert.equal(result.sent.length, imported[0].length + 2);
 });
 
+test("a gift retry stops before creating either account if one returned an unusable ID (#386)", async () => {
+  const { run, keys, api, asked, imported, refuse, logged } = withNewAccounts({
+    accounts: [account("mf", "Mutual funds")], change: twoInvestorGift,
+  });
+  await run.flush();
+  const [first, second] = saveTo(run).boxes;
+  const giving = choices.folioKey(first.folios.find((f) => f.folio === "33333333"));
+  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run).onChange(giving, proposedId(giving));
+  saveTo(run).onChange(second.key, proposedId(second.key));
+  await run.flush();
+  const giver = saveTo(run).proposed(giving).name;
+  const recipient = saveTo(run).proposed(second.key).name;
+  refuse.add(giver).add(recipient);
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(asked.map((a) => a.name), [giver, recipient]);
+  assert.equal(imported.length, 1);
+  const result = () => find(run, "ImportResult");
+  const progress = result().outcomes;
+
+  refuse.clear();
+  const create = api.accounts.create;
+  api.accounts.create = async (payload) => {
+    const made = await create(payload);
+    return payload.name === giver ? { ...made, id: "mf" } : made;
+  };
+  result().onRetryAccount(proposedId(giving));
+  await run.flush();
+  assert.match(logged.at(-1), /PlanBug: Wealthfolio returned a new account with the ID of an account the review already has/);
+  result().onRetryAccount(proposedId(second.key));
+  await run.flush();
+  assert.deepEqual(asked.map((a) => a.name), [giver, recipient, giver]);
+  assert.equal(imported.length, 1);
+  assert.deepEqual(result().outcomes, progress);
+  assert.ok(textOfLine(run.tree).includes("The add-on found a bug in the import plan and stopped. Please report this issue."));
+});
+
 test("a transaction Wealthfolio refuses in a new account stays out with its message, and the rest go in", async () => {
   const { run, api, imported } = withNewAccounts();
   const check = api.activities.checkImport;

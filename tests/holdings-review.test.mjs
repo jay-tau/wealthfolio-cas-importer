@@ -2624,10 +2624,10 @@ test("retrying a failed snapshot replaces its repaired-price warning, but a stop
   }
   api.assets.getProfile = async (id) => ({ instrumentSymbol: id, instrumentExchangeMic: "XBOM", quoteMode: "MANUAL" });
   const create = api.accounts.create;
-  let firstAccount;
+  const created = [];
   api.accounts.create = async (payload) => {
     const account = await create(payload);
-    firstAccount ??= account;
+    created.push(account);
     return account;
   };
   let fail = true;
@@ -2654,8 +2654,9 @@ test("retrying a failed snapshot replaces its repaired-price warning, but a stop
   assert.deepEqual(result.result.unfinished.map((f) => [f.accountId, f.what]), [["created-1", "price"], ["created-2", "price"]]);
   const waiting = result.result.accounts[0].key;
   const pendingPrices = result.result.unfinished;
-  // Simulate a bad mapping after the initial save so the final destination check must catch it.
-  firstAccount.id = "created-2";
+  // Only the recorded snapshot destination catches this: the saved plan's mapping now points elsewhere.
+  created[0].id = "created-2";
+  created[1].id = "created-3";
   result.onRetryAccount(waiting);
   await run.flush();
   result = find(run, "HoldingsResult");
@@ -2665,7 +2666,8 @@ test("retrying a failed snapshot replaces its repaired-price warning, but a stop
   assert.deepEqual(outcomes(result), [["created-1", "failed"], ["created-2", "saved"]]);
   assert.deepEqual(result.result.unfinished, pendingPrices);
 
-  firstAccount.id = "created-1";
+  created[0].id = "created-1";
+  created[1].id = "created-2";
   fail = false;
   result.onRetryAccount(waiting);
   await run.flush();

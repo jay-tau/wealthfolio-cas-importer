@@ -1738,9 +1738,6 @@ export function DetailedImport({
   /** Creates the new accounts `ids` names that this review hasn't; returns those Wealthfolio didn't create. */
   const createAccounts = async (ids: string[], made: Account[], remembered: [string, string][]) => {
     const missing: NotCreated[] = [];
-    if (ids.some((accountId) => unusable.current.has(accountId) && !created.current.has(accountId))) {
-      throw new PlanBug("Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
-    }
     for (const accountId of ids) {
       if (created.current.has(accountId)) continue;
       const name = accountName(accountId);
@@ -1791,7 +1788,11 @@ export function DetailedImport({
    */
   const sendParts = async (parts: Part[], approval: Approval, made: Account[], remembered: [string, string][], timeZone: string, only?: string) => {
     checkParts(parts, approval.approved, approval.expected, approval.excluded);
-    const missing = await createAccounts([...new Set(parts.flatMap(waitsFor))].filter((a) => !only || a === only), made, remembered);
+    const needed = [...new Set(parts.flatMap(waitsFor))];
+    if (needed.some((accountId) => unusable.current.has(accountId))) {
+      throw new PlanBug("Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
+    }
+    const missing = await createAccounts(needed.filter((a) => !only || a === only), made, remembered);
     const held = parts.filter((p) => waitsFor(p).length > 0);
     let ready = parts.filter((p) => !held.includes(p));
     const refused: ActivityImport[] = [];
