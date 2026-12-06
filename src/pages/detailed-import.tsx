@@ -1548,9 +1548,12 @@ export function DetailedImport({
     // A new error already announced. Add the count only if a later message hasn't replaced it.
     const sayLookup = reopenedLookupCount && (newError ? newError.clear() : cleared || reopenedLookupCount > previous.count);
     const message = prepareError ? `${lookupText} ${prepareError.message}` : lookupText;
-    const clear = sayLookup ? announceWhile(message) : undefined;
+    // Once the lookups end, the error that's still there is said again, and taken back if it goes
+    // before it's read out, as when the folio is left out.
+    const clear = sayLookup
+      ? announceWhile(message)
+      : !reopenedLookupCount && cleared && prepareError ? announceWhile(prepareError.message) : undefined;
     lookupAnnouncement.current = { count: reopenedLookupCount, error: prepareError, clear };
-    if (!reopenedLookupCount && cleared && prepareError) announce(prepareError.message);
   }, [reopenedLookupCount, prepareError]);
 
   const reopen = (key: string) => {

@@ -1029,6 +1029,27 @@ test("reopened lookups keep their count and respect focus while the plan still f
   assert.equal(await announced(run), "2 results found. Choose one to continue.");
 });
 
+test("leaving out a reopened fund's folio doesn't announce the plan error it clears (#413)", async () => {
+  const { run, props, api, profiles, keys } = setup({ entries: [] });
+  const [flexi, liquid] = props.data.folios[0].schemes;
+  const broken = props.fundChoices[choices.fundKey(flexi)].fund;
+  broken.assetId = "missing-type";
+  profiles[broken.assetId] = { instrumentSymbol: broken.symbol, instrumentExchangeMic: "XBOM" };
+  api.market.searchTicker = () => new Promise(() => {});
+  const planError = "We couldn't work out what will be saved. Nothing was saved.";
+  await run.flush();
+  nodes(run.tree).find((node) => node.props?.["aria-label"] === `Change: ${liquid.scheme}`).props.onClick();
+  await run.flush();
+  assert.ok((await announced(run)).startsWith(`Looking up 1 fund… ${planError}`));
+  // The lookup ends with the folio, a commit before the plan's error is cleared, and within the
+  // status region's 60 ms delay. The plan is still being worked out again after it.
+  api.activities.checkImport = () => new Promise(() => {});
+  saveTo(run).onChange(keys.fictiva, choices.LEFT_OUT);
+  await run.flush();
+  assert.deepEqual(footer(run), ["Working out what will be imported…"]);
+  assert.equal(await announced(run), "");
+});
+
 test("a plan retry that settles with a reopened lookup still returns focus to the bar (#413)", async () => {
   const { run, props, api, profiles } = setup({ entries: [] });
   const [flexi, liquid] = props.data.folios[0].schemes;
