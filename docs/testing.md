@@ -55,11 +55,12 @@ mutation report, and links `node_modules/`. In the copy it makes one small chang
 a mutant, such as turning `<` into `<=`. It uses an initial run to find which test files to run
 for each mutant. The settings are in `stryker.config.mjs`.
 
-Stryker 10.1.1 asks for versions of glob, minimatch and qs that have security advisories. The
-`pnpm.overrides` in `package.json` raise its glob and minimatch, and apply only to Stryker 10.1.1.
-The lockfile keeps typed-rest-client at 2.3.0, which allows a patched qs; 2.3.1 pins qs 6.15.1, so
-an update that picks 2.3.1 brings the advisory back. When you update Stryker, delete the overrides
-and check `pnpm why glob minimatch qs` for versions with advisories.
+Stryker 10.1.1's dependency ranges can resolve vulnerable versions of glob, minimatch and qs. The
+`pnpm.overrides` in `package.json` raise glob and minimatch for Stryker 10.1.1 only. The lockfile
+selects typed-rest-client 2.3.0, which allows qs 6.16.1. Version 2.3.1 pins the vulnerable qs 6.15.1.
+When upgrading Stryker, remove each override if the new parent resolves a patched version on its
+own. If the parent still needs the override, update its version in the selector. Check the resolved
+versions with `pnpm why glob minimatch qs --depth Infinity`.
 
 The targets are the `.ts` files under `src/cas/` and `src/lib/`, except `src/cas/parser.ts`,
 `src/cas/validate.ts`, `src/lib/focus.ts` and `src/lib/instrument-type.ts`, which none of the
