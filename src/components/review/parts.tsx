@@ -1,9 +1,11 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { Badge, Button, type ButtonProps, Collapsible, CollapsibleContent, CollapsibleTrigger } from "@wealthfolio/ui";
 import { Fragment, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { fundRef } from "../../cas/plan";
 import type { ChosenFund } from "../../lib/choices";
 import { DEFAULT_SOURCE, listingName, priceSource, ticker, unnamed, YAHOO } from "../../lib/fund-label";
 import { differs, fundName, type PlanAndOption, planAndOption } from "../../lib/fund-name";
+import { instrumentType } from "../../lib/instrument-type";
 import { exchangeOf } from "../../lib/review-format";
 import { type FundItem, otherCurrency } from "../fund-choices";
 
@@ -238,17 +240,40 @@ export function Disclosure({
   );
 }
 
+/** The asset whose settings a choice's price label reads: its own, or the one a units check found for it. */
+export const labelAssetId = (fund: ChosenFund | undefined) =>
+  fund?.assetId || (fund?.providerId?.trim() === YAHOO && !fund.statementPrices ? fund.priceAssetId : undefined);
+
+/**
+ * What a remembered Yahoo Finance choice's row says when no asset confirms where it's priced from:
+ * "Yahoo Finance listing", "NSE listing on Yahoo Finance". Wealthfolio can save such a listing priced
+ * from its default source, so the row doesn't say Yahoo Finance prices it.
+ */
+function yahooListing(item: Pick<FundItem, "noun">, fund: ChosenFund) {
+  const exchange = shareExchange(item, fund);
+  return exchange ? `${exchange.short} listing on Yahoo Finance` : "Yahoo Finance listing";
+}
+
 /**
  * Where a confirmed fund's prices come from now: an existing asset keeps its pricing mode and
  * preferred provider, even when it was first chosen to use statement prices. One priced from market
  * data with no preferred provider is priced from Wealthfolio's default source, whatever provider a
- * remembered choice names. Read again after a Change panel for this asset closes. Undefined until
- * first read.
+ * remembered choice names. A choice made from a new listing goes by the asset a units check found
+ * for it, while that asset keeps the choice's symbol, exchange and type. Read again after a Change
+ * panel for this asset closes. Undefined until first read. `remembered`: the choice was made before
+ * this review, so a Yahoo Finance one whose asset can't be confirmed is only called a listing.
  */
-export function usePricesFrom(ctx: AddonContext, item: Pick<FundItem, "noun">, fund: ChosenFund, changingAssetId?: string) {
-  const id = fund.assetId;
+export function usePricesFrom(ctx: AddonContext, item: Pick<FundItem, "noun">, fund: ChosenFund, changingAssetId?: string, remembered = false) {
+  // The units check's asset is only for this label: the choice has no asset ID to import with.
+  const fromListing = !fund.assetId;
+  const id = labelAssetId(fund);
   const changing = !!id && id === changingAssetId;
-  const [read, setRead] = useState<{ id: string; source?: Pick<ChosenFund, "manual" | "providerId" | "exchangeMic" | "defaultSource"> }>();
+  const [read, setRead] = useState<{
+    id: string;
+    source?: Pick<ChosenFund, "manual" | "providerId" | "exchangeMic" | "defaultSource">;
+    /** The asset's symbol, exchange and type, as `fundsIn` compares them. */
+    listing?: { ref: string; type: string };
+  }>();
   useEffect(() => {
     if (!id || changing) return;
     let current = true;
@@ -263,6 +288,9 @@ export function usePricesFrom(ctx: AddonContext, item: Pick<FundItem, "noun">, f
           providerId,
           defaultSource: providerId ? false : manual === false ? true : undefined,
           exchangeMic: asset.instrumentExchangeMic ?? undefined,
+        }, listing: {
+          ref: fundRef(asset.instrumentSymbol ?? "", asset.instrumentExchangeMic),
+          type: asset.instrumentType ? instrumentType(asset.instrumentType) : "",
         } });
       },
       () => {
@@ -273,8 +301,15 @@ export function usePricesFrom(ctx: AddonContext, item: Pick<FundItem, "noun">, f
       current = false;
     };
   }, [id, changing]);
-  if (!id) return pricesFrom(item, fund);
+  const unconfirmed = () =>
+    remembered && fromListing && fund.providerId?.trim() === YAHOO && !fund.statementPrices ? yahooListing(item, fund) : pricesFrom(item, fund);
+  if (!id) return unconfirmed();
   if (read?.id !== id) return undefined;
+  if (fromListing) {
+    const { source, listing } = read;
+    const same = !!listing && listing.ref === fundRef(fund.symbol, fund.exchangeMic) && !!listing.type && listing.type === instrumentType(fund.instrumentType);
+    if (!same || (source?.manual === undefined && !source?.providerId)) return unconfirmed();
+  }
   return pricesFrom(item, {
     ...fund, ...read.source,
     manual: read.source?.manual ?? fund.manual,

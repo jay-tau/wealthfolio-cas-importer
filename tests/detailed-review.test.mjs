@@ -187,15 +187,16 @@ function setup({ remembered, entries = ENTRIES, change = (data) => data } = {}) 
     query: { invalidateQueries() {} },
   };
   const remembers = [];
+  const priceAssets = [];
   const departures = [];
   const props = {
     ctx: { api }, statement, data, fileName: "made-up.pdf", accounts: ACCOUNTS, allAccounts: ACCOUNTS,
     accountChoices: remembered ?? { [keys.pan]: "mf" }, unavailable: {}, fundChoices,
     amfi: { status: "off", searches: 0 }, visit: {}, busy: "", setBusy() {},
-    onRemember: (r) => remembers.push(r), onAnother: (notice) => departures.push(notice),
+    onRemember: (r) => remembers.push(r), onPriceAssets: (funds) => priceAssets.push(funds), onAnother: (notice) => departures.push(notice),
   };
   active = controller(props);
-  return { run: active, props, api, keys, data, remembers, departures, imported, activities, profiles, logged };
+  return { run: active, props, api, keys, data, remembers, priceAssets, departures, imported, activities, profiles, logged };
 }
 const saveTo = (run) => find(run, "SaveToDetailed");
 /** The made-up statement's folio keys, before a review is set up. */
@@ -5069,6 +5070,106 @@ test("units that couldn't be checked after importing say so, with Check again, a
   assert.ok(Array.isArray(result.closing) && result.closing.length > 0);
   // A fund none of whose transactions were sent, such as one waiting for earlier purchases, isn't checked.
   assert.ok(!result.closing.some((f) => f.schemes.some((s) => s.scheme.includes("Flexi"))), result.closing.map((f) => f.schemes[0].scheme).join());
+});
+
+/**
+ * The Liquid and Overnight funds alone, remembered as new BSE listings on Yahoo Finance and on
+ * `provider`; Wealthfolio adds an asset for each listing imported and lists its activities under it.
+ */
+function addingAssets(provider = "AMFI") {
+  const review = setup({ entries: [], change(data) {
+    for (const folio of data.folios) folio.schemes = folio.schemes.filter((s) => /Liquid|Overnight/.test(s.scheme));
+    data.folios = data.folios.filter((f) => f.schemes.length);
+    return data;
+  } });
+  const { props, api, activities, profiles } = review;
+  const [liquid, overnight] = props.data.folios.map((f) => choices.fundKey(f.schemes[0]));
+  props.fundChoices[overnight].fund.providerId = provider;
+  const assets = { [LIQUID_ISIN]: "liquid-added", TONDG: "overnight-added" };
+  for (const [symbol, id] of Object.entries(assets)) {
+    profiles[id] = { id, instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", instrumentType: "EQUITY", quoteMode: "MARKET" };
+  }
+  const send = api.activities.import;
+  api.activities.import = async (rows) => {
+    activities.push(...rows.map((r, i) => ({ ...stored(r, r.accountId, `added-${activities.length + i}`), assetId: r.symbol ? assets[r.symbol] : "" })));
+    return send(rows);
+  };
+  return { ...review, liquid, overnight };
+}
+
+test("the units check after importing remembers the asset Wealthfolio added for a new Yahoo listing, for its price label alone (#411)", async () => {
+  const { run, props, priceAssets, imported, liquid } = addingAssets();
+  const before = props.fundChoices[liquid].fund;
+  await run.flush();
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.ok(Array.isArray(find(run, "ImportResult").closing));
+  // Only the Yahoo choice made from a new listing: AMFI's listing names its provider when it's added.
+  assert.deepEqual(priceAssets, [[[liquid, { ...before, priceAssetId: "liquid-added" }]]]);
+  assert.equal(priceAssets[0][0][1].assetId, undefined);
+  assert.ok(imported.flat().every((r) => !("assetId" in r) && !("priceAssetId" in r)));
+});
+
+test("Check again finds the price-label asset for the new listing and skips a choice with its own asset ID (#411)", async () => {
+  const { run, props, api, priceAssets, imported, liquid, overnight } = addingAssets("YAHOO");
+  props.fundChoices[overnight].fund.assetId = "overnight-added";
+  await run.flush();
+  const getAll = api.activities.getAll;
+  let fail = true;
+  api.activities.getAll = async (accountId) => {
+    if (accountId && fail) throw new Error("made-up read failure");
+    return getAll(accountId);
+  };
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  const result = find(run, "ImportResult");
+  assert.equal(result.closing, "failed");
+  assert.deepEqual(priceAssets, []);
+  fail = false;
+  result.onCheckAgain();
+  await run.flush();
+  assert.ok(Array.isArray(find(run, "ImportResult").closing));
+  assert.equal(imported.length, 1);
+  assert.deepEqual(priceAssets.flat().map(([key, fund]) => [key, fund.priceAssetId, fund.assetId]), [[liquid, "liquid-added", undefined]]);
+});
+
+test("a remembered price-label asset that's gone or another listing's doesn't stop the review or go into the import (#411)", async () => {
+  for (const gone of [true, false]) {
+    const { run, props, api, priceAssets, imported, liquid } = addingAssets();
+    props.fundChoices[liquid].fund.priceAssetId = "deleted-asset";
+    const read = api.assets.getProfile;
+    const asked = [];
+    api.assets.getProfile = async (id) => {
+      asked.push(id);
+      if (id !== "deleted-asset") return read(id);
+      if (gone) throw new Error("Asset not found");
+      return { id, instrumentSymbol: "0P0000OTHR", instrumentExchangeMic: "XNSE", instrumentType: "EQUITY", quoteMode: "MARKET" };
+    };
+    await run.flush();
+    assert.equal(find(run, "Footer").action.disabled, false);
+    const ready = () => find(run, "FundsReadyTable");
+    const row = ready().rows.find((row) => row.item.key === liquid);
+    assert.equal(row.fund.priceAssetId, "deleted-asset");
+    assert.ok(!("priceAssetId" in row.group.asset));
+    ready().handlers.onChange(row);
+    await run.flush();
+    assert.equal(ready().handlers.changingAssetId, "deleted-asset");
+    ready().handlers.onChange(row);
+    await run.flush();
+    assert.equal(ready().handlers.changingAssetId, undefined);
+    assert.ok(!asked.includes("deleted-asset"), "the plan doesn't read it");
+    find(run, "Footer").action.onClick();
+    await run.flush();
+    assert.equal(imported.length, 1);
+    assert.ok(imported.flat().every((r) => !("assetId" in r) && !("priceAssetId" in r)));
+    assert.ok(!asked.includes("deleted-asset"), "nor does the units check");
+    const { closing } = find(run, "ImportResult");
+    assert.ok(Array.isArray(closing) && closing.length > 0);
+    assert.ok(closing.every(({ asset }) => !("priceAssetId" in asset)));
+    // The asset found in its place replaces it.
+    assert.deepEqual(priceAssets.flat().map(([key, fund]) => [key, fund.priceAssetId, fund.assetId]), [[liquid, "liquid-added", undefined]]);
+    run.dispose();
+  }
 });
 
 for (const { kept, zeroed = [], words } of [

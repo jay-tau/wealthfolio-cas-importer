@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Screen readers now read each "Chosen before …" line with its **Save to** account choice on Review, including bank choices and choices under **Save part of it to another account**. When present, the bank hint and numbered-accounts note come first, and the remembered-choice note comes last
+- Show where Wealthfolio prices a fund chosen before from a new Yahoo Finance listing. After a detailed import, the units check remembers the asset it finds for the price label only. Later imports still match the fund by symbol and exchange. When a row under **Ready to import** or **Ready to save** has no asset ID of its own, it uses the remembered asset's current price settings if its symbol, exchange and type still match. A listing saved as **Auto (default)** can now show "Prices from Wealthfolio's default source · chosen before". If the settings can't be confirmed, the row shows "Yahoo Finance listing · chosen before", or "NSE listing on Yahoo Finance · chosen before" for an NSE share
 
 ### Security
 

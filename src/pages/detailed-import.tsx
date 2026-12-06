@@ -73,12 +73,13 @@ import { type FundRow, type FundRowHandlers, FundsReadyTable } from "../componen
 import { ReviewHeader } from "../components/review/header";
 import { StatementWarnings } from "../components/review/statement-warnings";
 import { SearchDown } from "../components/review/trouble";
-import { Disclosure, LinkButton, shownName, useWide, WrapButton } from "../components/review/parts";
+import { Disclosure, labelAssetId, LinkButton, shownName, useWide, WrapButton } from "../components/review/parts";
 import { AnsweredLine, answerWords, nothingFound, Picker, pickerIds, QuestionCard } from "../components/review/question";
 import { folioName, type FundsBox, NOT_FOR_FUNDS, SaveToDetailed } from "../components/review/save-to-detailed";
 import { useHoldingSearches } from "../components/review/search";
 import { bankKey, type ChosenFund, folioKey, fundForPlan, fundKey, LEFT_OUT, NO_BANK, panKey } from "../lib/choices";
 import { fundName, readableName } from "../lib/fund-name";
+import { YAHOO } from "../lib/fund-label";
 import { explanation, Explained } from "../lib/explained";
 import { isDuplicateActivity } from "../lib/host-errors";
 import { nextOpen, type QuestionStop } from "../lib/focus";
@@ -289,6 +290,7 @@ export function DetailedImport({
   busy,
   setBusy,
   onRemember,
+  onPriceAssets,
   onCreated,
   onAnother,
 }: {
@@ -315,6 +317,8 @@ export function DetailedImport({
   busy: Busy;
   setBusy: (busy: Busy) => void;
   onRemember: (remembered: DetailedRemembered) => void;
+  /** Remembers each choice in `funds`, by its fund's key, with the asset its price label reads. */
+  onPriceAssets: (funds: [string, ChosenFund][]) => void;
   /** Adds the accounts the import created to the page's accounts. */
   onCreated: (accounts: Account[]) => void;
   /** Leaves the review for the file form; `notice` says what happened. */
@@ -584,7 +588,7 @@ export function DetailedImport({
 
   /** The account, fund and bank account of a folio's scheme, once all are chosen. */
   const target = (folio: CasFolio, scheme: CasScheme) => {
-    const fund = fundOf(fundKey(scheme));
+    const fund = fundForPlan(fundOf(fundKey(scheme)));
     if (!fund || folioState(folio) !== "ok") return undefined;
     return { accountId: accountOf(folio)!, asset: fund, bankAccountId: bankOf(folio) ?? undefined };
   };
@@ -1599,7 +1603,7 @@ export function DetailedImport({
     changing: editor?.rowId,
     changingItem: editor?.itemKey,
     changingAssetId: editor
-      ? rows.find((row) => row.id === editor.rowId)?.fund.assetId ?? fundOf(editor.itemKey)?.assetId
+      ? labelAssetId(rows.find((row) => row.id === editor.rowId)?.fund) ?? labelAssetId(fundOf(editor.itemKey))
       : undefined,
     nag,
     onChange: (row, item = row.item) => openEditor(row.id, item, item.key === row.item.key ? row.name : item.name, ids.row(row, item).change),
@@ -1928,7 +1932,23 @@ export function DetailedImport({
     const after = (await Promise.all(accountIds.map((accountId) => api.activities.getAll(accountId)))).flat();
     const targetOf = (f: CasFolio, s: CasScheme) => (touched.has(s) ? inAccount(f, s) : undefined);
     const funds = await reviewed.fundsIn(after, (assetId) => api.assets.getProfile(assetId), targetOf);
-    return closingUnits(data, targetOf, after, funds, await engineTimeZone(api.settings));
+    const closing = closingUnits(data, targetOf, after, funds, await engineTimeZone(api.settings));
+    // A Yahoo Finance choice made from a new listing has no asset ID, and Wealthfolio can save its asset
+    // priced from its default source. The asset `fundsIn` found for it, with the choice's symbol,
+    // exchange and type, goes with the choice for its price label alone: imports still match the asset
+    // by its symbol and exchange.
+    const byRef = new Map([...funds].map(([assetId, ref]) => [ref, assetId]));
+    const priced = new Map<string, ChosenFund>();
+    for (const folio of data.folios) {
+      for (const scheme of folio.schemes) {
+        const asset = targetOf(folio, scheme)?.asset;
+        if (!asset || asset.assetId || asset.providerId?.trim() !== YAHOO) continue;
+        const assetId = byRef.get(fundRef(asset.symbol, asset.exchangeMic));
+        if (assetId) priced.set(fundKey(scheme), { ...asset, priceAssetId: assetId });
+      }
+    }
+    if (priced.size) onPriceAssets([...priced]);
+    return closing;
   };
 
   /** Runs the units check for what's imported; one that fails says so, with Check again. */

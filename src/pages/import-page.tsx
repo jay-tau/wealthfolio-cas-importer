@@ -12,7 +12,7 @@ import { NOT_FOR_FUNDS } from "../components/review/save-to-detailed";
 import { StatementForm } from "../components/statement-form";
 import { accountLabels } from "../lib/account-labels";
 import {
-  bankKey, folioKey, forgetFund, formerFolioKeys, investorKey, LEFT_OUT, NO_BANK, panKey, readFund, type Renamed, saveFund, settleRenamed, sourceKey,
+  bankKey, folioKey, forgetFund, formerFolioKeys, investorKey, LEFT_OUT, NO_BANK, panKey, readFund, type Renamed, saveFund, savePriceAsset, settleRenamed, sourceKey,
 } from "../lib/choices";
 import { focusDropped } from "../lib/focus";
 import { DetailedImport } from "./detailed-import";
@@ -290,6 +290,13 @@ export function ImportPage({ ctx, location }: { ctx: AddonContext; location?: Ad
                   if (remembered?.[key] && !picked.some(([k]) => k === key)) chooseAccount(key, remembered[key]);
                 }
                 for (const [key, choice] of funds) chooseFund(key, choice, true);
+              }}
+              onPriceAssets={(funds) => {
+                for (const [key, fund] of funds) {
+                  choiceWrites.current = choiceWrites.current
+                    .then(() => savePriceAsset(api.storage, key, fund))
+                    .catch(() => api.toast.error("Couldn't remember the fund's price source."));
+                }
               }}
               onCreated={created}
               onAnother={another}

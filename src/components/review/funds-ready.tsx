@@ -56,7 +56,7 @@ function chosenPlan(row: FundRow) {
 }
 
 function Source({ ctx, row, handlers }: { ctx: AddonContext; row: FundRow; handlers: FundRowHandlers }) {
-  const source = usePricesFrom(ctx, row.item, row.fund, handlers.changingAssetId);
+  const source = usePricesFrom(ctx, row.item, row.fund, handlers.changingAssetId, row.by === "before");
   return (
     <span className="text-muted-foreground text-sm">
       {source ?? "Prices from…"}

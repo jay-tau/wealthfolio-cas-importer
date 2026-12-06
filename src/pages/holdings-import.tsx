@@ -63,7 +63,7 @@ import { ReviewHeader } from "../components/review/header";
 import { StatementWarnings } from "../components/review/statement-warnings";
 import { SearchDown } from "../components/review/trouble";
 import { type Comparison, NotIncluded, type TrackedFund, type TrackedGroup, unitsText } from "../components/review/not-included";
-import { Disclosure, LinkButton, PlanBadges, providerName, shownName, useWide, WrapButton } from "../components/review/parts";
+import { Disclosure, labelAssetId, LinkButton, PlanBadges, providerName, shownName, useWide, WrapButton } from "../components/review/parts";
 import { AskAnswered, AskCard } from "../components/review/asks";
 import { SnapshotTable } from "../components/review/plan-parts";
 import { AnsweredLine, answerWords, nothingFound, Picker, pickerIds, QuestionCard } from "../components/review/question";
@@ -1511,7 +1511,7 @@ export function HoldingsImport({
     changing: editor?.kind === "change" ? editor.rowId : undefined,
     changingItem: editor?.kind === "change" ? editor.itemKey : undefined,
     changingAssetId: editor?.kind === "change"
-      ? rows.find((row) => row.id === editor.rowId)?.fund.assetId ?? fundOf(editor.itemKey)?.assetId
+      ? labelAssetId(rows.find((row) => row.id === editor.rowId)?.fund) ?? labelAssetId(fundOf(editor.itemKey))
       : undefined,
     nag,
     onChange: (row, item = row.item) => {

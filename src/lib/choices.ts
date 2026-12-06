@@ -421,21 +421,27 @@ export interface ChosenFund extends FundAsset {
    * symbol with its exchange's suffix. Only for its label, so not stored.
    */
   displaySymbol?: string;
+  /**
+   * The asset Wealthfolio added for a choice made from a new Yahoo Finance listing, as a detailed
+   * import's units check found it. Only for its price label: the choice still has no `assetId`, so
+   * imports keep matching the asset by its symbol and exchange.
+   */
+  priceAssetId?: string;
   statementPrices?: boolean;
 }
 
 /** The choice fields used in plans and answer comparisons. */
 export function fundForPlan(fund: ChosenFund | undefined) {
   if (!fund) return undefined;
-  const { defaultSource, displaySymbol, ...asset } = fund;
+  const { defaultSource, displaySymbol, priceAssetId, ...asset } = fund;
   return asset;
 }
 
 function asFund(value: unknown): ChosenFund | undefined {
   if (!record(value) || typeof value.symbol !== "string" || typeof value.quoteCcy !== "string" ||
       typeof value.name !== "string" || typeof value.instrumentType !== "string") return undefined;
-  const { manual, defaultSource, displaySymbol, transactions, ...choice } = value;
-  return choice as unknown as ChosenFund;
+  const { manual, defaultSource, displaySymbol, transactions, priceAssetId, ...choice } = value;
+  return { ...choice, ...(typeof priceAssetId === "string" && priceAssetId.trim() && { priceAssetId }) } as unknown as ChosenFund;
 }
 
 /**
@@ -464,12 +470,12 @@ export async function readFund(storage: Storage, key: string, detailed = false):
 }
 
 /**
- * The remembered choices under `keys`, for `reconcileRecord`: the Holdings card's own as they are there,
- * undecided ones too, and the others from storage. A failed read rejects, so the preview stops.
+ * The choice fields for `reconcileRecord`: the Holdings card's own choices, including undecided ones,
+ * and the others from storage. A failed read rejects, so the preview stops.
  */
 export async function readRecordChoices(storage: Storage, keys: Iterable<string>, current: ReadonlyMap<string, ChosenFund | undefined>) {
   const choices = await Promise.all([...keys].map(async (key) =>
-    current.has(key) ? current.get(key) : parseFund(await storage.get(key))));
+    fundForPlan(current.has(key) ? current.get(key) : parseFund(await storage.get(key)))));
   return choices.filter((choice) => choice !== undefined);
 }
 
@@ -491,6 +497,20 @@ export async function saveFund(storage: Storage, key: string, fund: ChosenFund, 
     }
   }
   await storage.set(key, JSON.stringify(value));
+}
+
+/** The units check can finish after the remembered choice changes. Update only the same listing. */
+export async function savePriceAsset(storage: Storage, key: string, reviewed: ChosenFund) {
+  const { priceAssetId } = reviewed;
+  if (!priceAssetId?.trim()) return;
+  const { fund, transactions } = parseChoice(await storage.get(key));
+  const current = fund?.statementPrices ? transactions : fund;
+  if (!current || current.assetId || current.priceAssetId === priceAssetId ||
+      current.symbol !== reviewed.symbol || current.exchangeMic !== reviewed.exchangeMic ||
+      current.instrumentType !== reviewed.instrumentType || current.quoteCcy !== reviewed.quoteCcy ||
+      current.providerId !== reviewed.providerId || current.providerSymbol !== reviewed.providerSymbol) return;
+  const updated = { ...current, priceAssetId };
+  await storage.set(key, JSON.stringify(fund?.statementPrices ? { ...fund, transactions: updated } : updated));
 }
 
 /**
