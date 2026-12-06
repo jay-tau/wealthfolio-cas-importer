@@ -78,6 +78,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Hegel runs its engine as a native library per platform: check it loads and runs here too.
+      - run: node --test tests/hegel-properties.test.mjs
       - uses: actions/cache@v6
         with:
           path: .cache/runtime
