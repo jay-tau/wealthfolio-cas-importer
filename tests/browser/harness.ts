@@ -92,6 +92,11 @@ const host = {
   // Forgetting the saved password fails, as an unavailable secret store would.
   failForget: false,
   failImport: false,
+  // Give the first two outgoing rows one line number on the next check of this account alone (#386).
+  repeatLine: "",
+  // Each call that writes to the portfolio, by name: to accounts, activities, snapshots, quotes, asset
+  // profiles or Spending's categories, though not to the add-on's storage or secrets.
+  writes: [] as string[],
   rejectLine: undefined as number | undefined,
   skipLine: undefined as number | undefined,
   // An invented second folio holding the fund with this ISIN, added to what the parser reads.
@@ -735,6 +740,13 @@ const api = {
     },
     checkImport: async (rows: ActivityImport[]) => {
       await wait("check");
+      if (host.repeatLine && rows.every((row) => row.accountId === host.repeatLine)) {
+        const outgoing = rows.filter((row) => row.activityType === "TRANSFER_OUT");
+        if (outgoing.length > 1) {
+          outgoing[1].lineNumber = outgoing[0].lineNumber;
+          host.repeatLine = "";
+        }
+      }
       // Like Wealthfolio, a trade in a new fund with no exchange needs pricing by hand, unless it's
       // chosen from AMFI, which finds the fund by its scheme code (since Wealthfolio 3.13.0).
       const known = (symbol: string) => [...knownAssets().values()].some((a) => a.symbol === symbol.toUpperCase() && a.exchangeMic === null);
@@ -988,8 +1000,9 @@ const api = {
   },
 };
 
-// Logs the add-on's calls to the host in `host.diagnostics`. A call that neither returns a promise
-// nor throws, such as one to the logger, isn't logged.
+// Logs the add-on's calls to the host in `host.diagnostics`, and its writes to the portfolio in
+// `host.writes`. A call that neither returns a promise nor throws, such as one to the logger, isn't
+// logged in `host.diagnostics`.
 {
   const { calls, inflight, saves } = host.diagnostics;
   const now = () => performance.now().toFixed(0);
@@ -998,11 +1011,16 @@ const api = {
     if (calls.length > 80) calls.shift();
   };
   let count = 0;
+  const writes = new Set([
+    "accounts.create", "snapshots.save", "quotes.update", "assets.updateProfile", "activities.import", "activities.create",
+    "activities.update", "activities.linkTransfer", "spending.unassignCategory",
+  ]);
   for (const [area, methods] of Object.entries(api as Record<string, Record<string, unknown>>)) {
     for (const [name, method] of Object.entries(methods)) {
       if (typeof method !== "function") continue;
       const label = `${area}.${name}`;
       methods[name] = function (this: unknown, ...args: unknown[]) {
+        if (writes.has(label)) host.writes.push(label);
         const call = `${label}#${++count}`;
         const save: (typeof saves)[number] | undefined =
           label === "snapshots.save" ? { account: String(args[0]), date: String(args[3]), sentAt: now() } : undefined;

@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "rea
 import { type EntryFacts, readEntryFacts, recheckEntries, recheckLink, reuseBankEntry, type StaleEntry } from "../cas/bank-entries";
 import { abs, add, cmp, dec, type Dec, format, isZero, mul, neg, sub } from "../cas/decimal";
 import { type Mapping, mapStatement } from "../cas/mapping";
+import { type Approved, checkBankEntries, checkParts, checkRows, createdId, PLAN_BUG, PlanBug } from "../cas/plan-checks";
 import {
   bankCandidates,
   bankDay,
@@ -117,6 +118,8 @@ interface Imported {
   links: BankLink[];
   /** The review's timezone, from `engineTimeZone`: each bank entry is on its `bankDay` there. */
   timeZone: string;
+  /** What the review approved for each transaction it imports, which each Try again checks against. */
+  approved: ReadonlyMap<PlannedTransaction, Approved>;
 }
 
 const EMPTY: ImportActivitiesResult = {
@@ -146,6 +149,16 @@ function mergeResults(a: ImportActivitiesResult, b: ImportActivitiesResult): Imp
       ...(failed && !(a.summary.success || b.summary.success) ? { errorMessage: (failed.summary as { errorMessage?: string }).errorMessage } : {}),
     },
   };
+}
+
+/**
+ * What an import must send, checked before it creates an account: `expected` transactions, as
+ * `approved`, and none `excluded`, saved already or found in Wealthfolio.
+ */
+interface Approval {
+  approved: ReadonlyMap<PlannedTransaction, Approved>;
+  expected: readonly PlannedTransaction[];
+  excluded?: ReadonlySet<PlannedTransaction>;
 }
 
 /** A transaction the import sends, with the rows it sends: all of it, or none. */
@@ -317,6 +330,9 @@ export function DetailedImport({
   const funds = targets.filter((a) => a.accountType !== "CREDIT_CARD");
   // The accounts this review created, by proposed ID: importing again goes into them, never creating another.
   const created = useRef(new Map<string, Account>());
+  // Proposals whose new account Wealthfolio answered with an ID the review can't use (`createdId`): it
+  // may have created one anyway, so this review never asks for another.
+  const unusable = useRef(new Set<string>());
   // How the screen names each account: told apart from another account of the same name.
   const labels = accountLabels(allAccounts);
   /**
@@ -1725,18 +1741,27 @@ export function DetailedImport({
     for (const accountId of ids) {
       if (created.current.has(accountId)) continue;
       const name = accountName(accountId);
+      let account: Account;
       try {
-        const account = await api.accounts.create(newAccount(name, "TRANSACTIONS"));
-        created.current.set(accountId, account);
-        made.push(account);
-        // The choices that pointed at it are remembered now that it exists.
-        for (const key of reviewedRef.current?.pointing.get(accountId) ?? []) remembered.push([key, account.id]);
+        account = await api.accounts.create(newAccount(name, "TRANSACTIONS"));
       } catch (e) {
         api.logger.error(`Couldn't create the account ${name}: ${String(e)}`);
         // Its name stays as shown while other new accounts take theirs.
         tried.current[proposalKey(accountId)] = name;
         missing.push({ accountId, name, error: String(e) });
+        continue;
       }
+      // Its ID is checked before it's recorded or used: one the review knows already stops the import.
+      try {
+        createdId(account, [...accounts, ...allAccounts, ...created.current.values()].map((a) => a.id));
+      } catch (e) {
+        unusable.current.add(accountId);
+        throw e;
+      }
+      created.current.set(accountId, account);
+      made.push(account);
+      // The choices that pointed at it are remembered now that it exists.
+      for (const key of reviewedRef.current?.pointing.get(accountId) ?? []) remembered.push([key, account.id]);
     }
     return missing;
   };
@@ -1758,9 +1783,16 @@ export function DetailedImport({
    * create waits whole, with both sides of a gift and a trade's bank transfer; so does each one
    * Wealthfolio didn't import. One Wealthfolio refuses stays out, with its message. `duplicates` are
    * those of an import Wealthfolio refused because it has some of it now, saved since its check.
+   * Throws a `PlanBug`, writing nothing more, when the transactions aren't what `approval` says or
+   * the rows as sent contradict each other.
    */
-  const sendParts = async (parts: Part[], made: Account[], remembered: [string, string][], timeZone: string, only?: string) => {
-    const missing = await createAccounts([...new Set(parts.flatMap(waitsFor))].filter((a) => !only || a === only), made, remembered);
+  const sendParts = async (parts: Part[], approval: Approval, made: Account[], remembered: [string, string][], timeZone: string, only?: string) => {
+    checkParts(parts, approval.approved, approval.expected, approval.excluded);
+    const needed = [...new Set(parts.flatMap(waitsFor))];
+    if (needed.some((accountId) => unusable.current.has(accountId))) {
+      throw new PlanBug("Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
+    }
+    const missing = await createAccounts(needed.filter((a) => !only || a === only), made, remembered);
     const held = parts.filter((p) => waitsFor(p).length > 0);
     let ready = parts.filter((p) => !held.includes(p));
     const refused: ActivityImport[] = [];
@@ -1768,6 +1800,8 @@ export function DetailedImport({
     let sent: ActivityImport[] = [];
     let failed = false;
     let duplicates: Part[] = [];
+    // The bank entries checked with the rows sent, which the links use.
+    let entries = new Map<Part, NonNullable<Part["entry"]>>();
     try {
       // Rows for an account this review created are checked there before anything is imported.
       const fresh = ready.flatMap((p) => p.rows.filter((r) => isProposed(r.accountId)).map((row) => ({ p, row })));
@@ -1794,6 +1828,10 @@ export function DetailedImport({
       }
       while (ready.length) {
         sent = ready.flatMap((p) => p.rows.map(inCreated));
+        // The rows as sent, with each new account's ID, and the bank entries their cash goes to.
+        checkRows(sent, true);
+        entries = new Map(ready.flatMap((p) => (p.entry ? [[p, p.entry] as const] : [])));
+        checkBankEntries([...entries].map(([p, entry]) => ({ t: transactionInCreated(p.t), entry: entry.row, entryId: approval.approved.get(p.t)?.entryId })), true);
         result = await api.activities.import(sent);
         if (result.summary.success) break;
         api.logger.error(`Wealthfolio didn't import the transactions: ${(result.summary as { errorMessage?: string }).errorMessage ?? "no reason given"}`);
@@ -1816,6 +1854,7 @@ export function DetailedImport({
         result = EMPTY;
       }
     } catch (e) {
+      if (e instanceof PlanBug) throw e;
       api.logger.error(`Wealthfolio didn't import the transactions: ${String(e)}`);
       failed = true;
       // Nothing of it was saved, but Wealthfolio now has some of it, from another import.
@@ -1841,18 +1880,19 @@ export function DetailedImport({
     const done = ready.filter((p) => landed(p, result));
     // Each bank entry used, once its transaction's trade is in.
     const links: BankLink[] = [];
-    for (const p of ready.filter((p) => p.entry)) {
+    for (const p of ready.filter((p) => entries.has(p))) {
+      const entry = entries.get(p)!;
       const line = p.t.transaction.activity.lineNumber;
       const trade = result.activities.find((a) => a.lineNumber === line);
       const wasForced = sent.some((r) => r.lineNumber === line && r.forceImport);
       const ok = trade && !Object.keys(trade.errors ?? {}).length && (wasForced || !(trade.duplicateOfId || trade.duplicateOfLineNumber));
       links.push({
         transaction: p.t,
-        bankRow: p.entry!.row,
-        day: bankDay(p.entry!.row, p.t, timeZone),
-        facts: p.entry!.facts,
+        bankRow: entry.row,
+        day: bankDay(entry.row, p.t, timeZone),
+        facts: entry.facts,
         ...(ok
-          ? await reuseBankEntry(api, transactionInCreated(p.t), p.entry!.row, p.entry!.facts, timeZone)
+          ? await reuseBankEntry(api, transactionInCreated(p.t), entry.row, entry.facts, timeZone)
           : { error: "The trade wasn't imported, so the bank's entry was left as it is.", stage: "trade" as const, changes: [], warnings: [] }),
       });
     }
@@ -1926,9 +1966,18 @@ export function DetailedImport({
     // The review stays as it was, its alert saying why, and the focus goes there.
     const stay = () => focusSoon(ids.notCreated, false, pressed);
     try {
+      // What the review approved: the transactions it sends, the possible duplicates imported anyway,
+      // and the bank entry chosen for each transaction's cash.
+      const approval: Approval = {
+        approved: new Map(sentPlan.map((t) => [t, { importAnyway: forced(t), ...(reused(t) && { entryId: matches.get(t)?.id }) }])),
+        expected: sentPlan,
+      };
       // Re-read what the user accepted, even when revisiting refreshed the plan behind the receipt.
       const approved = new Map(checks.flatMap((c) => answerOf(c)?.linked ? [...answerOf(c)!.shown] : []));
-      const chosen = sentPlan.filter(reused).map((t): [PlannedTransaction, ActivityDetails] => [t, approved.get(matches.get(t)!.id)!.entry]);
+      const chosen = checkBankEntries(sentPlan.filter(reused).map((t) => {
+        const entryId = approval.approved.get(t)?.entryId;
+        return { t, entry: entryId === undefined ? undefined : approved.get(entryId)?.entry, entryId };
+      }));
       const shownFacts = new Map([...approved].map(([entryId, shown]) => [entryId, shown.facts]));
       let checked: Awaited<ReturnType<typeof recheckEntries>>;
       try {
@@ -1974,7 +2023,7 @@ export function DetailedImport({
       }
       reviewedRef.current = { target, groups, fundsIn, pointing };
 
-      const run = await sendParts(parts, made, nowRemembered, current.timeZone);
+      const run = await sendParts(parts, approval, made, nowRemembered, current.timeZone);
       if (run.duplicates.length) {
         // Nothing went in, but Wealthfolio has some of it now, saved since its check. The plan is
         // worked out again from fresh reads, as Try again does, before another import: what's there
@@ -1993,6 +2042,7 @@ export function DetailedImport({
       }
       const state: Imported = {
         result: run.result, sent: run.sent, parts, done: new Set(run.done), held: run.held, found: [], recheck: new Set(), links: run.links, closing: undefined, timeZone: current.timeZone,
+        approved: approval.approved,
       };
       setImported(state);
       await runCheck(state);
@@ -2008,7 +2058,7 @@ export function DetailedImport({
       ].join(" "));
     } catch (e) {
       api.logger.error(`The import stopped: ${String(e)}`);
-      setError(IMPORT_FAILED);
+      setError(e instanceof PlanBug ? PLAN_BUG : IMPORT_FAILED);
       if (!latestImported.current) stay();
     } finally {
       settleCreated(made, nowRemembered);
@@ -2036,7 +2086,8 @@ export function DetailedImport({
     const state = latestImported.current;
     if (!state) return;
     const uncreated = isProposed(key) && !created.current.has(key);
-    const parts = state.held.filter((p) => (uncreated ? needs(p).has(key) : fundAccounts(p).includes(key) && !waitsFor(p).length));
+    const eligible = (p: Part) => (uncreated ? needs(p).has(key) : fundAccounts(p).includes(key) && !waitsFor(p).length);
+    const parts = state.held.filter(eligible);
     const pressed = document.activeElement;
     setBusy("import");
     setError("");
@@ -2057,8 +2108,17 @@ export function DetailedImport({
       }
       const sending = parts.filter((p) => !found.includes(p));
       const foundFirst = found.length;
+      // What it must send, of what the review approved: what still waits for this account, neither
+      // imported nor found in Wealthfolio.
+      const excluded = new Set([...state.done, ...state.found, ...found].map((p) => p.t));
+      const approval: Approval = {
+        approved: state.approved,
+        expected: state.parts.filter((p) => state.held.includes(p) && !excluded.has(p.t) && eligible(p)).map((p) => p.t),
+        excluded,
+      };
       // The bank entries chosen are read again, as before the first import.
-      const linking = sending.filter((p) => p.entry).map((p): [PlannedTransaction, ActivityDetails] => [p.t, p.entry!.row]);
+      const entryChecks = sending.map(({ t, entry }) => ({ t, entry: entry?.row, entryId: state.approved.get(t)?.entryId }));
+      const linking = checkBankEntries(entryChecks.filter(({ entry, entryId }) => entry || entryId !== undefined));
       if (linking.length) {
         let latest: Awaited<ReturnType<typeof recheckEntries>>;
         try {
@@ -2072,12 +2132,15 @@ export function DetailedImport({
           setError("A bank entry you chose changed since the import, so nothing more was imported. Read the statement again to review it.");
           return;
         }
-        for (const p of sending.filter((p) => p.entry)) {
-          const row = latest.current.get(p.t)!;
-          p.entry = { row, facts: latest.facts.get(row.id)! };
+        const refreshed = new Map(checkBankEntries(linking.map(([t]) => ({
+          t, entry: latest.current.get(t), entryId: state.approved.get(t)?.entryId,
+        }))));
+        for (const p of sending) {
+          const row = refreshed.get(p.t);
+          if (row) p.entry = { row, facts: latest.facts.get(row.id)! };
         }
       }
-      const run = await sendParts(sending, made, remembered, state.timeZone, key);
+      const run = await sendParts(sending, approval, made, remembered, state.timeZone, key);
       const recheck = new Set([...state.recheck].filter((p) => !unchecked.includes(p)));
       let refused = "";
       if (run.duplicates.length) {
@@ -2124,7 +2187,7 @@ export function DetailedImport({
       ].filter(Boolean).join(" "));
     } catch (e) {
       api.logger.error(`The import stopped: ${String(e)}`);
-      setError("Nothing more was imported. Try again.");
+      setError(e instanceof PlanBug ? PLAN_BUG : "Nothing more was imported. Try again.");
     } finally {
       settleCreated(made, remembered);
       setBusy("");

@@ -2073,6 +2073,28 @@ const runBrowser = async (browser, engine) => {
     await leaveDetailed();
 
     part();
+    // An import whose plan contradicts itself writes nothing (#386). The funds go to a new account and
+    // their cash to Savings. Wealthfolio's check of Savings' rows, faked here, gives two of its outgoing
+    // rows one line number in the add-on's own rows, as a bug in the plan would.
+    const choicesBeforeBug = await storage();
+    await readStatement();
+    assert.equal((await fundsSelect().textContent()).trim(), "Mutual funds (INR)");
+    if ((await bankSelect().textContent()).trim() !== "Savings (INR)") await pickOption(bankSelect(), "Savings (INR)");
+    await hosted(() => { Object.assign(window.host, { repeatLine: "bank-1", writes: [] }); });
+    const writtenBefore = await hosted(() => ({ creates: window.host.creates.length, activities: window.host.activities.length }));
+    // The switch drops the fund rows from the check and its cache key. Only Savings' rows are checked.
+    await pickOption(fundsSelect(), "New: Mutual funds 2");
+    assert.equal(await hosted(() => window.host.repeatLine), "", "the review checked and changed two Savings rows");
+    await dFooter.getByRole("button", { name: /^Create account and import \d+ transactions$/ }).click();
+    await frame.getByText("The add-on found a bug in the import plan and stopped. Please report this issue.", { exact: true }).waitFor();
+    assert.deepEqual(await hosted(() => ({ writes: window.host.writes, creates: window.host.creates.length, activities: window.host.activities.length })), {
+      writes: [], ...writtenBefore,
+    });
+    await transactionsHeading.waitFor();
+    await leaveDetailed();
+    await restoreChoices(choicesBeforeBug);
+
+    part();
     // A remembered account that tracks holdings is ignored, and its choice says why; so is a bank
     // account that does. Go to the question goes to each in turn.
     await saveChoices([[panKey, "holdings-1"], [bankKey, "holdings-1"]]);

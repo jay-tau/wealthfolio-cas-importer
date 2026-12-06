@@ -4420,6 +4420,44 @@ test("a gift to an account Wealthfolio didn't create waits whole, and Try again 
   assert.equal(result.sent.length, imported[0].length + 2);
 });
 
+test("a gift retry stops before creating either account if one returned an unusable ID (#386)", async () => {
+  const { run, keys, api, asked, imported, refuse, logged } = withNewAccounts({
+    accounts: [account("mf", "Mutual funds")], change: twoInvestorGift,
+  });
+  await run.flush();
+  const [first, second] = saveTo(run).boxes;
+  const giving = choices.folioKey(first.folios.find((f) => f.folio === "33333333"));
+  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run).onChange(giving, proposedId(giving));
+  saveTo(run).onChange(second.key, proposedId(second.key));
+  await run.flush();
+  const giver = saveTo(run).proposed(giving).name;
+  const recipient = saveTo(run).proposed(second.key).name;
+  refuse.add(giver).add(recipient);
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(asked.map((a) => a.name), [giver, recipient]);
+  assert.equal(imported.length, 1);
+  const result = () => find(run, "ImportResult");
+  const progress = result().outcomes;
+
+  refuse.clear();
+  const create = api.accounts.create;
+  api.accounts.create = async (payload) => {
+    const made = await create(payload);
+    return payload.name === giver ? { ...made, id: "mf" } : made;
+  };
+  result().onRetryAccount(proposedId(giving));
+  await run.flush();
+  assert.match(logged.at(-1), /PlanBug: Wealthfolio returned a new account with the ID of an account the review already has/);
+  result().onRetryAccount(proposedId(second.key));
+  await run.flush();
+  assert.deepEqual(asked.map((a) => a.name), [giver, recipient, giver]);
+  assert.equal(imported.length, 1);
+  assert.deepEqual(result().outcomes, progress);
+  assert.ok(textOfLine(run.tree).includes("The add-on found a bug in the import plan and stopped. Please report this issue."));
+});
+
 test("a transaction Wealthfolio refuses in a new account stays out with its message, and the rest go in", async () => {
   const { run, api, imported } = withNewAccounts();
   const check = api.activities.checkImport;
@@ -5819,3 +5857,55 @@ for (const message of ["Duplicate activity", ""]) {
     assert.match(nodes(run.tree).find((n) => n.props?.role === "status").props.children, /^Still not done\. The trade is in Wealthfolio, but Wealthfolio refused the fund account's transfer as a duplicate/);
   });
 }
+
+test("a new account Wealthfolio creates with a known account's ID stops the import before anything is imported (#386)", async () => {
+  const { run, keys, api, asked, imported, logged } = withNewAccounts({ accounts: [account("mf", "Mutual funds")] });
+  const create = api.accounts.create;
+  api.accounts.create = async (payload) => ({ ...(await create(payload)), id: "mf" });
+  await run.flush();
+  saveTo(run).onChange(keys.pan, "mf");
+  await run.flush();
+  saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
+  await run.flush();
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(asked.map((a) => a.name), ["Testbridge Mutual Fund folio 1040012345"]);
+  assert.deepEqual(imported, []);
+  assert.equal(find(run, "ImportResult"), undefined, "the review stays");
+  assert.ok(textOfLine(run.tree).includes("The add-on found a bug in the import plan and stopped. Please report this issue."));
+  assert.match(logged.at(-1), /^The import stopped: PlanBug: Wealthfolio returned a new account with the ID of an account the review already has\.$/);
+  // Wealthfolio may have created that account anyway: trying again doesn't ask for another.
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.equal(asked.length, 1);
+  assert.deepEqual(imported, []);
+  assert.equal(logged.at(-1), "The import stopped: PlanBug: Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
+});
+
+test("changing to a proposed account checks the existing bank rows again and stops on a repeated line (#386)", async () => {
+  const { run, keys, api, asked, imported, logged } = withNewAccounts({ accounts: [account("mf", "Mutual funds"), account("bank", "Savings")] });
+  const check = api.activities.checkImport;
+  let armed = false;
+  let repeated;
+  api.activities.checkImport = async (rows) => {
+    if (armed && rows.every((r) => r.accountId === "bank")) {
+      const outgoing = rows.filter((r) => r.activityType === "TRANSFER_OUT");
+      assert.ok(outgoing.length >= 2);
+      repeated = outgoing[1].lineNumber = outgoing[0].lineNumber;
+    }
+    return check(rows);
+  };
+  await run.flush();
+  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  await run.flush();
+  armed = true;
+  saveTo(run).onChange(keys.pan, proposedId(keys.pan));
+  await run.flush();
+  assert.equal(typeof repeated, "number", "switching to the proposal changed the check's cache key");
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual([asked, imported], [[], []]);
+  assert.ok(textOfLine(run.tree).includes("The add-on found a bug in the import plan and stopped. Please report this issue."));
+  assert.equal(logged.at(-1), `The import stopped: PlanBug: Line ${repeated} is in the batch twice.`);
+});

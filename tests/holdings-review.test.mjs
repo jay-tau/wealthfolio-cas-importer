@@ -2615,14 +2615,21 @@ test("an account created but not saved into gets the snapshot on Try again, with
   assert.deepEqual(outcomes(result), [["created-1", "saved"]]);
 });
 
-test("retrying a failed snapshot replaces its repaired-price warning and keeps another account's warning", async () => {
+test("retrying a failed snapshot replaces its repaired-price warning, but a stopped retry keeps both warnings", async () => {
   const x = source("X", [holding("ISINX")]);
   const y = source("Y", [holding("ISINY")]);
-  const { run, props, api, asked } = withNewAccounts([x, y]);
+  const { run, props, api, asked, saved, logged } = withNewAccounts([x, y]);
   for (const h of [x.holdings[0], y.holdings[0]]) {
     Object.assign(props.fundChoices[holdingKey(h)].fund, { assetId: h.isin, manual: true, statementPrices: true });
   }
   api.assets.getProfile = async (id) => ({ instrumentSymbol: id, instrumentExchangeMic: "XBOM", quoteMode: "MANUAL" });
+  const create = api.accounts.create;
+  const created = [];
+  api.accounts.create = async (payload) => {
+    const account = await create(payload);
+    created.push(account);
+    return account;
+  };
   let fail = true;
   const save = api.snapshots.save;
   api.snapshots.save = async (...args) => {
@@ -2645,13 +2652,30 @@ test("retrying a failed snapshot replaces its repaired-price warning and keeps a
   let result = find(run, "HoldingsResult");
   assert.deepEqual(outcomes(result), [["created-1", "failed"], ["created-2", "saved"]]);
   assert.deepEqual(result.result.unfinished.map((f) => [f.accountId, f.what]), [["created-1", "price"], ["created-2", "price"]]);
+  const waiting = result.result.accounts[0].key;
+  const pendingPrices = result.result.unfinished;
+  // Only the recorded snapshot destination catches this: the saved plan's mapping now points elsewhere.
+  created[0].id = "created-2";
+  created[1].id = "created-3";
+  result.onRetryAccount(waiting);
+  await run.flush();
+  result = find(run, "HoldingsResult");
+  assert.ok(stoppedShown(run));
+  assert.match(logged.at(-1), /Saving stopped: PlanBug: A snapshot was about to be saved where another goes/);
+  assert.deepEqual(saved, [{ accountId: "created-2", holdings: 1 }]);
+  assert.deepEqual(outcomes(result), [["created-1", "failed"], ["created-2", "saved"]]);
+  assert.deepEqual(result.result.unfinished, pendingPrices);
+
+  created[0].id = "created-1";
+  created[1].id = "created-2";
   fail = false;
-  result.onRetryAccount(result.result.accounts[0].key);
+  result.onRetryAccount(waiting);
   await run.flush();
   result = find(run, "HoldingsResult");
   assert.deepEqual(asked.map((a) => a.name), ["NSDL Demat", "Y demat"]);
   assert.deepEqual(repaired, ["ISINX"]);
   assert.deepEqual(outcomes(result), [["created-1", "saved"], ["created-2", "saved"]]);
+  assert.equal(stoppedShown(run), false);
   assert.deepEqual(result.result.unfinished.map((f) => [f.accountId, f.what, !!f.done]), [["created-2", "price", false]]);
   // The other account's price is retried on its own.
   result.onRetryUnfinished(result.result.unfinished[0]);
@@ -4116,4 +4140,94 @@ test("what an AMFI check found is cleared when a statement is read and when its 
   await run.flush();
   assert.deepEqual([step(), amfi().status, amfi().outcome, amfi().checking, amfi().searches], ["form", "on", "", false, 1]);
   assert.equal(answers.length, 0);
+});
+
+// The last checks before a holdings save writes anything (#386).
+const PLAN_BUG = "The add-on found a bug in the import plan and stopped. Please report this issue.";
+const stoppedShown = (run) => textOf(run.tree).includes(PLAN_BUG);
+
+test("an approved same-date replacement saves, and its Try again still replaces once the review's answers clear (#386)", async () => {
+  const { run, api, saved } = sameDate([source("X", [holding("ISINX")])]);
+  let fail = true;
+  const save = api.snapshots.save;
+  api.snapshots.save = async (...args) => {
+    if (fail) throw new Error("made-up snapshot failure");
+    return save(...args);
+  };
+  await run.flush();
+  const card = find(run, "AskCard");
+  assert.equal(card.title, "A already has holdings saved for 31 Mar 2025");
+  card.other.onClick();
+  await settle(run);
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(outcomes(find(run, "HoldingsResult")), [["A", "failed"]]);
+  // Opening the page again clears the review's answers; the retry goes by the Replace its save was approved with.
+  run.update({ visit: {} });
+  await run.flush();
+  fail = false;
+  find(run, "HoldingsResult").onRetryAccount("A");
+  await run.flush();
+  assert.deepEqual(saved.map(([accountId]) => accountId), ["A"]);
+  assert.deepEqual(outcomes(find(run, "HoldingsResult")), [["A", "saved"]]);
+  assert.equal(stoppedShown(run), false);
+});
+
+for (const kept of [false, true]) {
+  test(`a new account Wealthfolio creates with the ID of ${kept ? "an account whose holdings were kept" : "a later plan's account"} saves no snapshot (#386)`, async () => {
+    const x = source("X", [holding("ISINX")]);
+    const y = source("Y", [holding("ISINY")]);
+    const { run, props, api, saved, logged } = sameDate([x, y], [["ISINOLD", "5"]]);
+    // X goes to a new account, and Y to B, or to A, whose holdings saved for the date are kept.
+    if (!kept) props.accountChoices[sourceKey(y)] = "B";
+    const asked = [];
+    api.accounts = { create: async (payload) => (asked.push(payload.name), { id: kept ? "A" : "B", ...payload, isArchived: false }) };
+    props.onCreated = () => {};
+    await run.flush();
+    find(run, "SaveTo").onChange(sourceKey(x), proposedId(sourceKey(x)));
+    await run.flush();
+    if (kept) {
+      const card = nodes(run.tree).find((node) => node.type?.name === "AskCard" && node.props.title === "A already has holdings saved for 31 Mar 2025").props;
+      card.main.onClick();
+      await settle(run);
+    }
+    find(run, "Footer").action.onClick();
+    await run.flush();
+    assert.deepEqual(asked, ["X demat"]);
+    assert.deepEqual(saved, []);
+    assert.ok(stoppedShown(run));
+    assert.match(logged.at(-1), /^Saving stopped: PlanBug: Wealthfolio returned a new account with the ID of an account the review already has\.$/);
+  });
+}
+
+test("a Try again whose new account is created with the ID of one this review saved in saves no snapshot (#386)", async () => {
+  const x = source("X", [holding("ISINX")]);
+  const y = source("Y", [holding("ISINY")]);
+  const refuse = new Set(["Y demat"]);
+  const { run, api, asked, saved, logged } = withNewAccounts([x, y], { refuse });
+  await run.flush();
+  find(run, "SaveTo").onChange(sourceKey(y), proposedId(sourceKey(y)));
+  await run.flush();
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(outcomes(find(run, "HoldingsResult")), [["created-1", "saved"], [proposedId(sourceKey(y)), "not-created"]]);
+  // Y's account is created on Try again, with the ID of the account X's holdings went into.
+  refuse.clear();
+  const create = api.accounts.create;
+  api.accounts.create = async (payload) => ({ ...(await create(payload)), id: "created-1" });
+  find(run, "HoldingsResult").onRetryAccount(proposedId(sourceKey(y)));
+  await run.flush();
+  assert.deepEqual(asked.map((a) => a.name), ["NSDL Demat", "Y demat", "Y demat"]);
+  assert.deepEqual(saved, [{ accountId: "created-1", holdings: 1 }]);
+  assert.ok(stoppedShown(run));
+  assert.match(logged.at(-1), /^Saving stopped: PlanBug: Wealthfolio returned a new account with the ID of an account the review already has\.$/);
+  // What was saved stays, and Y waits for another Try again.
+  assert.deepEqual(outcomes(find(run, "HoldingsResult")), [["created-1", "saved"], [proposedId(sourceKey(y)), "failed"]]);
+  // Wealthfolio may have created Y's account anyway: Try again doesn't ask for another.
+  find(run, "HoldingsResult").onRetryAccount(proposedId(sourceKey(y)));
+  await run.flush();
+  assert.equal(asked.length, 3);
+  assert.deepEqual(saved, [{ accountId: "created-1", holdings: 1 }]);
+  assert.ok(stoppedShown(run));
+  assert.equal(logged.at(-1), "Nothing was saved: PlanBug: Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
 });
