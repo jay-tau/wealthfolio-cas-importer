@@ -317,7 +317,7 @@ const runBrowser = async (browser, engine) => {
       return (trigger.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => {
         const line = document.getElementById(id);
         if (!line) throw new Error(`No description element with id ${id}`);
-        if (line.textContent.startsWith("Chosen before") && line.parentElement !== choice) {
+        if (/^(Chosen before|This is also the account for the funds)/.test(line.textContent) && line.parentElement !== choice) {
           throw new Error(`Description ${id} belongs to another account choice`);
         }
         return line.textContent;
@@ -2131,8 +2131,9 @@ const runBrowser = async (browser, engine) => {
     assert.deepEqual((await descriptionOf(fundsSelect())).slice(-2),
       [chooseAgain("Demat, which tracks holdings. Transactions imported there wouldn't change its holdings"), "Used again for your next statement."]);
     const bankDescription = await descriptionOf(bankSelect());
+    const hintText = "Purchases transfer from this account; sales and cash dividends transfer back to it.";
     assert.deepEqual([bankDescription[0], bankDescription.at(-1)],
-      ["Purchases transfer from this account; sales and cash dividends transfer back to it.", chooseAgain("Demat, which tracks holdings. Transfers imported there wouldn't change its cash")]);
+      [hintText, chooseAgain("Demat, which tracks holdings. Transfers imported there wouldn't change its cash")]);
     assert.match(await fundsSelect().textContent(), /Choose an account/);
     assert.match(await bankSelect().textContent(), /Choose an account/);
     await dFooter.getByText("1 question left: the account choice before importing.", { exact: true }).waitFor();
@@ -2143,7 +2144,22 @@ const runBrowser = async (browser, engine) => {
     await dFooter.getByText("1 question left: the account choice before importing.", { exact: true }).waitFor();
     await dFooter.getByRole("button", { name: "Go to the question", exact: true }).click();
     await focused(bankSelect(), "Go to the question, a bank account chosen before");
+    // Using the funds' account for bank transfers raises a question. The warning is read last with
+    // the bank select, which is marked invalid while the warning shows (#417).
+    const bankConflict = "This is also the account for the funds, and cash can't move from an account to itself. Choose another account, or None.";
+    await pickOption(bankSelect(), "Mutual funds (INR)");
+    assert.equal(await fundsBox().getByText(bankConflict, { exact: true }).isVisible(), true);
+    assert.deepEqual(await descriptionOf(bankSelect()), [hintText, bankConflict]);
+    assert.equal(await bankSelect().getAttribute("aria-invalid"), "true");
+    assert.equal(await fundsSelect().getAttribute("aria-invalid"), null);
+    await dFooter.getByText("1 question left: the account choice before importing.", { exact: true }).waitFor();
+    await fundsSelect().focus();
+    await dFooter.getByRole("button", { name: "Go to the question", exact: true }).click();
+    await focused(bankSelect(), "Go to the question, a bank account that's also the funds' account");
     await pickOption(bankSelect(), "None: don't add bank transfers");
+    assert.equal(await frame.getByText(bankConflict, { exact: true }).count(), 0);
+    assert.deepEqual(await descriptionOf(bankSelect()), [hintText]);
+    assert.equal(await bankSelect().getAttribute("aria-invalid"), null);
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 0);
     await importButton.click();
     await imported(13);

@@ -802,6 +802,62 @@ test("each Save to select is described by its own Chosen before lines, in the or
   }
 });
 
+// #417: the warning under a bank choice that's also the funds' account wasn't in the select's description,
+// and the select wasn't marked invalid.
+test("a bank choice that's also the funds' account reads its own warning last and is marked invalid, and no other choice is", async () => {
+  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts");
+  // Two accounts of one name, so the note on numbered accounts describes every select.
+  const funds = ["mf1", "mf2"].map((id) => ({ id, name: "Mutual funds", currency: "INR", trackingMode: "TRANSACTIONS" }));
+  // Both names of a renamed fund house give two boxes without a PAN that share a key, and two rows that share one in a PAN box.
+  const folio = { amc: "Bandhan Mutual Fund", folio: "123" };
+  const both = [folio, { ...folio, amc: "IDFC Mutual Fund" }].map((f) => ({ key: folioKey(f), name: "A. Investor", title: `${f.amc} folio 123 (no PAN printed)`, pan: false, folios: [] }));
+  const own = both[0].key;
+  assert.equal(both[1].key, own);
+  const panFolio = { amc: "Bandhan Mutual Fund", folio: "456", PAN: "ABCDE1234F", schemes: [{}] };
+  const part = folioKey(panFolio);
+  assert.equal(folioKey({ ...panFolio, amc: "IDFC Mutual Fund" }), part);
+  const panBox = { key: "pan", name: "B. Investor", title: "B. Investor's funds", pan: true, folios: [panFolio, { ...panFolio, amc: "IDFC Mutual Fund" }] };
+  // The boxes without a PAN put their funds and bank transfers in one account. The PAN box's bank account
+  // is another, but its folios' rows take their funds' account as theirs.
+  const render = (conflicts) => renderToStaticMarkup(createElement(components.SaveToDetailed, {
+    boxes: [...both, panBox], targets: funds, funds, labels: accountLabels(funds), proposed: () => undefined, newLine: () => null,
+    values: { [own]: "mf1", [bankKey(own)]: "mf1", pan: "mf1", "bank-pan": "mf2", [part]: "", [bankKey(part)]: "mf1" },
+    ignored: {}, formerNames: { [bankKey(own)]: "IDFC Mutual Fund" },
+    conflicts, remembered: new Set(), open: { pan: true }, onOpen() {}, onChange() {}, checks: () => null, partId: "save-to",
+  })).replaceAll("&#x27;", "'");
+  const markup = render(new Set([bankKey(own), bankKey(part)]));
+  const plain = render(new Set());
+  /** Each select's aria-invalid, in the order the screen shows the selects. */
+  const invalid = (markup) => [...markup.matchAll(/<button [^>]*role="combobox"[^>]*>/g)].map(([tag]) => tag.match(/\saria-invalid="([^"]*)"/)?.[1] ?? null);
+  const warnings = ["save-to-0-bank-conflict", "save-to-1-bank-conflict", "save-to-2-folio-0-bank-conflict", "save-to-2-folio-1-bank-conflict"];
+  // Each rendered choice shows its own warning, with an ID of its own, which only its select reads.
+  assert.deepEqual([...markup.matchAll(/<p id="([^"]*)"[^>]*>This is also the account for the funds/g)].map(([, id]) => id), warnings);
+  assert.equal(markup.split("This is also the account for the funds").length - 1, warnings.length, "a warning without an id");
+  for (const id of warnings) {
+    assert.equal(lineText(markup, id), components.BANK_CONFLICT);
+    assert.equal(describing(markup, id).length, 1, id);
+  }
+  // Read last, after the bank hint, the note on numbered accounts and any Chosen before line.
+  assert.deepEqual(selects(markup)[1], [bankKey(own), ["save-to-0-bank-hint", "save-to-numbered", "save-to-0-bank-former", "save-to-0-bank-conflict"]]);
+  // Each conflicting select adds only its own warning to the description it has without one, and is
+  // marked invalid. The funds' selects and the PAN box's bank choice are neither.
+  const conflicting = new Map([[1, warnings[0]], [3, warnings[1]], [7, warnings[2]], [9, warnings[3]]]);
+  assert.deepEqual(selects(markup), selects(plain).map(([id, ids], i) => [id, conflicting.has(i) ? [...ids, conflicting.get(i)] : ids]));
+  assert.deepEqual(selects(markup).map(([id]) => id), [own, bankKey(own), own, bankKey(own), "pan", "bank-pan", part, bankKey(part), part, bankKey(part)]);
+  assert.deepEqual(invalid(markup), selects(markup).map((_, i) => (conflicting.has(i) ? "true" : null)));
+  assert.deepEqual(selects(markup)[5], ["bank-pan", ["save-to-2-bank-hint", "save-to-numbered"]]);
+  // Without a conflict there's no warning, and no select is invalid.
+  assert.ok(!plain.includes("This is also the account for the funds"));
+  assert.deepEqual(invalid(plain), invalid(plain).map(() => null));
+  // Each warning is in its choice, under the select and any Chosen before line, above the bank hint.
+  for (const at of ["save-to-0", "save-to-1"]) {
+    inOrder(boxAround(markup, `${at}-bank-conflict`), [` id="${bankKey(own)}"`, ` id="${at}-bank-former"`, ` id="${at}-bank-conflict"`, ` id="${at}-bank-hint"`]);
+  }
+  inOrder(markup, [' id="bank-pan"', ' id="save-to-2-bank-hint"',
+    "Bandhan Mutual Fund folio 456", ` id="${bankKey(part)}"`, ' id="save-to-2-folio-0-bank-conflict"', ' id="save-to-2-folio-0-bank-hint"',
+    "IDFC Mutual Fund folio 456", ' id="save-to-2-folio-1-bank-conflict"', ' id="save-to-2-folio-1-bank-hint"']);
+});
+
 /** A search state with nothing searched yet, and searches that do nothing, for rendering a question. */
 const idle = { text: "" };
 const searches = { get: () => idle, retry() {}, search() {}, setText() {}, pick() {}, settle() {}, interact() {} };
