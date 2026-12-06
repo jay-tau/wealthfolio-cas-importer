@@ -3,6 +3,7 @@ import { Alert, AlertDescription, AlertTitle, Button, Spinner } from "@wealthfol
 import { type RefCallback, useCallback, useEffect, useRef, useState } from "react";
 import { type AmfiStatus, amfiStatus } from "../lib/amfi";
 import { useFocusMove } from "../lib/focus";
+import { start } from "../lib/start";
 
 /** What the Funds and Holdings cards need to know about AMFI. */
 export interface Amfi {
@@ -98,12 +99,12 @@ export function useAmfiCheck(api: AddonContext["api"], opened: unknown): AmfiChe
   useEffect(() => {
     setDismissed(false);
     setOutcome(null);
-    void check(false);
+    start(api.logger, check(false));
   }, [opened]);
 
   useEffect(() => {
     const onFocus = () => {
-      if (status.current !== "on") void check(false);
+      if (status.current !== "on") start(api.logger, check(false));
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -116,7 +117,7 @@ export function useAmfiCheck(api: AddonContext["api"], opened: unknown): AmfiChe
     checking,
     settingsOpened,
     outcome: outcome === state.status ? OUTCOMES[outcome] : "",
-    check: () => void check(true),
+    check: () => start(api.logger, check(true)),
     clear: () => {
       asked.current = false;
       setChecking(false);

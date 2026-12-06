@@ -91,6 +91,7 @@ import { longDate, rupees, STATEMENT_WORDS, units } from "../lib/review-format";
 import { answerNames, type AskWords, bothRealWords, type LineFacts, placeWords } from "../lib/asks";
 import { type OpenQuestions, questionParts, questionsHeading, questionTotal } from "../lib/questions-left";
 import { sha256 } from "../lib/sha256";
+import { invalidateQueries, start } from "../lib/start";
 
 type Busy = "" | "preview" | "import" | "check";
 
@@ -1857,8 +1858,8 @@ export function DetailedImport({
     }
     for (const link of links) if (link.error) api.logger.error(link.error);
     if (sent.length || links.length) {
-      api.query.invalidateQueries([QueryKeys.ACTIVITY_DATA]);
-      api.query.invalidateQueries([QueryKeys.ACTIVITIES]);
+      invalidateQueries(api, QueryKeys.ACTIVITY_DATA);
+      invalidateQueries(api, QueryKeys.ACTIVITIES);
     }
     return { missing, held, done, result, sent, links, failed, duplicates };
   };
@@ -2149,8 +2150,8 @@ export function DetailedImport({
       if (again.error) api.logger.error(again.error);
       next = { ...link, ...again, changes: [...new Set([...link.changes, ...again.changes])], warnings: again.warnings };
       setImported({ ...(latestImported.current ?? state), links: (latestImported.current ?? state).links.map((l) => (l === link ? next : l)) });
-      api.query.invalidateQueries([QueryKeys.ACTIVITY_DATA]);
-      api.query.invalidateQueries([QueryKeys.ACTIVITIES]);
+      invalidateQueries(api, QueryKeys.ACTIVITY_DATA);
+      invalidateQueries(api, QueryKeys.ACTIVITIES);
       announce(next.stage ? `Still not done. ${linkWords(next)}` : `The bank entry of ${longDate(link.day)} is linked.`);
     } catch (e) {
       api.logger.error(`Couldn't resume the bank link: ${String(e)}`);
@@ -2278,11 +2279,12 @@ export function DetailedImport({
           unitsFund={unitsFund}
           accountName={accountName}
           base={id("result")}
-          onRetryAccount={(key) => void retryAccount(key)}
-          onRetryLink={(link) => void retryLink(link)}
-          onCheckAgain={() => void checkAgain()}
-          onOpenAccount={(accountId) =>
-            api.navigation.navigate(`/accounts/${accountId}`).catch(() => api.toast.error("Couldn't open the account."))}
+          onRetryAccount={(key) => start(api.logger, retryAccount(key))}
+          onRetryLink={(link) => start(api.logger, retryLink(link))}
+          onCheckAgain={() => start(api.logger, checkAgain())}
+          onOpenAccount={(accountId) => {
+            api.navigation.navigate(`/accounts/${accountId}`).catch(() => api.toast.error("Couldn't open the account."));
+          }}
         />
       </div>
     );
@@ -2683,7 +2685,7 @@ export function DetailedImport({
               <AlertDescription>The review is as you left it.</AlertDescription>
             </Alert>
           )}
-          <WrapButton type="button" variant="outline" className="justify-self-start" aria-label="Try again importing transactions" onClick={() => void runImport()} disabled={!canImport}>
+          <WrapButton type="button" variant="outline" className="justify-self-start" aria-label="Try again importing transactions" onClick={() => start(api.logger, runImport())} disabled={!canImport}>
             Try again
           </WrapButton>
         </div>
@@ -2845,7 +2847,7 @@ export function DetailedImport({
                   label: busy === "import" ? "Saving…" : importLabel,
                   disabled: !canImport,
                   busy: busy === "import",
-                  onClick: () => void runImport(),
+                  onClick: () => start(api.logger, runImport()),
                 }
         }
         go={

@@ -99,6 +99,7 @@ import { bothOrAll, plural } from "../lib/plural";
 import { type OpenQuestions, questionParts, questionsHeading, questionTotal } from "../lib/questions-left";
 import { longDate, parseCost, quantity, rupees, shortDate, units } from "../lib/review-format";
 import { sha256 } from "../lib/sha256";
+import { invalidateQueries, start } from "../lib/start";
 
 /** Remembered or chosen: investor key or source key → account ID, or `LEFT_OUT`. */
 export type HoldingsAccountChoices = Record<string, string>;
@@ -1891,7 +1892,7 @@ export function HoldingsImport({
         }
       }
       for (const key of [QueryKeys.HOLDINGS, QueryKeys.SNAPSHOTS, QueryKeys.ACCOUNTS, QueryKeys.PORTFOLIO_SUMMARY, QueryKeys.HISTORY_VALUATION]) {
-        api.query.invalidateQueries([key]);
+        invalidateQueries(api, key);
       }
       setBusy("");
     }
@@ -1910,7 +1911,7 @@ export function HoldingsImport({
       api.logger.error(`Couldn't save ${what.toLowerCase()} again: ${String(e)}`);
       announce(`${what} still ${u.what === "price" ? "wasn't" : "weren't"} saved.`);
     } finally {
-      api.query.invalidateQueries([QueryKeys.HOLDINGS]);
+      invalidateQueries(api, QueryKeys.HOLDINGS);
       setBusy("");
       focusSoon(resultIds(id("result")).unfinished(u), false, pressed);
     }
@@ -1940,7 +1941,7 @@ export function HoldingsImport({
   const retryAccount = (key: string) => {
     const pending = result?.pending;
     const plan = pending?.plans.find((p) => p.accountId === key);
-    if (pending && plan) void runSave({ ...pending, plans: [plan] });
+    if (pending && plan) start(api.logger, runSave({ ...pending, plans: [plan] }));
   };
 
   const review = (accountId: string) => {
@@ -2008,8 +2009,8 @@ export function HoldingsImport({
             result={result.saved}
             base={id("result")}
             onRetryAccount={retryAccount}
-            onRetryUnfinished={(u) => void retryUnfinished(u)}
-            onRetryHistory={() => void retryHistory()}
+            onRetryUnfinished={(u) => start(api.logger, retryUnfinished(u))}
+            onRetryHistory={() => start(api.logger, retryHistory())}
           />
         )}
         {result.kept.map((line) => <p key={line} className="text-sm" style={{ overflowWrap: "anywhere" }}>{line}</p>)}
@@ -2403,7 +2404,7 @@ export function HoldingsImport({
       {missingNow.length > 0 && (
         <div id={ids.notCreated} tabIndex={-1} className="grid gap-2">
           <NotCreatedAlert accounts={missingNow} nothing="saved" />
-          <WrapButton type="button" variant="outline" className="justify-self-start" aria-label="Try again saving holdings" onClick={() => void runSave()} disabled={!canSave}>
+          <WrapButton type="button" variant="outline" className="justify-self-start" aria-label="Try again saving holdings" onClick={() => start(api.logger, runSave())} disabled={!canSave}>
             Try again
           </WrapButton>
         </div>
@@ -2562,7 +2563,7 @@ export function HoldingsImport({
                   label: busy === "import" ? "Saving…" : toSave.every((p) => p.existing.date) && toSave.length ? "Update holdings" : "Save holdings",
                   disabled: !canSave,
                   busy: busy === "import",
-                  onClick: () => void runSave(),
+                  onClick: () => start(api.logger, runSave()),
                 }
         }
         go={
