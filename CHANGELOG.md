@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- Screen readers now read each "Chosen before …" line with its **Save to** account choice on Review, including bank choices and choices under **Save part of it to another account**. When present, the bank hint and numbered-accounts note come first, and the remembered-choice note comes last
 
 ### Security
 

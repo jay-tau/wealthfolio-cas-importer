@@ -63,13 +63,17 @@ export function SaveTo({
   const statementAccount = isProposed(investorValue)
     ? investorProposal && newLabel(investorProposal)
     : targets.some((a) => a.id === investorValue) ? labels.get(investorValue!)?.text : undefined;
-  const why = (key: string) => <ChooseAgain ignored={ignored[key]} mode={NOT_HOLDINGS} />;
+  const chosenBefore = (key: string, prefix: string) => {
+    const id = `${prefix}-again`;
+    return { id: ignored[key] ? id : undefined, line: <ChooseAgain id={id} ignored={ignored[key]} mode={NOT_HOLDINGS} /> };
+  };
   const isNew = (key: string) => isProposed(values[key]) && values[key] === proposed(key)?.id;
   // What numbers the accounts the screen names, read with each select when the lists number one.
   const noteId = `${partId}-numbered`;
   const describedBy = numbers(targets, labels) ? noteId : undefined;
   // Whether the statement's account is the one chosen last time, read with its select alone.
   const rememberedId = `${partId}-remembered`;
+  const before = chosenBefore(investorKey, partId);
   return (
     <section aria-labelledby={`${partId}-heading`} className="grid gap-3">
       <h3 id={`${partId}-heading`} className="text-muted-foreground text-sm font-semibold uppercase tracking-wide">
@@ -85,7 +89,7 @@ export function SaveTo({
             id={investorKey}
             accounts={targets}
             labels={labels}
-            describedBy={described(describedBy, rememberedId)}
+            describedBy={described(describedBy, before.id, rememberedId)}
             proposed={proposed(investorKey)}
             value={values[investorKey]}
             onChange={(id) => onChange(investorKey, id)}
@@ -94,14 +98,15 @@ export function SaveTo({
           />
         </div>
         {isNew(investorKey) && newLine(investorKey, `${investorName}'s holdings`)}
-        {why(investorKey)}
+        {before.line}
         <RememberedNote id={rememberedId} remembered={remembered} />
       </div>
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-2 text-sm">
         <Disclosure alone label="Save part of it to another account" open={open} onOpenChange={onOpen} id={`${partId}-part`}>
           <div className="mt-2 grid gap-4 rounded-lg border p-4">
-            {sources.map((source) => {
+            {sources.map((source, index) => {
               const key = sourceKey(source);
+              const sourceBefore = chosenBefore(key, `${partId}-source-${index}`);
               const count = source.holdings.length + (source.misread?.length ?? 0);
               return (
                 <div key={key} className="grid gap-1">
@@ -114,7 +119,7 @@ export function SaveTo({
                       id={key}
                       accounts={targets}
                       labels={labels}
-                      describedBy={describedBy}
+                      describedBy={described(describedBy, sourceBefore.id)}
                       proposed={proposed(key)}
                       value={values[key]}
                       onChange={(id) => onChange(key, id)}
@@ -124,7 +129,7 @@ export function SaveTo({
                     />
                   </div>
                   {isNew(key) && newLine(key, source.title ?? source.label)}
-                  {why(key)}
+                  {sourceBefore.line}
                 </div>
               );
             })}

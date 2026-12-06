@@ -205,7 +205,7 @@ test("a hidden and archived card remembered for funds explains both reasons to c
   api.accounts.getAll = async () => [...ACCOUNTS, account("card", "Visa card", { accountType: "CREDIT_CARD", isActive: false, isArchived: true })];
   const review = await read();
   const { ChooseAgain } = await server.ssrLoadModule("/src/components/account-choices.tsx");
-  const warning = (key) => ChooseAgain({ ignored: review.unavailable[key], mode: "tracks holdings" }).props.children.join("");
+  const warning = (key) => ChooseAgain({ id: key, ignored: review.unavailable[key], mode: "tracks holdings" }).props.children.join("");
   assert.equal(warning(pan()), "Chosen before: Visa card, which is hidden and archived in Wealthfolio and is a credit card. Credit cards can't hold fund purchases, so choose again.");
   assert.equal(warning(bank), "Chosen before: Visa card, which is hidden and archived in Wealthfolio, so choose again.");
 });
