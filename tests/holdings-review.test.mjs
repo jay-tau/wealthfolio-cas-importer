@@ -4221,4 +4221,11 @@ test("a Try again whose new account is created with the ID of one this review sa
   assert.match(logged.at(-1), /^Saving stopped: PlanBug: Wealthfolio returned a new account with the ID of an account the review already has\.$/);
   // What was saved stays, and Y waits for another Try again.
   assert.deepEqual(outcomes(find(run, "HoldingsResult")), [["created-1", "saved"], [proposedId(sourceKey(y)), "failed"]]);
+  // Wealthfolio may have created Y's account anyway: Try again doesn't ask for another.
+  find(run, "HoldingsResult").onRetryAccount(proposedId(sourceKey(y)));
+  await run.flush();
+  assert.equal(asked.length, 3);
+  assert.deepEqual(saved, [{ accountId: "created-1", holdings: 1 }]);
+  assert.ok(stoppedShown(run));
+  assert.equal(logged.at(-1), "Nothing was saved: PlanBug: Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
 });

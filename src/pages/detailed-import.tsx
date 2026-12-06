@@ -330,6 +330,9 @@ export function DetailedImport({
   const funds = targets.filter((a) => a.accountType !== "CREDIT_CARD");
   // The accounts this review created, by proposed ID: importing again goes into them, never creating another.
   const created = useRef(new Map<string, Account>());
+  // Proposals whose new account Wealthfolio answered with an ID the review can't use (`createdId`): it
+  // may have created one anyway, so this review never asks for another.
+  const unusable = useRef(new Set<string>());
   // How the screen names each account: told apart from another account of the same name.
   const labels = accountLabels(allAccounts);
   /**
@@ -1735,6 +1738,9 @@ export function DetailedImport({
   /** Creates the new accounts `ids` names that this review hasn't; returns those Wealthfolio didn't create. */
   const createAccounts = async (ids: string[], made: Account[], remembered: [string, string][]) => {
     const missing: NotCreated[] = [];
+    if (ids.some((accountId) => unusable.current.has(accountId) && !created.current.has(accountId))) {
+      throw new PlanBug("Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
+    }
     for (const accountId of ids) {
       if (created.current.has(accountId)) continue;
       const name = accountName(accountId);
@@ -1749,7 +1755,12 @@ export function DetailedImport({
         continue;
       }
       // Its ID is checked before it's recorded or used: one the review knows already stops the import.
-      createdId(account, [...accounts, ...allAccounts, ...created.current.values()].map((a) => a.id));
+      try {
+        createdId(account, [...accounts, ...allAccounts, ...created.current.values()].map((a) => a.id));
+      } catch (e) {
+        unusable.current.add(accountId);
+        throw e;
+      }
       created.current.set(accountId, account);
       made.push(account);
       // The choices that pointed at it are remembered now that it exists.

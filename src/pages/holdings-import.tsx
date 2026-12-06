@@ -493,6 +493,9 @@ export function HoldingsImport({
   const [renaming, setRenaming] = useState<Renaming | null>(null);
   // The accounts this review created, by proposed ID: saving again goes into them, never creating another.
   const created = useRef(new Map<string, Account>());
+  // Proposals whose new account Wealthfolio answered with an ID the review can't use (`createdId`): it
+  // may have created one anyway, so this review never asks for another.
+  const unusable = useRef(new Set<string>());
   // Names a save tried and couldn't create, kept while the created accounts take theirs.
   const tried = useRef<Record<string, string>>({});
   const proposalNames = proposedNames(
@@ -1758,6 +1761,9 @@ export function HoldingsImport({
     try {
       const expected = again ? (pending?.plans ?? []).filter((plan) => plan.accountId === again.key) : toSave;
       if (again && expected.length !== 1) throw new PlanBug("The account retry has no single approved snapshot.");
+      if (run.plans.some((plan) => unusable.current.has(plan.accountId) && !created.current.has(plan.accountId))) {
+        throw new PlanBug("Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
+      }
       snapshots = checkSave({
         plans: run.plans,
         choices: run.choices,
@@ -1823,7 +1829,12 @@ export function HoldingsImport({
               continue;
             }
             // Its ID is checked before it's recorded or used: one the review knows already stops the save.
-            createdId(account, [...accounts, ...allAccounts, ...created.current.values()].map((a) => a.id));
+            try {
+              createdId(account, [...accounts, ...allAccounts, ...created.current.values()].map((a) => a.id));
+            } catch (e) {
+              unusable.current.add(accountId);
+              throw e;
+            }
             created.current.set(accountId, account);
             made.push(account);
             // The choices that pointed at it are remembered now that it exists.

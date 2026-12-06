@@ -5836,6 +5836,12 @@ test("a new account Wealthfolio creates with a known account's ID stops the impo
   assert.equal(find(run, "ImportResult"), undefined, "the review stays");
   assert.ok(textOfLine(run.tree).includes("The add-on found a bug in the import plan and stopped. Please report this issue."));
   assert.match(logged.at(-1), /^The import stopped: PlanBug: Wealthfolio returned a new account with the ID of an account the review already has\.$/);
+  // Wealthfolio may have created that account anyway: trying again doesn't ask for another.
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.equal(asked.length, 1);
+  assert.deepEqual(imported, []);
+  assert.equal(logged.at(-1), "The import stopped: PlanBug: Wealthfolio answered an earlier request for a new account with an ID the review can't use.");
 });
 
 test("changing to a proposed account checks the existing bank rows again and stops on a repeated line (#386)", async () => {
