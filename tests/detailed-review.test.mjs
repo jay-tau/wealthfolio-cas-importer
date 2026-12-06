@@ -954,6 +954,7 @@ test("a failed remembered asset can be changed without a prepared plan", async (
 test("reopened lookups keep their count and respect focus while the plan still fails (#413)", async () => {
   const { run, props, api, profiles } = setup({ entries: [] });
   const [flexi, liquid, balanced] = props.data.folios[0].schemes;
+  const [bond] = props.data.folios[1].schemes;
   const broken = props.fundChoices[choices.fundKey(flexi)].fund;
   broken.assetId = "missing-type";
   profiles[broken.assetId] = { instrumentSymbol: broken.symbol, instrumentExchangeMic: "XBOM" };
@@ -990,13 +991,21 @@ test("reopened lookups keep their count and respect focus while the plan still f
   assert.deepEqual(headingsFocused, [], "Focus moved off the summary stays off it");
   await checkLookupStatus("Looking up 1 fund…");
 
-  // A typed result can arrive while the other fund's automatic lookup is still waiting.
+  reopen(bond);
+  await run.flush();
+  await checkLookupStatus("Looking up 2 funds…");
+
+  // One automatic lookup can settle in the same render as a typed result, with another still waiting.
   const { item, searches } = question(balanced).props;
+  document.activeElement = {};
   searches.setText(item.key, "TYPED");
   await run.flush();
   searches.search(item);
+  pending.get(bond.isin).resolve([liquidScheme]);
   pending.get("TYPED").resolve([liquidScheme]);
   await run.flush();
+  assert.deepEqual(footer(run).slice(0, 2), ["Looking up 1 fund…", planError]);
+  assert.equal(await announced(run), "1 result found. Use it to continue.");
 
   document.activeElement = summary;
   pending.get(liquid.isin).resolve([liquidScheme]);
@@ -1005,6 +1014,37 @@ test("reopened lookups keep their count and respect focus while the plan still f
   assert.deepEqual(headingsFocused, [], "The older lookup no longer owns the focus move");
   assert.equal(footer(run)[0], planError);
   assert.equal(await announced(run), "1 result found. Use it to continue.");
+});
+
+test("a plan retry that settles with a reopened lookup still returns focus to the bar (#413)", async () => {
+  const { run, props, api, profiles } = setup({ entries: [] });
+  const [flexi, liquid] = props.data.folios[0].schemes;
+  const broken = props.fundChoices[choices.fundKey(flexi)].fund;
+  broken.assetId = "missing-type";
+  const profile = { instrumentSymbol: broken.symbol, instrumentExchangeMic: "XBOM" };
+  profiles[broken.assetId] = profile;
+  let finishLookup, finishPlan;
+  api.market.searchTicker = () => new Promise((resolve) => { finishLookup = resolve; });
+  const focusable = (id) => ({ id, dataset: {}, focus() { document.activeElement = this; } });
+  const summary = focusable("review-summary");
+  document.getElementById = (id) => id === summary.id ? summary : focusable(id);
+
+  await run.flush();
+  nodes(run.tree).find((node) => node.props?.["aria-label"] === `Change: ${liquid.scheme}`).props.onClick();
+  await run.flush();
+  assert.equal(document.activeElement, summary);
+
+  profile.instrumentType = "MUTUALFUND";
+  api.activities.getAll = () => new Promise((resolve) => { finishPlan = resolve; });
+  focusable("try-again").focus();
+  assert.equal(find(run, "Footer").go.label, "Try again");
+  find(run, "Footer").go.onClick();
+  await run.flush();
+  finishPlan([]);
+  finishLookup([liquidScheme]);
+  await run.flush();
+  assert.equal(find(run, "QuestionCard").item.key, choices.fundKey(liquid));
+  assert.equal(document.activeElement, summary);
 });
 
 test("chips count each PAN's own rows when one shared fund waits for earlier purchases", async () => {

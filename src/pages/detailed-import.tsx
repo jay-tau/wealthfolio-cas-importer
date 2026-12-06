@@ -479,7 +479,6 @@ export function DetailedImport({
   // Bumped when the page is opened again or bank entries changed: Wealthfolio may have changed meanwhile.
   const [generation, setGeneration] = useState(0);
   const wide = useWide();
-  const { said, announce, announceWhile, focusSoon } = useReviewFocus();
 
   // Each choice as its select shows it: an account ID, `LEFT_OUT`, `NO_BANK`, "" for Same as above or
   // None, null for none yet.
@@ -1522,26 +1521,6 @@ export function DetailedImport({
   };
   // A fund reopened before this read looked it up, until its lookup is done.
   const reopenedLookup = useRef<string | null>(null);
-  const lookupText = `Looking up ${plural(lookingUp.length, "fund")}…`;
-  // A reopened fund has an answer entry with no choice. More than one can still be looking up.
-  const reopenedLookupText = lookingUp.some((key) => key in answers) ? lookupText : null;
-  const lookupAnnouncement = useRef<{ error: typeof prepareError; clear: () => boolean } | null>(null);
-  // Says how many funds are looked up while a reopened one is, with the plan's error if it failed
-  // meanwhile. Once they're done, it takes its words back unless a newer message replaced them, and
-  // says the error again if it's still there.
-  useLayoutEffect(() => {
-    const errorText = prepareError ? `${CANT_PLAN}${prepareError.why ? ` ${prepareError.why}` : ""}` : "";
-    if (reopenedLookupText) {
-      const clear = announceWhile(errorText ? `${reopenedLookupText} ${errorText}` : reopenedLookupText);
-      lookupAnnouncement.current = { error: prepareError, clear };
-      return;
-    }
-    const lookup = lookupAnnouncement.current;
-    lookupAnnouncement.current = null;
-    const cleared = lookup?.clear();
-    // Keep a newer message when the only change is that the lookup ended.
-    if (errorText && (!lookup || cleared || lookup.error !== prepareError)) announce(errorText);
-  }, [reopenedLookupText, prepareError]);
   useLayoutEffect(() => {
     const reopenedKey = reopenedLookup.current;
     if (!reopenedKey || lookingUp.includes(reopenedKey)) return;
@@ -1553,6 +1532,30 @@ export function DetailedImport({
     heading?.focus();
     heading?.scrollIntoView?.({ block: "nearest" });
   });
+  // Check the summary's focus before other Review moves in the same commit, such as Try again.
+  const { said, announce, announceWhile, focusSoon } = useReviewFocus();
+
+  const lookupText = `Looking up ${plural(lookingUp.length, "fund")}…`;
+  // A reopened fund has an answer entry with no choice. More than one can still be looking up.
+  const reopenedLookupCount = lookingUp.some((key) => key in answers) ? lookingUp.length : 0;
+  const lookupAnnouncement = useRef<{ count: number; error: typeof prepareError; clear: () => boolean } | null>(null);
+  useLayoutEffect(() => {
+    const errorText = prepareError ? `${CANT_PLAN}${prepareError.why ? ` ${prepareError.why}` : ""}` : "";
+    const lookup = lookupAnnouncement.current;
+    const cleared = lookup?.clear();
+    const newError = prepareError && lookup?.error !== prepareError;
+    if (reopenedLookupCount) {
+      // An ending lookup leaves a newer message alone. A new lookup or plan error can announce again.
+      const clear = !lookup || cleared || newError || reopenedLookupCount > lookup.count
+        ? announceWhile(errorText ? `${lookupText} ${errorText}` : lookupText)
+        : lookup.clear;
+      lookupAnnouncement.current = { count: reopenedLookupCount, error: prepareError, clear };
+      return;
+    }
+    lookupAnnouncement.current = null;
+    if (errorText && (cleared || newError)) announce(errorText);
+  }, [reopenedLookupCount, prepareError]);
+
   const reopen = (key: string) => {
     if (busyEditor(`answer-${key}`)) return;
     reopenedLookup.current = null;
@@ -2870,7 +2873,7 @@ export function DetailedImport({
             };
           }
           const lookupLine = <p key="l">{lookupText}</p>;
-          const reopenedLines = reopenedLookupText ? [lookupLine] : [];
+          const reopenedLines = reopenedLookupCount ? [lookupLine] : [];
           if (renaming) return { lines: [...reopenedLines, <p key="r" className="text-warning">Save or cancel the new account name first.</p>] };
           if (prepareError && !nothing) {
             return {
