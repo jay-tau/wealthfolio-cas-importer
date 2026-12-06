@@ -143,7 +143,11 @@ export const UNIT_TOLERANCE = dec("0.005");
 
 type Kind = "buy" | "sell" | "payout" | "reinvest" | "gift" | "segregation";
 
-const KINDS: Partial<Record<TransactionType, Kind>> = {
+/**
+ * The transaction a row of each type casparser declares makes, if any. Charges, reversals and the
+ * rows #1 leaves for later make none.
+ */
+const KINDS: Record<TransactionType, Kind | null> = {
   PURCHASE: "buy",
   PURCHASE_SIP: "buy",
   SWITCH_IN: "buy",
@@ -156,7 +160,22 @@ const KINDS: Partial<Record<TransactionType, Kind>> = {
   GIFT_IN: "gift",
   GIFT_OUT: "gift",
   SEGREGATION: "segregation",
+  // Added to a transaction: see CHARGES.
+  STAMP_DUTY_TAX: null,
+  STT_TAX: null,
+  TDS_TAX: null,
+  // Matched with the purchase it reverses.
+  REVERSAL: null,
+  // Left out: see UNSUPPORTED.
+  MISC: null,
+  UNKNOWN: null,
 };
+
+/**
+ * The transaction a row of this type makes, if any. A type casparser adds later makes none, and is
+ * left out with UNKNOWN's warning.
+ */
+const kindOf = (type: TransactionType) => KINDS[type] ?? undefined;
 
 /**
  * Charge rows, and the transactions each kind can belong to. A charge on a gift's or a segregated
@@ -235,13 +254,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
   for (const entry of schemes.flatMap((s) => s.entries)) {
     const target = entry.scheme.target;
     if (!entry.kind || entry.problem || entry.scheme.problem || !target) continue;
-    const rows = entry.partner
-      ? conversionRows(entry, target)
-      : entry.kind === "gift"
-        ? giftRows(entry, target)
-        : entry.kind === "segregation"
-          ? segregationRows(entry, target)
-          : buildRows(entry, target);
+    const rows = rowsFor(entry, entry.kind, target);
     if (typeof rows === "string") entry.problem = rows;
     else {
       if (entry.kind === "sell" && segregated(entry.scheme)) rows.note = [rows.note, SEGREGATED_PAYOUT].filter(Boolean).join(" ");
@@ -445,7 +458,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
 
   scheme.transactions.forEach((row, index) => {
     if (skipped(scheme, index)) return;
-    const entry: Entry = { scheme: state, index, row, kind: KINDS[row.type], charges: [] };
+    const entry: Entry = { scheme: state, index, row, kind: kindOf(row.type), charges: [] };
     if (recordsNothing(row)) {
       // casparser returns transmission and transformation restatements with only a balance.
       entry.problem = `This row changes the unit balance from ${format(unitsHeldBefore(scheme, index))} to ${format(dec(row.balance!))} without listing any units, so it isn't imported.`;
@@ -881,7 +894,7 @@ function rowIds(schemes: Scheme[]) {
     ids.set(state, scheme.transactions.map((row) => {
       const key = [folio.folio.replace(/\s+/g, ""), row.date, value(row.units), value(row.amount)].join("|");
       const count = counts.get(key) ?? 0;
-      if (KINDS[row.type]) counts.set(key, count + 1);
+      if (kindOf(row.type)) counts.set(key, count + 1);
       return sha256(`cas-importer row ${key}|${count}`);
     }));
   }
@@ -907,6 +920,22 @@ function identify(rows: NonNullable<Entry["rows"]>, entry: Entry, id: string): N
       metadata: { folio: folio.folio, registrar: scheme.rta, casparserType: type, description: description.replace(PAN, "[PAN]") },
     };
   return { ...rows, activity: tag(rows.activity), cash: tag(rows.cash, ":cash"), bank: tag(rows.bank, ":bank") };
+}
+
+/** A transaction's rows, by its kind, or why it isn't imported. A matched merger's are a fund conversion's. */
+function rowsFor(entry: Entry, kind: Kind, target: SchemeTarget): NonNullable<Entry["rows"]> | string {
+  if (entry.partner) return conversionRows(entry, target);
+  switch (kind) {
+    case "buy":
+    case "sell":
+    case "payout":
+    case "reinvest":
+      return buildRows(entry, target);
+    case "gift":
+      return giftRows(entry, target);
+    case "segregation":
+      return segregationRows(entry, target);
+  }
 }
 
 function buildRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"]> | string {

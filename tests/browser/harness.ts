@@ -218,7 +218,7 @@ window.Worker = class extends Worker {
     host.workers++;
   }
 
-  postMessage(message: { type: string; id?: number }, options?: StructuredSerializeOptions | Transferable[]) {
+  override postMessage(message: { type: string; id?: number }, options?: StructuredSerializeOptions | Transferable[]) {
     const fault = host.workerFault;
     if ((fault === "no-ready" && message.type === "boot") || (fault === "no-reply" && message.type === "parse")) return;
     // The parser terminates the Worker itself; WebKit drops a terminated Worker's listeners.
