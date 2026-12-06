@@ -470,12 +470,12 @@ export async function readFund(storage: Storage, key: string, detailed = false):
 }
 
 /**
- * The remembered choices under `keys`, for `reconcileRecord`: the Holdings card's own as they are there,
- * undecided ones too, and the others from storage. A failed read rejects, so the preview stops.
+ * The choice fields for `reconcileRecord`: the Holdings card's own choices, including undecided ones,
+ * and the others from storage. A failed read rejects, so the preview stops.
  */
 export async function readRecordChoices(storage: Storage, keys: Iterable<string>, current: ReadonlyMap<string, ChosenFund | undefined>) {
   const choices = await Promise.all([...keys].map(async (key) =>
-    current.has(key) ? current.get(key) : parseFund(await storage.get(key))));
+    fundForPlan(current.has(key) ? current.get(key) : parseFund(await storage.get(key)))));
   return choices.filter((choice) => choice !== undefined);
 }
 

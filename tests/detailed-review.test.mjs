@@ -5147,9 +5147,16 @@ test("a remembered price-label asset that's gone or another listing's doesn't st
     };
     await run.flush();
     assert.equal(find(run, "Footer").action.disabled, false);
-    const row = find(run, "FundsReadyTable").rows.find((row) => row.item.key === liquid);
+    const ready = () => find(run, "FundsReadyTable");
+    const row = ready().rows.find((row) => row.item.key === liquid);
     assert.equal(row.fund.priceAssetId, "deleted-asset");
     assert.ok(!("priceAssetId" in row.group.asset));
+    ready().handlers.onChange(row);
+    await run.flush();
+    assert.equal(ready().handlers.changingAssetId, "deleted-asset");
+    ready().handlers.onChange(row);
+    await run.flush();
+    assert.equal(ready().handlers.changingAssetId, undefined);
     assert.ok(!asked.includes("deleted-asset"), "the plan doesn't read it");
     find(run, "Footer").action.onClick();
     await run.flush();

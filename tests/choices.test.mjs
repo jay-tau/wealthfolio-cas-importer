@@ -97,6 +97,7 @@ test("a new listing's choice keeps the asset a units check found for its price l
   assert.deepEqual(JSON.parse(store.data.get("fund-choice")), found);
   assert.deepEqual(await readFund(store, "fund-choice", true), found);
   assert.deepEqual(await readFund(store, "fund-choice"), found);
+  assert.deepEqual(await readRecordChoices(store, ["fund-choice", "current"], new Map([["current", found]])), [choice, choice]);
   // A blank or malformed ID is read as none.
   for (const priceAssetId of ["", " ", 7, null, ["added-asset"]]) {
     store.data.set("fund-choice", JSON.stringify({ ...choice, priceAssetId }));

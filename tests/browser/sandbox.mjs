@@ -2860,7 +2860,7 @@ const runBrowser = async (browser, engine) => {
       [undefined, "0P0000YLQ6", "XBOM", "YAHOO"],
     );
     // Its rows went to the asset Wealthfolio added, which the fake host gives no preferred provider.
-    assert.deepEqual(await hosted((id) => window.host.activities.filter((a) => a.assetSymbol === "0P0000YLQ6").map((a) => a.assetId), yahooAsset), [yahooAsset, yahooAsset, yahooAsset]);
+    assert.deepEqual(await hosted(() => window.host.activities.filter((a) => a.assetSymbol === "0P0000YLQ6").map((a) => a.assetId)), [yahooAsset, yahooAsset, yahooAsset]);
     await editAccounts({ "account-1": { isArchived: true } });
     // The new account is created when the transactions are imported.
     const createAndImport = dFooter.getByRole("button", { name: /^Create account and import \d+ transactions?$/ });
