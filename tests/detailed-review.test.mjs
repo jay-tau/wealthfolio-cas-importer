@@ -1161,9 +1161,12 @@ test("a fund question and Not included count a renamed folio once", async () => 
 // counted the folio's sections.
 test("a folio that prints a fund in two sections counts it once on its row and under Not included", async () => {
   const { run, keys } = setup({ entries: [], change(d) {
-    // Testbridge's Corporate Bond Fund, in a section that holds units with no transactions and one with its transactions.
-    const bond = d.folios[1].schemes.find((s) => s.scheme.includes("Corporate Bond"));
-    d.folios[1].schemes = [{ ...structuredClone(bond), open: "10", close: "10", close_calculated: "10", transactions: [] }, bond];
+    // Testbridge's Overnight Fund, with older units that had no transactions in a separate section.
+    const overnight = d.folios[1].schemes.find((s) => s.scheme.includes("Overnight"));
+    d.folios[1].schemes = [{
+      ...overnight, open: "5", close: "5", close_calculated: "5", transactions: [],
+      valuation: { ...overnight.valuation, cost: "6000.00", value: "6556.02" },
+    }, overnight];
     return d;
   } });
   await run.flush();
