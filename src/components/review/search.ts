@@ -6,6 +6,7 @@ import type { ChosenFund } from "../../lib/choices";
 import { listingName } from "../../lib/fund-label";
 import { differs, fundName, fundQuery, planAndOption } from "../../lib/fund-name";
 import { instrumentType } from "../../lib/instrument-type";
+import { start } from "../../lib/start";
 import { type FundItem, toFund } from "../fund-choices";
 
 /** A search's state: running, failed, or its results as the choices they'd make. */
@@ -242,7 +243,7 @@ export function useHoldingSearches(
   useEffect(() => {
     for (const key of wanted) {
       const item = byKey.get(key);
-      if (item && !current.current[key]?.auto) void runAuto(item);
+      if (item && !current.current[key]?.auto) start(ctx.api.logger, runAuto(item));
     }
   }, [wantedKey]);
   // Once AMFI is on, the holdings that need a choice are searched again, and its schemes can confirm them.
@@ -252,7 +253,7 @@ export function useHoldingSearches(
     amfiSeen.current = amfiSearches;
     for (const key of wanted) {
       const item = byKey.get(key);
-      if (item?.noun === "fund") void runAuto(item);
+      if (item?.noun === "fund") start(ctx.api.logger, runAuto(item));
     }
   }, [amfiSearches]);
 
@@ -260,8 +261,8 @@ export function useHoldingSearches(
     get: (key: string) => searches[key] ?? empty,
     /** Searching keeps failing: the latest search to finish was rejected. */
     down,
-    retry: (item: FundItem) => void runAuto(item),
-    search: (item: FundItem) => void runTyped(item),
+    retry: (item: FundItem) => start(ctx.api.logger, runAuto(item)),
+    search: (item: FundItem) => start(ctx.api.logger, runTyped(item)),
     setText: (key: string, text: string) => update(key, (s) => ({ ...s, text })),
     pick: (key: string, id: string | undefined) => update(key, (s) => ({ ...s, picked: id })),
     /** Keeps an automatic match from removing a question the user has entered. */

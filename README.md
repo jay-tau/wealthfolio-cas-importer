@@ -1030,6 +1030,7 @@ the same `dist/wealthfolio-cas-importer-<version>.zip`, with the same SHA-256.
 pnpm install
 pnpm runtime          # Pyodide and the pinned wheels (runtime.json, runtime-requirements.txt) into assets/runtime/
 pnpm build
+pnpm lint             # TypeScript's checks, then ESLint's checks for Promises dropped or misused in src/
 pnpm test             # casparser under Pyodide in Node, and the mapping to Wealthfolio activities and snapshots, on the made-up statements in tests/fixtures/
 pnpm test:casparser   # casparser's own tests under Pyodide, fetched from its git tag for the bundled version
 pnpm bundle           # dist/wealthfolio-cas-importer-<version>.zip, checked against Wealthfolio's package limits

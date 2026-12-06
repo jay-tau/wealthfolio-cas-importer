@@ -5,6 +5,7 @@ import { CasError, CasParser } from "../cas/parser";
 import type { Statement } from "../cas/types";
 import { PASSWORD_SECRET } from "../lib/choices";
 import { focusDropped, useFocusMove, useFocusReturn } from "../lib/focus";
+import { start } from "../lib/start";
 import { LinkButton, WrapButton } from "./review/parts";
 
 /** A password that didn't open the PDF, as its field says it: one typed, none, or the saved one. */
@@ -255,7 +256,7 @@ export function StatementForm({ ctx, onClear, onRead, disabled = false, fileRef,
   /** Try again: the statement read, handed over again, or the same file read again. */
   const retry = async () => {
     const statement = kept.current;
-    if (failure?.kind !== "accounts" || !statement) return void readStatement();
+    if (failure?.kind !== "accounts" || !statement) return readStatement();
     focusReturn.hold();
     setReading(true);
     setFailure(null);
@@ -360,7 +361,7 @@ export function StatementForm({ ctx, onClear, onRead, disabled = false, fileRef,
                 if (passwordError) setFailure(null);
               }}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && canRead) void readStatement();
+                if (event.key === "Enter" && canRead) start(ctx.api.logger, readStatement());
               }}
             />
             {passwordError && (
@@ -381,7 +382,7 @@ export function StatementForm({ ctx, onClear, onRead, disabled = false, fileRef,
                   <Button type="button" variant="link" size="sm" onClick={useSavedPassword}>
                     Use your saved password
                   </Button>
-                  <Button type="button" variant="link" size="sm" onClick={() => void forget()}>
+                  <Button type="button" variant="link" size="sm" onClick={() => start(ctx.api.logger, forget())}>
                     Forget saved password
                   </Button>
                 </>
@@ -395,7 +396,7 @@ export function StatementForm({ ctx, onClear, onRead, disabled = false, fileRef,
         )}
         {!notCas && (
           <div>
-            <Button type="button" disabled={!canRead} onClick={() => void readStatement()}>
+            <Button type="button" disabled={!canRead} onClick={() => start(ctx.api.logger, readStatement())}>
               {reading && <Spinner />}
               Read statement
             </Button>
@@ -418,7 +419,7 @@ export function StatementForm({ ctx, onClear, onRead, disabled = false, fileRef,
               {failure.kind === "runtime" ? "We couldn't finish reading this PDF. Nothing was saved." : "Couldn't read your Wealthfolio accounts."}
             </AlertTitle>
             <AlertDescription>
-              <WrapButton id={ids.retry} type="button" variant="outline" disabled={forgetting} onClick={() => void retry()}>
+              <WrapButton id={ids.retry} type="button" variant="outline" disabled={forgetting} onClick={() => start(ctx.api.logger, retry())}>
                 Try again
               </WrapButton>
             </AlertDescription>
