@@ -1917,6 +1917,8 @@ const runBrowser = async (browser, engine) => {
     assert.equal(await pairBox(neftPair).getAttribute("aria-checked"), "false");
     await pairItem("NEFT FICTIVA MF").getByText("1 day apart · names the fund house, but linking deletes its split across spending categories: check it", { exact: true }).waitFor();
     assert.equal(await savingsCheck.getByText(outsideSpending).count(), 0);
+
+    part();
     // A split and a category added after it's linked stop the import, which then shows the entry as it is.
     await resetBank({ enabled: true, accountIds: ["bank-1"] });
     await readStatement();
@@ -1961,6 +1963,8 @@ const runBrowser = async (browser, engine) => {
       [reusedRow.row.activityType, reusedRow.row.comment, reusedRow.row.isUserModified, reusedRow.splits, reusedRow.assignments, reusedRow.unassigned, reusedRow.updates],
       ["TRANSFER_OUT", "NEFT FICTIVA MF SIP", true, undefined, [{ taxonomyId: "savings_categories", categoryId: "sip" }], [["bank-neft", "expense"]], [["bank-neft", "TRANSFER_OUT", "NEFT FICTIVA MF SIP"]]],
     );
+
+    part();
     // An entry deleted after it's linked stops the import too; without it, the check is asked again.
     await resetBank({ enabled: true, accountIds: ["bank-1"] });
     await readStatement();
@@ -1978,6 +1982,8 @@ const runBrowser = async (browser, engine) => {
     await newTransfers.click();
     await importButton.click();
     await imported(13);
+
+    part();
     // A category Wealthfolio won't remove leaves the entry linked, with a warning.
     await resetBank({ enabled: true, accountIds: ["bank-1"], failUnassign: ["bank-neft"] });
     await hosted(() => { window.host.spending.assignments["bank-neft"] = [{ taxonomyId: "spending_categories", categoryId: "investing" }]; });
@@ -2286,6 +2292,8 @@ const runBrowser = async (browser, engine) => {
     const { "isin:INFZ90K01LQ6": liquidChoice, ...withoutLiquid } = beforeIgnoredDetailed;
     assert.ok(liquidChoice);
     assert.deepEqual(await storage(), withoutLiquid);
+
+    part();
     // Read again, it's asked about as if it were new; a fund chosen then is saved.
     await hosted(() => { window.host.activities = []; });
     await readStatement();
