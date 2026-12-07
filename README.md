@@ -53,8 +53,8 @@ the statement is read, one Review screen shows, in this order:
   read at all, the warning gives its page or where it was and the text printed there. Its
   transactions aren't imported, so add them in Wealthfolio. Any other warning says "casparser found
   something it couldn't read cleanly", with casparser's message to copy and report.
-- **Save to**: one box per PAN, named by the investor ("A. Investor's funds"), with the Wealthfolio
-  account that tracks transactions their funds go to, or "Don't import them". Wealthfolio doesn't
+- **Save to**: folios with one PAN share that PAN's box, named by the investor ("A. Investor's funds").
+  Choose the Wealthfolio account that tracks their transactions, or "Don't import them". Wealthfolio doesn't
   allow fund purchases in a credit card account, so the funds' list leaves them out.
   **Bank account for purchases and payouts (optional)** lists accounts that track transactions, credit
   cards included, with "None: don't add bank transfers" chosen the first time (see [Bank account](#bank-account)).
@@ -64,8 +64,14 @@ the statement is read, one Review screen shows, in this order:
   Two accounts with the same name are told apart here and everywhere else on the screen (see
   [Accounts with the same name](#accounts-with-the-same-name)).
   Under **Save part of it to another account**, each folio can go to another account, a new one of its
-  own or "Don't import", and have its own bank account. A folio printed without a PAN has a box of
-  its own. A remembered account that's hidden, archived, no longer listed or tracks holdings asks
+  own or "Don't import", and have its own bank account. A folio printed under both names of a renamed
+  fund house (see [What the add-on keeps](#what-the-add-on-keeps)) has one set of choices with both
+  names. If only one PAN appears in its entries on Review, even if one name has none, the folio is a
+  row in that PAN's box, where "Same as above" covers both names. A folio with no PAN on Review has
+  its own box, "… (no PAN printed)". A folio with different PANs also has its own box,
+  "… (different PANs printed)". Review keeps a usable remembered choice for its funds or asks you to
+  choose an account, even when a new one would usually be preselected.
+  A remembered account that's hidden, archived, no longer listed or tracks holdings asks
   you to choose again, and so do a credit card remembered for the funds ("Chosen before: Visa card,
   which is a credit card. Credit cards can't hold fund purchases, so choose again.") and a bank
   account that's also the funds' account. Closed schemes, with no units at either end and nothing
@@ -819,8 +825,9 @@ Demat" or "New: NSDL Demat" for a depository statement. A family's detailed stat
 for each investor, the second and later named for them ("New: Mutual funds (B. Investor)"), or for
 the last four characters of their PAN when the statement prints no names ("New: Mutual funds (PAN
 ending 678K)"). Wealthfolio keeps account names, so this fallback uses only the PAN's end. A folio
-printed without a PAN gets one too. Each folio, demat account and NPS account under **Save part
-of it to another account** can go to a new account of its own, named after it ("New: Fictiva Mutual
+printed without a PAN gets one too. A folio with different PANs on Review has a new account in its
+list for you to choose. Each folio, demat account and NPS account under **Save part of it to another
+account** can go to a new account of its own, named after it ("New: Fictiva Mutual
 Fund folio 7712045", "New: Testbridge Securities demat"); a bank account is always one Wealthfolio
 has. A name another account has, in any case and even archived, gets a number ("Mutual funds 2"),
 and every name fits Wealthfolio's 2 to 50 characters, shortened if it has to be.
