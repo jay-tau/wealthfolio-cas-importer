@@ -405,6 +405,9 @@ export function DetailedImport({
   const boxOf = (folio: CasFolio) => boxByFolio.get(folio)!;
   const boxKeys = new Set(boxes.map((b) => b.key));
   const boxBankKeys = new Set(boxes.map((b) => bankKey(b.key)));
+  // Bank choices of folios in a box of their own: a later statement can list the folio under a PAN,
+  // where the same key is its row's, and no choice there is Same as above.
+  const ownBankKeys = new Set(boxes.filter((b) => !b.pan).map((b) => bankKey(b.key)));
   const differentPanKeys = new Set(boxes.filter((b) => b.differentPans).map((b) => b.key));
 
   // A new account each funds' select offers, created when the transactions are imported: "Mutual
@@ -497,9 +500,8 @@ export function DetailedImport({
   // Each choice as its select shows it: an account ID, `LEFT_OUT`, `NO_BANK`, "" for Same as above or
   // None, null for none yet.
   const valueOf = (key: string): string | null => {
-    if (key in picks) return picks[key];
-    if (key in ignored) return null;
-    const value = usable[key];
+    const value = key in picks ? picks[key] : key in ignored ? null : usable[key];
+    // A box's select shows `NO_BANK`, picked or remembered, as its None.
     if (value !== undefined) return boxBankKeys.has(key) && value === NO_BANK ? "" : value;
     // A folio with conflicting PANs needs a choice even when the profile has no funds account.
     return boxKeys.has(key) ? (proposeNew && !differentPanKeys.has(key) ? proposedId(key) : null) : "";
@@ -1688,7 +1690,10 @@ export function DetailedImport({
   });
 
   // Account choices: a change of where something goes clears what only it needed.
-  const chooseAccount = (key: string, value: string) => {
+  const chooseAccount = (key: string, chosen: string) => {
+    // None in a folio's own box is `NO_BANK`, like a row's None, and is remembered so. A PAN's box's
+    // None stays empty, like no choice.
+    const value = !chosen && ownBankKeys.has(key) ? NO_BANK : chosen;
     const after = (k: string) => (k === key ? value : valueOf(k));
     setPicks((all) => ({ ...all, [key]: value }));
     // A rename goes with its new account.

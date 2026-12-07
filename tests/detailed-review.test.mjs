@@ -921,11 +921,110 @@ test("a renamed folio without a PAN shows its recovered no-bank choice and requi
   saveTo(run).onChange(own, "mf");
   saveTo(run).onChange(bank, "");
   await run.flush();
+  // The box shows None, which is remembered as the folio's own None (#423).
+  assert.equal(saveTo(run).values[bank], "");
   assert.equal(find(run, "Footer").action.disabled, false);
   find(run, "Footer").action.onClick();
   await run.flush();
-  assert.deepEqual(remembers.map((r) => r.accounts), [[[own, "mf"], [bank, ""]]]);
+  assert.deepEqual(remembers.map((r) => r.accounts), [[[own, "mf"], [bank, choices.NO_BANK]]]);
 });
+
+const NONE = "None: don't add bank transfers";
+/** Save to's select with this id, as rendered: its value, the option it shows, and choosing an option by its label. */
+function selectOf(run, id) {
+  const view = nodes(run.tree).find((n) => n.type?.name === "SaveToDetailed");
+  const node = nodes(view.type(view.props)).find((n) => n.type?.name === "AccountSelect" && n.props.id === id);
+  const { items, value, onValueChange } = node.type(node.props).props;
+  return {
+    value: node.props.value,
+    shown: items.find((i) => i.value === value)?.label,
+    choose: (label) => onValueChange(items.find((i) => i.label === label).value),
+  };
+}
+/** The made-up statement's Fictiva folio alone, printed with its PAN or without. */
+const fictivaOnly = (pan) => (data) => {
+  data.folios = [data.folios[0]];
+  if (!pan) data.folios[0].PAN = "";
+  return data;
+};
+/** Remembered choices after a review's imports, as the page saves them: an empty choice is deleted. */
+function rememberedAfter(remembered, remembers) {
+  const next = { ...remembered };
+  for (const [key, value] of remembers.flatMap((r) => r.accounts)) {
+    if (value) next[key] = value;
+    else delete next[key];
+  }
+  return next;
+}
+
+// #423: None there deleted the remembered bank account, so a later statement listing the folio in its
+// PAN's box took the PAN's bank account through Same as above.
+test("None for bank transfers in a folio's own box is remembered, and kept when the folio is next in its PAN's box", async () => {
+  const own = keys0().fictiva;
+  const bank = choices.bankKey(own);
+  const pan = choices.panKey("ABCDE1234F");
+  const { run, remembers } = setup({ remembered: { [own]: "other", [bank]: "bank" }, change: fictivaOnly(false) });
+  await run.flush();
+  assert.deepEqual(saveTo(run).boxes.map((b) => [b.key, b.pan]), [[own, false]]);
+  assert.deepEqual([selectOf(run, bank).value, selectOf(run, bank).shown], ["bank", "Savings (INR)"]);
+  selectOf(run, bank).choose(NONE);
+  await run.flush();
+  assert.deepEqual([selectOf(run, bank).value, selectOf(run, bank).shown], ["", NONE]);
+  find(run, "Footer").action.onClick();
+  await run.flush();
+  assert.deepEqual(remembers.map((r) => r.accounts), [[[bank, choices.NO_BANK]]]);
+  const remembered = rememberedAfter({ [own]: "other", [bank]: "bank" }, remembers);
+  run.dispose();
+  // Read again without a PAN, then with the PAN, whose box has a bank account.
+  for (const withPan of [false, true]) {
+    const again = setup({
+      remembered: withPan ? { ...remembered, [pan]: "mf", [choices.bankKey(pan)]: "bank" } : remembered,
+      change: fictivaOnly(withPan),
+    });
+    await again.run.flush();
+    if (withPan) {
+      assert.deepEqual(saveTo(again.run).boxes.map((b) => [b.key, b.pan]), [[pan, true]]);
+      assert.equal(selectOf(again.run, choices.bankKey(pan)).value, "bank");
+      saveTo(again.run).onOpen(pan, true);
+      await again.run.flush();
+    }
+    assert.deepEqual([selectOf(again.run, bank).value, selectOf(again.run, bank).shown], [withPan ? choices.NO_BANK : "", NONE], `with PAN: ${withPan}`);
+    assert.deepEqual(checksUnder(again.run, choices.bankKey(withPan ? pan : own)), []);
+    assert.equal(find(again.run, "Footer").action.disabled, false);
+    find(again.run, "Footer").action.onClick();
+    await again.run.flush();
+    assert.deepEqual([sentTo(again.imported).accounts, sentTo(again.imported).bank], [["other"], []], `with PAN: ${withPan}`);
+    assert.deepEqual(again.remembers.map((r) => r.accounts), [[]]);
+    if (!withPan) again.run.dispose();
+  }
+});
+
+// #423: with no bank account remembered for a folio in a box of its own, None left alone remembers
+// nothing, and None chosen after a bank account is the folio's own None. A PAN's box's None is still
+// no choice.
+for (const [name, pan, rememberedBank, choose, saves] of [
+  ["a folio's own box, left alone", false, undefined, [], () => []],
+  ["a folio's own box, a bank account and then None", false, undefined, ["Savings (INR)", NONE], (bank) => [[bank, choices.NO_BANK]]],
+  ["a PAN's box, None for its remembered bank account", true, "bank", [NONE], (bank) => [[bank, ""]]],
+]) {
+  test(`None for bank transfers is remembered only as a folio's own choice (${name})`, async () => {
+    const box = pan ? choices.panKey("ABCDE1234F") : keys0().fictiva;
+    const bank = choices.bankKey(box);
+    const { run, remembers } = setup({ remembered: { [box]: "other", ...(rememberedBank && { [bank]: rememberedBank }) }, change: fictivaOnly(pan) });
+    await run.flush();
+    assert.deepEqual(saveTo(run).boxes.map((b) => [b.key, b.pan]), [[box, pan]]);
+    for (const label of choose) {
+      selectOf(run, bank).choose(label);
+      await run.flush();
+    }
+    assert.deepEqual([selectOf(run, bank).value, selectOf(run, bank).shown], ["", NONE]);
+    // What's saved is a change Use another file would discard.
+    assert.equal(find(run, "ReviewHeader").changes, saves(bank).length);
+    find(run, "Footer").action.onClick();
+    await run.flush();
+    assert.deepEqual(remembers.map((r) => r.accounts), [saves(bank)]);
+  });
+}
 
 /**
  * The made-up statement's two folios as one, printed under both names of a renamed fund house, with
