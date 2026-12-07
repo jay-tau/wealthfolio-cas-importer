@@ -350,43 +350,62 @@ export function DetailedImport({
     return labels.get(accountId)?.text ?? "the bank account";
   }
 
-  // Who each folio belongs to: a box per PAN, and one per folio printed without a PAN, which takes in
-  // its entry under its fund house's other name, as their choices are one.
-  const boxes = useMemo(() => {
-    const found: FundsBox[] = [];
-    for (const folio of data.folios) {
-      const key = folio.PAN ? panKey(folio.PAN) : folioKey(folio);
-      const box = found.find((b) => b.key === key);
-      if (box) box.folios.push(folio);
-      else found.push({ key, name: folio.name?.trim() || "", who: "", title: "", folios: [folio], pan: !!folio.PAN });
+  // Who each folio belongs to: a box per PAN, and one per folio printed without a PAN. A folio's
+  // entries under both names of a renamed fund house share their choices, so they go together: with
+  // the one PAN printed for them, even if one entry has none, or in a box of their own when none is
+  // printed or different PANs are. A box of different PANs goes by the folio, not either holder.
+  const { boxes, boxByFolio } = useMemo(() => {
+    const found = new Map<string, FundsBox>();
+    const boxByFolio = new Map<CasFolio, FundsBox>();
+    // Every PAN printed, its folios' own box or not.
+    const printedPans = new Set<string>();
+    for (const choice of folioChoices(data.folios)) {
+      const pans = new Set(choice.folios.flatMap((f) => (f.PAN ? [panKey(f.PAN)] : [])));
+      for (const pan of pans) printedPans.add(pan);
+      const key = pans.size === 1 ? [...pans][0] : choice.key;
+      const box = found.get(key) ?? { key, name: "", who: "", title: "", folios: [], pan: pans.size === 1, differentPans: pans.size > 1 };
+      found.set(key, box);
+      for (const folio of choice.folios) boxByFolio.set(folio, box);
     }
+    // Sections of a folio can be interleaved with others in the box.
+    for (const folio of data.folios) boxByFolio.get(folio)!.folios.push(folio);
     const investor = data.investor_info.name?.trim() || "This investor";
-    const pans = found.filter((b) => b.pan);
+    const boxes = [...found.values()];
+    const pans = boxes.filter((b) => b.pan);
+    // A PAN's box goes by its first folio printed with the PAN.
+    const firstOf = (box: FundsBox) => box.folios.find((f) => f.PAN)!;
     for (const box of pans) {
       // One of several PANs printed without a name goes by its PAN on the screen, and its new account
       // by the PAN's end: Wealthfolio keeps account names, so don't copy a whole short PAN either.
-      const pan = box.folios[0].PAN!.trim();
-      if (!box.name && pans.length > 1) {
+      const pan = firstOf(box).PAN!.trim();
+      box.name = firstOf(box).name?.trim() || "";
+      if (!box.name && printedPans.size > 1) {
         box.name = `PAN ${pan}`;
         box.who = pan.length > 4 ? `PAN ending ${pan.slice(-4)}` : "This investor";
       }
       box.name ||= investor;
       box.name = box.name.replace(/\s+/g, " ");
     }
-    for (const box of found) {
-      box.name ||= investor;
+    for (const box of boxes) {
+      if (box.differentPans) {
+        box.name = foliosName(box.folios);
+        box.title = `${box.name} (different PANs printed)`;
+        continue;
+      }
+      box.name ||= box.folios[0].name?.trim() || investor;
       box.who ||= box.name;
       if (!box.pan) box.title = `${foliosName(box.folios)} (no PAN printed)`;
     }
     for (const box of pans) {
       const same = pans.filter((b) => b.name === box.name).length > 1;
-      box.title = `${box.name}${same ? ` (PAN ${box.folios[0].PAN})` : ""}'s funds`;
+      box.title = `${box.name}${same ? ` (PAN ${firstOf(box).PAN})` : ""}'s funds`;
     }
-    return found;
+    return { boxes, boxByFolio };
   }, [data]);
-  const boxOf = (folio: CasFolio) => boxes.find((b) => b.folios.includes(folio))!;
+  const boxOf = (folio: CasFolio) => boxByFolio.get(folio)!;
   const boxKeys = new Set(boxes.map((b) => b.key));
   const boxBankKeys = new Set(boxes.map((b) => bankKey(b.key)));
+  const differentPanKeys = new Set(boxes.filter((b) => b.differentPans).map((b) => b.key));
 
   // A new account each funds' select offers, created when the transactions are imported: "Mutual
   // funds" for the first box, with its investor's name, or its PAN's end, for the others, and each
@@ -482,14 +501,20 @@ export function DetailedImport({
     if (key in ignored) return null;
     const value = usable[key];
     if (value !== undefined) return boxBankKeys.has(key) && value === NO_BANK ? "" : value;
-    // When the review starts without an account that can take funds, choose the box's new one.
-    return boxKeys.has(key) ? (proposeNew ? proposedId(key) : null) : "";
+    // A folio with conflicting PANs needs a choice even when the profile has no funds account.
+    return boxKeys.has(key) ? (proposeNew && !differentPanKeys.has(key) ? proposedId(key) : null) : "";
+  };
+  /** The PAN's box whose choices a folio's Same as above takes, or undefined for a folio in a box of its own. */
+  const aboveOf = (folio: CasFolio) => {
+    const box = boxOf(folio);
+    return box.pan ? box.key : undefined;
   };
   /** Where a folio's transactions go: an account, `LEFT_OUT`, or undefined until chosen. */
   const folioAccount = (folio: CasFolio, value = valueOf) => {
     const own = value(folioKey(folio));
-    if (!folio.PAN || own === null) return own || undefined;
-    return own || value(panKey(folio.PAN)) || undefined;
+    const above = aboveOf(folio);
+    if (!above || own === null) return own || undefined;
+    return own || value(above) || undefined;
   };
   const accountOf = (folio: CasFolio) => {
     const to = folioAccount(folio);
@@ -499,7 +524,8 @@ export function DetailedImport({
   const bankChoiceOf = (folio: CasFolio, value = valueOf) => {
     const own = bankKey(folioKey(folio));
     const mine = value(own);
-    if (folio.PAN && mine === "") return { key: bankKey(panKey(folio.PAN)), value: value(bankKey(panKey(folio.PAN))) };
+    const above = aboveOf(folio);
+    if (above && mine === "") return { key: bankKey(above), value: value(bankKey(above)) };
     return { key: own, value: mine };
   };
   /** The folio's bank account; undefined for none, null until chosen again. */
@@ -1374,7 +1400,7 @@ export function DetailedImport({
   /** The select a folio's account question is answered in. */
   const questionKey = (folio: CasFolio) => {
     if (folioState(folio) === "conflict") return bankChoiceOf(folio).key;
-    if (!folioAccount(folio)) return valueOf(folioKey(folio)) === null || !folio.PAN ? folioKey(folio) : panKey(folio.PAN);
+    if (!folioAccount(folio)) return valueOf(folioKey(folio)) === null ? folioKey(folio) : (aboveOf(folio) ?? folioKey(folio));
     return bankChoiceOf(folio).key;
   };
   /** Focuses a folio's account question, the first one by default, opening its box's folios when it's there. */
@@ -1388,7 +1414,7 @@ export function DetailedImport({
   const focusCheck = (check: BankCheckModel, force = false, origin?: Element | null) => {
     if (!boxKeys.has(check.anchor.replace(/^bank-/, ""))) {
       const folio = data.folios.find((f) => bankKey(folioKey(f)) === check.anchor);
-      if (folio?.PAN) setOpen(`part:${boxOf(folio).key}`, true);
+      if (folio && boxOf(folio).pan) setOpen(`part:${boxOf(folio).key}`, true);
     }
     focusSoon(ids.check(check.id), force, origin);
   };
@@ -2347,7 +2373,7 @@ export function DetailedImport({
   const registrar = REGISTRARS[statement.file_type] ?? statement.file_type;
   const from = statementDay(statement.statement_period.from);
   const to = statementDay(statement.statement_period.to);
-  const who = list([...new Set(boxes.map((b) => b.name))]) || statement.investor_info.name?.trim() || "This investor";
+  const who = list([...new Set(boxes.filter((b) => !b.differentPans).map((b) => b.name))]) || statement.investor_info.name?.trim() || "This investor";
   const header = (
     <ReviewHeader
       ids={{ heading: ids.heading, another: ids.another, keep: ids.keep, discard: id("discard") }}

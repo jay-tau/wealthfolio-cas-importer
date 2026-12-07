@@ -2,7 +2,7 @@ import type { Account } from "@wealthfolio/addon-sdk";
 import { Label } from "@wealthfolio/ui";
 import type { ReactNode } from "react";
 import type { CasFolio } from "../../cas/types";
-import { bankKey, folioKey, fundKey, LEFT_OUT, NO_BANK, panKey } from "../../lib/choices";
+import { bankKey, folioKey, fundKey, LEFT_OUT, NO_BANK } from "../../lib/choices";
 import type { AccountLabel } from "../../lib/account-labels";
 import { list } from "../../lib/asks";
 import { isProposed } from "../../lib/new-accounts";
@@ -11,24 +11,26 @@ import { AccountSelect, ChooseAgain, described, type Ignored, newLabel, Numbered
 import { Disclosure } from "./parts";
 
 /**
- * One investor's funds, by PAN, or a folio printed without a PAN, which goes by itself, with its
- * entry under its fund house's other name when the statement prints it under both.
+ * One investor's funds, by PAN, or one folio whose printed entries have no PAN or disagree on it.
  */
 export interface FundsBox {
-  /** The PAN's key, or the folio's for a folio without one: its account choice's storage key. */
+  /** The PAN's key, or the folio's for a folio that goes by itself: its account choice's storage key. */
   key: string;
-  /** Who the funds belong to: "A. Investor", or "PAN ABCDE1234F" for one of several PANs printed without a name. */
+  /** The investor's name, PAN if unnamed, or the folio label when PANs disagree. */
   name: string;
-  /** Who its new account is named for: `name`, "PAN ending 234F", or "This investor" if too little of the PAN was read. */
+  /** The optional suffix for its new account name, such as "PAN ending 234F". */
   who: string;
   /**
    * Its heading: "A. Investor's funds", "Fictiva Mutual Fund folio 123 (no PAN printed)", "Bandhan
-   * Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)".
+   * Mutual Fund and IDFC Mutual Fund folio 123 (no PAN printed)", "Bandhan Mutual Fund and IDFC Mutual
+   * Fund folio 123 (different PANs printed)".
    */
   title: string;
   folios: CasFolio[];
-  /** A PAN's box; a folio without a PAN has no folios of its own to send elsewhere. */
+  /** A PAN's box; a folio that goes by itself has no folios of its own to send elsewhere. */
   pan: boolean;
+  /** A folio printed under both names of a renamed fund house with different PANs. */
+  differentPans: boolean;
 }
 
 const NOT_TRANSACTIONS = "tracks holdings. Transactions imported there wouldn't change its holdings";
@@ -67,29 +69,32 @@ export interface FolioChoice {
   /** How many funds its entries print, each once, whatever names or sections they're printed under. */
   funds: number;
 }
-/** Folios in printed order, combining entries that share both a folio key and a PAN (or no PAN). */
+/**
+ * Folios in printed order, combining entries that share a folio key, whatever PAN each prints: their
+ * choices are one, so they go in one box.
+ */
 export function folioChoices(folios: readonly CasFolio[]): FolioChoice[] {
-  const groups = new Map<string, { key: string; folios: CasFolio[] }>();
+  const groups = new Map<string, CasFolio[]>();
   for (const folio of folios) {
     const key = folioKey(folio);
-    const inBox = folio.PAN ? `${panKey(folio.PAN)}|${key}` : key;
-    const group = groups.get(inBox);
-    if (group) group.folios.push(folio);
-    else groups.set(inBox, { key, folios: [folio] });
+    const group = groups.get(key);
+    if (group) group.push(folio);
+    else groups.set(key, [folio]);
   }
-  return [...groups.values()].map(({ key, folios }) => ({
+  return [...groups].map(([key, folios]) => ({
     key, folios, name: foliosName(folios), funds: new Set(folios.flatMap((f) => f.schemes.map(fundKey))).size,
   }));
 }
 
 /**
- * Where a detailed statement's transactions go: one box per PAN, named by the investor, with the
+ * Where a detailed statement's transactions go: each PAN with folios assigned to it has a box with the
  * account for its funds and the bank account for their purchases and payouts, and under Save part of
  * it to another account, each folio's own account and bank account, once for a folio printed under
- * both names of a renamed fund house. A folio without a PAN has a box of its own. Each funds' select
- * offers a new account of its own, created when the transactions are imported, and no credit card;
- * bank accounts are existing ones. Each select's id is its choice's storage key. `checks` gives the
- * bank matches shown right under the bank choice that set them.
+ * both names of a renamed fund house. A folio without a PAN has a box of its own, and so does one
+ * printed under both names with different PANs; with a PAN under only one name, the folio goes in
+ * that PAN's box. Each funds' select offers a new account of its own, created when the transactions
+ * are imported, and no credit card; bank accounts are existing ones. Each select's id is its choice's
+ * storage key. `checks` gives the bank matches shown right under the bank choice that set them.
  */
 export function SaveToDetailed({
   boxes,
