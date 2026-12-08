@@ -944,8 +944,27 @@ describe("reversals", () => {
         assert.equal([...warning.matchAll(/unlink it first/g)].length, 1);
         const orphan = map(statement(scheme("A", [row])), { target: banked, ...indexed([old]) });
         assert.match(summary(orphan).warnings[0], /^No matching .* A saved Wealthfolio row may be the/);
+        assert.equal([...summary(orphan).warnings[0].matchAll(/unlink it first/g)].length, 1);
       }
     }
+  });
+
+  test("a switch reversal that names an IDCW reinvestment scheme still undoes its switch", () => {
+    const switchIn = { ...purchase, type: "SWITCH_IN", description: "Switch In - From Fictiva Fund IDCW Reinvestment" };
+    const undone = { ...reversal, description: "Switch In - From Fictiva Fund IDCW Reinvestment - Reversed" };
+    const mapping = map(statement(scheme("A", [switchIn, undone])));
+    assert.deepEqual(mapping.transactions, []);
+    assert.match(summary(mapping).warnings[0], /^This switch in matches the reversal by units and amount/);
+  });
+
+  test("a reversal casparser 1.4.1 typed as a switch, which has no bank side, isn't matched by a saved bank row", () => {
+    const switchBack = { ...bounced, description: "Switch In - Reversed" };
+    const bankOnly = { alreadyImported: () => false, hasRecord: (accountId, id) => accountId === "bank-1" && id.endsWith(":bank") };
+    const mapping = map(statement(scheme("A", [switchBack])), { target: banked, ...bankOnly });
+    assert.doesNotMatch(summary(mapping).warnings[0], /A saved Wealthfolio row/);
+    // A redemption has one, so the same bank row is a possible match for it.
+    const redemption = map(statement(scheme("A", [bounced])), { target: banked, ...bankOnly });
+    assert.match(summary(redemption).warnings[0], /A saved Wealthfolio row may be the sale or cash/);
   });
 
   test("a pre-ID trade or fund cash amount matches with its old charges and needs verification", () => {
@@ -1011,6 +1030,8 @@ describe("reversals", () => {
       [reversal, "REVERSAL"],
       [putBack, "PURCHASE"],
       [{ ...putBack, type: "BONUS", description: "Bonus" }, "PURCHASE"],
+      // casparser 1.4.1 looked for reversal words only in rows with fewer units.
+      [{ ...putBack, description: "Redemption Reversal" }, "PURCHASE"],
       [{ ...putBack, type: "TRANSMISSION_IN", description: "Transmission In" }, "PURCHASE"],
       [{ ...bounced, type: "TRANSMISSION_OUT", description: "Transmission Out" }, "REDEMPTION"],
     ]) {

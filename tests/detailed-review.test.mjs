@@ -2006,6 +2006,36 @@ test("Review identifies earlier cash or trades for each reversal while the openi
   }
 });
 
+test("Review finds a reversal an earlier import saved, by its row ID alone", async () => {
+  const { sha256 } = await server.ssrLoadModule("/src/lib/sha256.ts");
+  const { RECORD_PREFIX } = await server.ssrLoadModule("/src/cas/plan.ts");
+  const date = "2023-10-10";
+  let folioNumber;
+  // Saved by add-on 3.4.0 as the sale casparser 1.4.1 typed it, then edited, so its values don't match.
+  const saved = () => flexiCap("sale", "SELL", "10", {
+    date: `${date}T00:00:00Z`, amount: "1",
+    sourceRecordId: `${RECORD_PREFIX}${sha256(`cas-importer row ${folioNumber}|${date}|-10|-500|0`)}`,
+  });
+  const activities = [];
+  const { run } = await earlierWith(activities, { change(data) {
+    const folio = data.folios[0];
+    folioNumber = folio.folio.replace(/\s+/g, "");
+    const fund = folio.schemes.find((s) => s.isin === "INFZ90K01FC8");
+    folio.schemes = [fund];
+    data.folios = [folio];
+    fund.transactions = [{
+      date, description: "Trxn reversed based on Inst. from your Bank", type: "REVERSAL", amount: "-500", units: "-10", nav: "50",
+      balance: null, dividend_rate: null, gift_folio: null,
+    }];
+    fund.close = fund.close_calculated = "1240";
+    activities.push(saved());
+    return data;
+  } });
+  const notes = find(run, "StatementWarnings").lines.map((line) => line.text);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /A saved Wealthfolio row may be the sale or cash from an earlier import of this reversal\./);
+});
+
 test("Review identifies both transactions in a reversal pair while the opening units are missing", async () => {
   const purchase = {
     date: "2023-10-10", description: "SIP Purchase", type: "PURCHASE_SIP", amount: "500", units: "10",
