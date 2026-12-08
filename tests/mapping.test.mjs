@@ -989,13 +989,12 @@ describe("reversals", () => {
       [reversal, "REVERSAL"],
       [putBack, "PURCHASE"],
       [{ ...putBack, type: "BONUS", description: "Bonus" }, "PURCHASE"],
-      [{ ...putBack, description: "SIP Instalment-Reversed" }, "PURCHASE_SIP"],
-      [{ ...putBack, description: "Segregated Portfolio credit-Reversed" }, "SEGREGATION"],
       [{ ...putBack, type: "TRANSMISSION_IN", description: "Transmission In" }, "PURCHASE"],
       [{ ...bounced, type: "TRANSMISSION_OUT", description: "Transmission Out" }, "REDEMPTION"],
     ]) {
       const trade = { ...row, type: row.units.startsWith("-") ? "REDEMPTION" : "PURCHASE", description: "Ordinary trade" };
-      const legacy = map(statement(scheme("A", [{ ...row, type: earlierType }]), scheme("B", [trade])), { target: banked });
+      const earlierRows = earlierType === "REVERSAL" ? [] : [{ ...row, type: earlierType }];
+      const legacy = map(statement(scheme("A", earlierRows), scheme("B", [trade])), { target: banked });
       const old = legacy.transactions.at(-1);
       const current = map(statement(scheme("A", [row]), scheme("B", [trade])), { target: banked, ...indexed(rowsOf({ transactions: [old] })) });
       assert.equal(current.transactions.length, 1, row.type);
@@ -1025,17 +1024,40 @@ describe("reversals", () => {
   test("an explicit bank-trade reversal passes over a switch with the same figures", () => {
     const switchIn = { ...purchase, type: "SWITCH_IN" };
     const switchOut = { ...extinguished, type: "SWITCH_OUT" };
-    for (const [row, undone, word] of [[switchIn, bounced, "purchase"], [switchOut, putBack, "redemption"]]) {
+    for (const [row, undone, word] of [
+      [switchIn, bounced, "purchase"],
+      [switchIn, { ...bounced, description: "Systematic Investment-Reversed" }, "purchase"],
+      [switchIn, { ...bounced, description: "Sys. Invest-Reversed" }, "purchase"],
+      [switchIn, { ...bounced, description: "Systematic Invest-Reversed" }, "purchase"],
+      [switchIn, { ...bounced, description: "Instalment No 12 - Rejection" }, "purchase"],
+      [switchOut, putBack, "redemption"],
+      [switchOut, { ...putBack, description: "Systematic Withdrawal Instalment No 12-Reversed" }, "redemption"],
+      [switchOut, { ...putBack, description: "SWP Instalment No 12-Reversed" }, "redemption"],
+    ]) {
       const mapping = map(statement(scheme("A", [row, undone], { open: "171.447" })));
-      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[row]]);
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[row]], undone.description);
       assert.match(summary(mapping).warnings[0], new RegExp(`^No matching ${word} was found`));
+    }
+  });
+
+  test("a reversal moving the same way as its named switch leaves unrelated switches alone", () => {
+    const switchIn = { ...purchase, type: "SWITCH_IN", description: "Switch In - From Fictiva Liquid Fund" };
+    const switchOut = { ...extinguished, type: "SWITCH_OUT", description: "S T P Out (To Fictiva Liquid Fund)" };
+    for (const [unrelated, undone] of [
+      [switchIn, { ...reversal, description: `${switchOut.description}-Reversed` }],
+      [switchOut, { ...putBack, description: `${switchIn.description}-Reversed` }],
+      [switchIn, { ...reversal, description: "Switch-Out - To Fictiva Liquid Fund-Reversed" }],
+      [switchOut, { ...putBack, description: "Switch-In - From Fictiva Liquid Fund-Reversed" }],
+      [switchOut, { ...putBack, description: "Systematic Transfer Plan In - From Fictiva Liquid Fund-Reversed" }],
+    ]) {
+      const mapping = map(statement(scheme("A", [unrelated, undone], { open: "171.447" })));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[unrelated]], undone.description);
+      assert.match(summary(mapping).warnings[0], /move in the same direction as the named trade/);
     }
   });
 
   test("a bonus, transmission or segregated credit reversal never cancels an equal paid trade", () => {
     const movement = "This reversal of a unit movement isn't imported. Check both rows against the PDF.";
-    // casparser 1.5.0 types a credit that mentions bonus units or a segregated portfolio, and any row
-    // that mentions transmission, as that movement, whatever trade words it also has.
     for (const description of [
       "Bonus Reversal", "SIP Bonus Reversal", "Purchase - Bonus Units - Reversed", "Creation of units - Segregated Portfolio-Reversed",
       "Transmission In Reversal", "Purchase Transmission In-Reversed", "Reversal of Purchase Transmission In",
@@ -1062,12 +1084,23 @@ describe("reversals", () => {
     assert.match(summary(both).warnings[0], /^2 trades in the statement could be the one this reverses/);
   });
 
-  test("an equal charge follows each of two equal SIP purchases, one of which casparser 1.5.0 retypes", () => {
-    const sip = { ...restored, type: "PURCHASE_SIP", description: "Systematic Investment" };
-    const retyped = { ...restored, type: "REVERSAL", description: "SIP Purchase-Reversed" };
-    const first = charge(restored.date, "STAMP_DUTY_TAX", "0.25");
-    const mapping = map(statement(scheme("A", [sip, first, retyped, { ...first }])));
-    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[sip, first]]);
+  test("an equal charge follows each of two equal SIP purchases or switches in, one of which casparser 1.5.0 retypes", () => {
+    for (const [type, description] of [["PURCHASE_SIP", "SIP Purchase-Reversed"], ["SWITCH_IN", "Switch Out-Reversed"]]) {
+      const trade = { ...restored, type };
+      const retyped = { ...restored, type: "REVERSAL", description };
+      const first = charge(restored.date, "STAMP_DUTY_TAX", "0.25");
+      const mapping = map(statement(scheme("A", [trade, first, retyped, { ...first }])));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[trade, first]], description);
+    }
+  });
+
+  test("a retyped credit can match a zero-cost segregated purchase saved without an ID", () => {
+    const credit = tx("2024-02-16", "SEGREGATION", null, "100.000", null, { description: "Creation of units - Segregated Portfolio-Reversed" });
+    const [legacy] = rowsOf(map(statement(scheme("A", [credit]))));
+    assert.equal(legacy.amount, "0");
+    const data = statement(scheme("A", [{ ...credit, type: "REVERSAL" }]));
+    const mapping = map(data, indexed([{ ...legacy, sourceRecordId: undefined }]));
+    assert.match(summary(mapping).warnings[0], /Wealthfolio has a purchase or cash matching this reversal/);
   });
 
   test("a reversed sale of bonus units cancels the paid redemption", () => {
@@ -1082,11 +1115,13 @@ describe("reversals", () => {
 
   test("an opposite reversal of a named redemption leaves unrelated purchases alone", () => {
     const unrelated = { ...purchase, date: "2021-03-29", amount: putBack.amount, units: putBack.units, nav: putBack.nav };
-    const undoRefund = { ...putBack, date: repaid.date, units: extinguished.units, amount: extinguished.amount };
-    const mapping = map(statement(scheme("A", [unrelated, extinguished, putBack, undoRefund], { open: "171.447" })));
-    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[unrelated]]);
-    const warning = mapping.warnings.find((w) => w.rows.includes(undoRefund));
-    assert.match(warning.message, /move in the same direction as the named trade.*Check whether it undoes an earlier reversal/);
+    for (const description of [putBack.description, "Redemption - Instalment No 12-Reversed"]) {
+      const undoRefund = { ...putBack, date: repaid.date, units: extinguished.units, amount: extinguished.amount, description };
+      const mapping = map(statement(scheme("A", [unrelated, extinguished, putBack, undoRefund], { open: "171.447" })));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[unrelated]], description);
+      const warning = mapping.warnings.find((w) => w.rows.includes(undoRefund));
+      assert.match(warning.message, /move in the same direction as the named trade.*Check whether it undoes an earlier reversal/);
+    }
   });
 
   test("a reversal that puts units back without its redemption, or with more than one candidate, is a warning", () => {
@@ -1248,6 +1283,15 @@ describe("mergers", () => {
       assert.match(warning, expected);
       assert.match(warning, /Review both sides of the merger against the PDF\. In Wealthfolio, check the conversion or any trades and cash from an older import\.$/);
     }
+  });
+
+  test("a reversal moving the same way as its named merger leaves an unrelated conversion alone", () => {
+    const undone = tx("2024-08-02", "REVERSAL", "1000.00", "100.000", null, { description: "Switch In Merger - Reversed" });
+    const mapping = map(statement(scheme("A", [out, undone]), scheme("B", [into])));
+    assert.equal(mapping.transactions.length, 1);
+    assert.ok(mapping.transactions[0].arriving);
+    const [warning] = summary(mapping).warnings;
+    assert.match(warning, /move in the same direction.*Review both sides of the merger against the PDF/);
   });
 
   test("a conversion needs no amount or NAV, but keeps known fields to check earlier imports", () => {
@@ -1730,12 +1774,21 @@ describe("segregated portfolios", () => {
 
   test("a reversal in a segregated portfolio left out as its main fund's asset isn't compared with that fund's activities", () => {
     const undone = tx("2024-09-25", "REVERSAL", "30.00", "50.000", "0.6000", { description: "Payment - Units Extinguished-Reversed" });
-    const mapping = map(pair([bought], [credit(), payout, undone]), {
-      target: (folio, s) => ({ ...input().target(folio, s), asset: { ...input().target(folio, s).asset, symbol: "INF-M" } }),
-      alreadyImported: () => true,
-    });
-    assert.ok(mapping.warnings.some((w) => w.message === confirmedAs(MAIN)));
-    assert.ok(mapping.warnings.every((w) => !/earlier import|matching this reversal/.test(w.message)));
+    for (const open of ["0", "100.000"]) {
+      const data = statement(scheme("M", [bought], { scheme: MAIN }), scheme("S", [payout, undone], { scheme: SEGREGATED, open }));
+      const asked = [];
+      const mapping = map(data, {
+        target: (folio, s) => {
+          const target = input().target(folio, s);
+          return { ...target, openingCovered: s.scheme === MAIN || open === "0", asset: { ...target.asset, symbol: "INF-M" } };
+        },
+        alreadyImported: (activity) => (asked.push(activity), true),
+      });
+      assert.equal(mapping.warnings.length, 1);
+      if (open === "0") assert.equal(mapping.warnings[0].message, confirmedAs(MAIN));
+      else assert.match(mapping.warnings[0].message, /^The statement starts with 100\.000 units/);
+      assert.deepEqual(asked, []);
+    }
   });
 
   test("units credited are a purchase of the segregated portfolio's own fund with a zero total and no cash", () => {

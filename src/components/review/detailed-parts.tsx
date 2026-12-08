@@ -296,13 +296,15 @@ export function NotIncludedDetailed({
  * "a reversed purchase and its reversal", for the transactions left out because of reversals. A sale
  * is reversed by a row casparser types as a reversal, or maybe by a purchase with its units and amount.
  */
-function reversalWords(pairs: { sale: boolean; sure: boolean }[]) {
-  const purchases = pairs.filter((p) => !p.sale).length;
+function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean }[]) {
+  const purchases = pairs.filter((p) => !p.sale && !p.merger).length;
   const sales = pairs.filter((p) => p.sale && p.sure).length;
   const maybe = pairs.filter((p) => p.sale && !p.sure).length;
+  const mergers = pairs.filter((p) => p.merger).length;
   return [
     purchases === 1 ? "a reversed purchase and its reversal" : purchases ? `${purchases} reversed purchases and their reversals` : "",
     sales === 1 ? "a reversed sale and its reversal" : sales ? `${sales} reversed sales and their reversals` : "",
+    mergers === 1 ? "a reversed merger row and its reversal" : mergers ? `${mergers} reversed merger rows and their reversals` : "",
     maybe === 1 ? "a sale and a later row that may reverse it" : maybe ? `${maybe} sales and later rows that may reverse them` : "",
   ].filter(Boolean);
 }
@@ -317,8 +319,9 @@ export function breakdownParts(b: Breakdown) {
   const pairs = reversals.flatMap((l, i) => {
     const { type } = l.row.row;
     return i % 2 ? [] : [{
-      sale: type === "REDEMPTION" || type === "SWITCH_OUT" || type === "SWITCH_OUT_MERGER",
+      sale: type === "REDEMPTION" || type === "SWITCH_OUT",
       sure: reversals[i + 1]?.row.row.type === "REVERSAL",
+      merger: type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER",
     }];
   });
   const others = b.leftOut.length - reversals.length;

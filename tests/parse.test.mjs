@@ -39,8 +39,8 @@ test("gives each trade amount ÷ units as its NAV when the statement has no Pric
   const data = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
-  // The made-up statement without its Price column: only the trades' NAVs differ (#90), and casparser
-  // 1.5.0 marks each with nav_derived, which the add-on doesn't read yet (#96).
+  // Without a Price column, trades can have different NAVs (#90). casparser 1.5.0 marks each
+  // derived NAV with nav_derived, which the add-on doesn't read yet (#96).
   const printed = (await fixture("made-up-cas")).expected;
   const rows = (statement) => statement.folios.flatMap((f) => f.schemes.flatMap((s) => s.transactions));
   const restored = structuredClone(data);

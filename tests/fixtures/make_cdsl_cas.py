@@ -47,8 +47,8 @@ Every line here is its own text-show op; lines meant as separate blocks are
         <n>" | ISIN count | value. The roster alone creates the accounts (in
         roster order) and their balance and folios (= the printed ISIN
         count). This fixture stacks the DP name and DP Id into one cell to
-        work with 1.4.1 too. At 10 pt apart they make 5 cells, which 1.5.0
-        also reads (casparser#151);
+        work with 1.4.1 too. Version 1.5.0 also reads a five-cell row with
+        the DP name and DP Id in separate cells (casparser#151);
       - owners: an "Accounts in the single|joint name of" line resets them,
         then each "<NAME> (PAN : <PAN>)" line (its own block, no "Mutual" in
         it) adds one; each roster row takes the owners collected so far.

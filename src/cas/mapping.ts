@@ -278,7 +278,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
   );
   for (const folio of data.folios) matchMergers(schemes.filter((s) => s.folio === folio));
   matchGifts(schemes);
-  checkSegregated(schemes);
+  const wrongAsset = checkSegregated(schemes);
   const ids = rowIds(schemes);
   for (const entry of schemes.flatMap((s) => s.entries)) {
     const target = entry.scheme.target;
@@ -316,8 +316,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
       warn([], problem);
       for (const entry of entries) {
         if (entry.attached) continue;
-        // A segregated portfolio confirmed as its main fund's asset would be compared with that fund's activities.
-        const earlier = target && state.problemKind !== "scheme" && earlierReversalNote(entry, target, ids.get(state)![entry.index], input);
+        const earlier = target && !wrongAsset.has(state) && earlierReversalNote(entry, target, ids.get(state)![entry.index], input);
         if (earlier) warn([entry.row, ...entry.charges], earlier);
         counted.push({ entry, leftOut: { kind: state.problemKind ?? "scheme", reason: problem } });
       }
@@ -542,22 +541,23 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     // units and amount, including when the real original is on an earlier statement.
     const restores = units !== null && dec(units).n > 0n;
     const switched = SWITCH_WORDS.test(description);
-    const namesSale = /redemption|units extinguished/i.test(description);
-    const namesPurchase = /purchase|\bsip\b|from your bank/i.test(description);
-    const namesTrade = restores ? namesSale : namesPurchase;
-    // casparser 1.5.0 types any row that mentions transmission as one, and a credit that mentions
-    // bonus units or a segregated portfolio, unless it's a switch, as one of those: a reversal that
-    // names them undoes a unit movement, not a trade. A redemption of such units is a sale.
+    const switchDirection = /\b(?:switch|s\s*t\s*p|systematic\s+transfer(?:\s+plan)?)[\s-]+(in|out)\b/i.exec(description)?.[1].toLowerCase();
+    const merger = switched && /merger/i.test(description);
+    const namesSale = /redemption|units extinguished|systematic\s+withdrawal|\bswp\b/i.test(description);
+    const namesPurchase = !namesSale && /purchase|\bsip\b|\bsys(?:tematic|\.)?\s+invest|\binstal+ment\b|from your bank/i.test(description);
+    // Use casparser's movement rules for the row being reversed. Transmission can go either way.
+    // Bonus and segregation describe unit credits outside switches.
     if (/transmission/i.test(description) || (!restores && !switched && /bonus|segregat/i.test(description))) {
       reversal.problem = "This reversal of a unit movement isn't imported. Check both rows against the PDF.";
       continue;
     }
-    if (!switched && !namesTrade && (restores ? namesPurchase : namesSale)) {
-      reversal.problem = "The units on this row move in the same direction as the named trade, so the reversal isn't imported. Check whether it undoes an earlier reversal. Reconcile the affected trades and cash in Wealthfolio using the PDF.";
+    if (switchDirection === (restores ? "in" : "out") || (!switched && (restores ? namesPurchase : namesSale))) {
+      const cleanup = merger ? MERGER_REVERSAL_NOTE : "Reconcile the affected trades and cash in Wealthfolio using the PDF.";
+      reversal.problem = `The units on this row move in the same direction as the named trade, so the reversal isn't imported. Check whether it undoes an earlier reversal. ${cleanup}`;
       continue;
     }
+    const namesTrade = namesSale || namesPurchase;
     const trade: TransactionType[] = restores ? ["REDEMPTION"] : ["PURCHASE", "PURCHASE_SIP"];
-    const merger = switched && /merger/i.test(description);
     const direction = merger ? (restores ? "SWITCH_OUT_MERGER" : "SWITCH_IN_MERGER") : restores ? "SWITCH_OUT" : "SWITCH_IN";
     const undoes = switched ? [direction] : namesTrade ? trade : [...trade, direction];
     const what = switched ? REVERSED_WORDS[direction]! : !namesTrade ? "trade" : restores ? "redemption" : "purchase";
@@ -792,15 +792,20 @@ const segregated = ({ scheme }: Scheme) =>
 /**
  * #1: a segregated portfolio confirmed as the same Wealthfolio asset as a fund that isn't one, such as
  * its main fund found by name, would add its units to that fund and sell them at its own NAV.
+ * Its reversals would also be checked against the other fund's activities.
  */
 function checkSegregated(schemes: Scheme[]) {
-  for (const state of schemes.filter((s) => s.target && !s.problem && segregated(s))) {
+  const wrongAsset = new Set<Scheme>();
+  for (const state of schemes.filter((s) => s.target && segregated(s))) {
     const other = schemes.find((s) => s.target && !segregated(s) && confirmedFund(s) === confirmedFund(state));
     if (other) {
+      wrongAsset.add(state);
+      if (state.problem) continue;
       state.problem = `This segregated portfolio is confirmed as the same Wealthfolio asset as ${other.scheme.scheme}, so its transactions are left out. Choose Change on its fund and confirm the segregated portfolio's own fund: search its ISIN or AMFI scheme code.`;
       state.problemKind = "scheme";
     }
   }
+  return wrongAsset;
 }
 
 const SEGREGATION_NOTE =
