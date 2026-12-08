@@ -1496,6 +1496,20 @@ describe("mergers", () => {
     assert.equal(otherDay.transactions.length, 1);
   });
 
+  test("an unmatched merger reversal with more units holds a conversion through its outgoing leg, and one with fewer through its incoming leg", () => {
+    // A positive "Merger - Reversed" that casparser 1.4.1 read as a purchase, and a negative
+    // "Switch In Merger - Reversal" it read as a reversal: neither was a merger leg to it.
+    const puts = tx(out.date, "REVERSAL", "999.00", "100.000", null, { description: "Merger - Reversed" });
+    const takes = tx(out.date, "REVERSAL", "-999.00", "-50.000", null, { description: "Switch In Merger - Reversal" });
+    for (const data of [statement(scheme("A", [out, puts]), scheme("B", [into])), statement(scheme("A", [out]), scheme("B", [into, takes]))]) {
+      const mapping = map(data);
+      assert.deepEqual(mapping.transactions, []);
+      for (const leg of [out, into]) {
+        assert.match(mapping.warnings.find((w) => w.rows.includes(leg)).message, /could affect this conversion/);
+      }
+    }
+  });
+
   test("an unmatched reversal naming a merger holds both same-day legs when it could undo one", () => {
     const undone = tx(out.date, "REVERSAL", "-1000.00", "-50.000", null, { description: "Merger - Reversed" });
     const matching = map(statement(scheme("A", [out]), scheme("B", [undone, into])));
