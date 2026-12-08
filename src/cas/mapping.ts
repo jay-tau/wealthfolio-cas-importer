@@ -316,7 +316,8 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
       warn([], problem);
       for (const entry of entries) {
         if (entry.attached) continue;
-        const earlier = target && earlierReversalNote(entry, target, ids.get(state)![entry.index], input);
+        // A segregated portfolio confirmed as its main fund's asset would be compared with that fund's activities.
+        const earlier = target && state.problemKind !== "scheme" && earlierReversalNote(entry, target, ids.get(state)![entry.index], input);
         if (earlier) warn([entry.row, ...entry.charges], earlier);
         counted.push({ entry, leftOut: { kind: state.problemKind ?? "scheme", reason: problem } });
       }
@@ -544,9 +545,10 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     const namesSale = /redemption|units extinguished/i.test(description);
     const namesPurchase = /purchase|\bsip\b|from your bank/i.test(description);
     const namesTrade = restores ? namesSale : namesPurchase;
-    const transmission = /(?:^\s*|\bpurchase[\s-]+)transmission\b/i.test(description);
-    // "Purchase Transmission In" is a transmission, and "Redemption of Bonus Units" is a sale.
-    if (transmission || (!switched && !namesTrade && /\b(?:bonus|transmission|segregat\w*)\b/i.test(description))) {
+    // casparser 1.5.0 types any row that mentions transmission as one, and a credit that mentions
+    // bonus units or a segregated portfolio, unless it's a switch, as one of those: a reversal that
+    // names them undoes a unit movement, not a trade. A redemption of such units is a sale.
+    if (/transmission/i.test(description) || (!restores && !switched && /bonus|segregat/i.test(description))) {
       reversal.problem = "This reversal of a unit movement isn't imported. Check both rows against the PDF.";
       continue;
     }

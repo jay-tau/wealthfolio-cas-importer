@@ -989,6 +989,8 @@ describe("reversals", () => {
       [reversal, "REVERSAL"],
       [putBack, "PURCHASE"],
       [{ ...putBack, type: "BONUS", description: "Bonus" }, "PURCHASE"],
+      [{ ...putBack, description: "SIP Instalment-Reversed" }, "PURCHASE_SIP"],
+      [{ ...putBack, description: "Segregated Portfolio credit-Reversed" }, "SEGREGATION"],
       [{ ...putBack, type: "TRANSMISSION_IN", description: "Transmission In" }, "PURCHASE"],
       [{ ...bounced, type: "TRANSMISSION_OUT", description: "Transmission Out" }, "REDEMPTION"],
     ]) {
@@ -1030,13 +1032,42 @@ describe("reversals", () => {
     }
   });
 
-  test("a bonus or transmission reversal never cancels an equal paid trade", () => {
-    for (const description of ["Bonus Reversal", "Transmission In Reversal", "Purchase Transmission In-Reversed", "Reversal of Purchase Transmission In"]) {
+  test("a bonus, transmission or segregated credit reversal never cancels an equal paid trade", () => {
+    const movement = "This reversal of a unit movement isn't imported. Check both rows against the PDF.";
+    // casparser 1.5.0 types a credit that mentions bonus units or a segregated portfolio, and any row
+    // that mentions transmission, as that movement, whatever trade words it also has.
+    for (const description of [
+      "Bonus Reversal", "SIP Bonus Reversal", "Purchase - Bonus Units - Reversed", "Creation of units - Segregated Portfolio-Reversed",
+      "Transmission In Reversal", "Purchase Transmission In-Reversed", "Reversal of Purchase Transmission In",
+    ]) {
       const undone = { ...reversal, description };
       const mapping = map(statement(scheme("A", [purchase, undone])));
-      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[purchase]]);
-      assert.deepEqual(summary(mapping).warnings, ["This reversal of a unit movement isn't imported. Check both rows against the PDF."]);
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[purchase]], description);
+      assert.deepEqual(summary(mapping).warnings, [movement], description);
     }
+    const undone = { ...putBack, description: "Redemption Transmission Out - Reversed" };
+    const mapping = map(statement(scheme("A", [extinguished, undone], { open: "171.447" })));
+    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]]);
+    assert.deepEqual(summary(mapping).warnings, [movement]);
+  });
+
+  test("a reversal that names no trade undoes a switch too, or neither when both could be it", () => {
+    const switchIn = { ...purchase, type: "SWITCH_IN", description: "Switch In - From Fictiva Liquid Fund" };
+    const undone = { ...reversal, description: "Reversal" };
+    const mapping = map(statement(scheme("A", [switchIn, undone])));
+    assert.deepEqual(mapping.transactions, []);
+    assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [[[switchIn, undone], "The statement reverses this switch in, so neither row is imported."]]);
+    const both = map(statement(scheme("A", [purchase, switchIn, undone])));
+    assert.equal(both.transactions.length, 2);
+    assert.match(summary(both).warnings[0], /^2 trades in the statement could be the one this reverses/);
+  });
+
+  test("an equal charge follows each of two equal SIP purchases, one of which casparser 1.5.0 retypes", () => {
+    const sip = { ...restored, type: "PURCHASE_SIP", description: "Systematic Investment" };
+    const retyped = { ...restored, type: "REVERSAL", description: "SIP Purchase-Reversed" };
+    const first = charge(restored.date, "STAMP_DUTY_TAX", "0.25");
+    const mapping = map(statement(scheme("A", [sip, first, retyped, { ...first }])));
+    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[sip, first]]);
   });
 
   test("a reversed sale of bonus units cancels the paid redemption", () => {
@@ -1696,6 +1727,16 @@ describe("segregated portfolios", () => {
     `This segregated portfolio is confirmed as the same Wealthfolio asset as ${main}, so its transactions are left out. Choose Change on its fund and confirm the segregated portfolio's own fund: search its ISIN or AMFI scheme code.`;
   /** A made-up name as printed, in upper case and in lower case. */
   const cases = (name) => [name, name.toUpperCase(), name.toLowerCase()];
+
+  test("a reversal in a segregated portfolio left out as its main fund's asset isn't compared with that fund's activities", () => {
+    const undone = tx("2024-09-25", "REVERSAL", "30.00", "50.000", "0.6000", { description: "Payment - Units Extinguished-Reversed" });
+    const mapping = map(pair([bought], [credit(), payout, undone]), {
+      target: (folio, s) => ({ ...input().target(folio, s), asset: { ...input().target(folio, s).asset, symbol: "INF-M" } }),
+      alreadyImported: () => true,
+    });
+    assert.ok(mapping.warnings.some((w) => w.message === confirmedAs(MAIN)));
+    assert.ok(mapping.warnings.every((w) => !/earlier import|matching this reversal/.test(w.message)));
+  });
 
   test("units credited are a purchase of the segregated portfolio's own fund with a zero total and no cash", () => {
     const mapping = map(pair([bought], [credit()]));
