@@ -2027,28 +2027,33 @@ test("Review identifies both transactions in a reversal pair while the opening u
   assert.match(text, /10 Oct 2023 · SIP Purchase · ₹500 and 13 Oct 2023 · SIP Purchase Reversed · ₹500/);
 });
 
-test("Review shows each matched switch reversal with its own switch and amounts", async () => {
-  const { run } = setup({ entries: [], change(data) {
+test("Review shows each matched switch reversal with its own switch, amounts and folio when needed", async () => {
+  const { run, data } = setup({ entries: [], change(data) {
     const [folio] = data.folios;
     const fund = folio.schemes.find((s) => s.scheme.includes("Liquid"));
     const row = (date, type, amount, units, description) => ({
       ...fund.transactions[0], date, type, amount, units, description, nav: "100", balance: null,
     });
-    folio.schemes = [{ ...fund, open: "0", close: "10", close_calculated: "10", transactions: [
+    const section = { ...fund, open: "0", close: "10", close_calculated: "10", transactions: [
       row("2024-01-31", "PURCHASE", "1000", "10", "Purchase"),
       row("2024-02-01", "SWITCH_OUT", "-200", "-2", "Switch Out"),
       row("2024-02-01", "SWITCH_OUT", "-300", "-3", "Switch Out"),
       row("2024-02-03", "REVERSAL", "200", "2", "Switch Out Reversed"),
       row("2024-02-03", "REVERSAL", "300", "3", "Switch Out Reversed"),
-    ] }];
-    data.folios = [folio];
+    ] };
+    const [opening, switchOut, , reversal] = section.transactions;
+    folio.schemes = [section];
+    const other = structuredClone({ ...section, transactions: [opening, switchOut, reversal] });
+    data.folios = [folio, { ...folio, folio: "22222222", schemes: [other] }];
     return data;
   } });
   await run.flush();
   const [fund] = find(run, "NotIncludedDetailed").leftOut;
+  const [first, second] = data.folios.map((folio) => folio.folio);
   assert.deepEqual(fund.lines.map((line) => line.when), [
-    "1 Feb 2024 · Switch Out · ₹200 and 3 Feb 2024 · Switch Out Reversed · ₹200",
+    `1 Feb 2024 · Switch Out · ₹200 · folio ${first} and 3 Feb 2024 · Switch Out Reversed · ₹200 · folio ${first}`,
     "1 Feb 2024 · Switch Out · ₹300 and 3 Feb 2024 · Switch Out Reversed · ₹300",
+    `1 Feb 2024 · Switch Out · ₹200 · folio ${second} and 3 Feb 2024 · Switch Out Reversed · ₹200 · folio ${second}`,
   ]);
   assert.ok(fund.lines.every((line) => line.reason.includes("Check in the PDF that the reversal undoes this switch out")));
 });
