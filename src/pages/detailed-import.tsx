@@ -4,7 +4,7 @@ import { Alert, AlertDescription, AlertTitle, Badge, Button, Spinner } from "@we
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EntryFacts, readEntryFacts, recheckEntries, recheckLink, reuseBankEntry, type StaleEntry } from "../cas/bank-entries";
 import { abs, add, cmp, dec, type Dec, format, isZero, mul, neg, sub } from "../cas/decimal";
-import { type Mapping, mapStatement } from "../cas/mapping";
+import { type Mapping, mapStatement, type RowOutcome } from "../cas/mapping";
 import { type Approved, checkBankEntries, checkParts, checkRows, createdId, PLAN_BUG, PlanBug } from "../cas/plan-checks";
 import {
   bankCandidates,
@@ -1185,10 +1185,10 @@ export function DetailedImport({
   /** " (1 of 2)" after a movement, for a row with a place. */
   const marker = (place: ReturnType<typeof placeOf>) => (place ? ` (${place.n} of ${place.of})` : "");
   const rowWhen = (row: CasTransaction) => `${longDate(row.date)} · ${readableName(row.description).trim() || row.type}${marker(placeOf(row))}`;
+  const rowDetails = (row: CasTransaction) => [rowWhen(row), amountOf(row)].filter(Boolean).join(" · ");
   const blockedWarnings = blockedRowWarnings(shownWarnings);
   const blockedNotes = distinctNotes(blockedWarnings, (w, detail) => {
-    const details = list(w.rows.filter((row) => !row.type.endsWith("_TAX"))
-      .map((row) => [rowWhen(row), amountOf(row)].filter(Boolean).join(" · ")));
+    const details = list(w.rows.filter((row) => !row.type.endsWith("_TAX")).map(rowDetails));
     const name = detail === "scheme" ? w.scheme : fundNameOf(fundKey(w.section));
     const code = detail === "scheme" ? w.section.isin || `${w.section.rta} ${w.section.rta_code}` : undefined;
     const label = detail ? ` (${[w.amc, code].filter(Boolean).join(" · ")})` : "";
@@ -1211,16 +1211,18 @@ export function DetailedImport({
     }
     return folios;
   }, [equals, items, answers, matched, fundChoices]);
+  /** Whether another folio has the same fund and a row with this movement, day and amount. */
+  const inTwoFolios = (row: CasTransaction) => (equalFolios.get(row)?.size ?? 0) > 1;
   /**
-   * Each fund's transactions left out for a reason of their own, a line for each reason, with each
-   * row's place among equal ones. Those left out because Wealthfolio has the same activities, perhaps
-   * entered by hand, share a line by kind, statement day and activity IDs. A gift's two sides count
-   * once.
+   * Each fund's transactions left out for a reason of their own, with each reversal pair on its own
+   * line and each row's place among equal ones. Those left out because Wealthfolio has the same
+   * activities, perhaps entered by hand, share a line by kind, day and activity IDs. A gift's two
+   * sides count once.
    */
   const leftOutFunds: LeftOutFund[] = (() => {
     if (!counts) return [];
     type Line = { whens: string[]; reason: string; entered?: HandEntry; transactions: Set<PlannedTransaction> };
-    const byFund = new Map<string, Omit<LeftOutFund, "label" | "lines"> & { reasons: Map<string, Line> }>();
+    const byFund = new Map<string, Omit<LeftOutFund, "label" | "lines"> & { reasons: Map<string | NonNullable<RowOutcome["leftOut"]>, Line> }>();
     for (const { row, reason } of counts.leftOut) {
       const key = fundKey(row.scheme);
       const fund = byFund.get(key) ?? {
@@ -1231,9 +1233,12 @@ export function DetailedImport({
       };
       const t = row.transaction && planned.get(row.transaction);
       const entered = t?.handEntry;
-      const by = JSON.stringify(entered ? [entered.kind, row.row.date, [...entered.ids].sort()] : [reason]);
+      // The mapper gives both rows in a reversal pair the same reason object.
+      const pair = row.leftOut?.kind === "reversal" ? row.leftOut : undefined;
+      const by = pair ?? JSON.stringify(entered ? [entered.kind, row.row.date, [...entered.ids].sort()] : [reason]);
       const line = fund.reasons.get(by) ?? { whens: [], reason, entered, transactions: new Set() };
-      line.whens.push(rowWhen(row.row));
+      const folio = pair && inTwoFolios(row.row) ? ` · folio ${row.folio.folio}` : "";
+      line.whens.push(pair ? `${rowDetails(row.row)}${folio}` : rowWhen(row.row));
       if (t?.handEntry) line.transactions.add(t);
       fund.reasons.set(by, line);
       byFund.set(key, fund);
@@ -1248,11 +1253,6 @@ export function DetailedImport({
       })),
     }));
   })();
-  /**
-   * Whether a statement row's fund, as the screen names it, has a row with its movement, day and
-   * amount in another folio, whatever the answers: then the row needs its folio named too.
-   */
-  const inTwoFolios = (row: CasTransaction) => (equalFolios.get(row)?.size ?? 0) > 1;
   /** How a statement row is told from equal ones: its place, and whether to name its folio. */
   const whichRow = (row: CasTransaction) => ({ place: marker(placeOf(row)), folio: inTwoFolios(row) });
   /** A transaction's fund as the screen names it, with its folio when that fund has an equal row in another. */

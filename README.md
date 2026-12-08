@@ -209,10 +209,10 @@ Review leaves out bonus units and units received or passed on by transmission. I
 match a reversal to one earlier purchase, redemption or switch by units and amount, it leaves out
 both rows. If a merger reversal matches one half of a conversion, Review also leaves out the other
 half. Check reversals by hand when there's no unique match, when they move units in the same
-direction as the named trade or switch, or when they reverse a bonus allotment, transmission
-or segregated credit. If an earlier import saved a trade for a reversal, follow the warning about
-removing it and any related cash. Unlink a linked transfer before deleting either side and keep any
-row from your bank statement.
+direction as the named trade or switch, or when they reverse a bonus allotment, transmission,
+segregated credit or reinvested dividend. If an earlier import saved a trade for a reversal, follow
+the warning about removing it and any related cash. Unlink a linked transfer before deleting either
+side and keep any row from your bank statement.
 
 casparser lists each charge on a row of its own after its transaction, without linking the two, so
 a charge goes with the one transaction of its fund and folio on its day that it can belong to:

@@ -560,6 +560,10 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     const namesTrade = namesSale || namesPurchase;
     const merger = namesSwitch ? /merger/i.test(description) : !namesTrade && /\bmerger\b/i.test(description);
     const switched = namesSwitch || merger;
+    if (!switched && !namesTrade && /reinvest/i.test(description) && /\b(?:idcw|dividend)\b|\bdiv\./i.test(description)) {
+      reversal.problem = "This reversal of a reinvested dividend isn't imported. Check the dividend and its reversal against the PDF.";
+      continue;
+    }
     const directionWords = namesSwitch
       ? /\b(?:switch|s\s*t\s*p|systematic\s+transfer(?:\s+plan)?)[\s-]+(in|out)\b/i
       : /\bmerger[\s-]+(in|out)\b/i;
@@ -870,10 +874,11 @@ const REVERSED_WORDS: Partial<Record<TransactionType, string>> = {
 function reversalMessage(original: Entry, input: MappingInput) {
   // As printed, and as Wealthfolio has it.
   const what = REVERSED_WORDS[original.row.type] ?? "purchase";
-  // A lookalike switch on this statement is paired when the one reversed is on an earlier one.
-  const switched = original.row.type === "SWITCH_IN" || original.row.type === "SWITCH_OUT";
-  const check = switched ? ` Check in the PDF that the reversal undoes this ${what}, as the one it undoes can be on an earlier statement.` : "";
-  const omitted = `The statement reverses this ${what}, so neither row is imported.${check}`;
+  // A single match by figures can be a lookalike for a trade on an earlier statement.
+  const verify = original.row.type === "REDEMPTION" || original.row.type === "SWITCH_IN" || original.row.type === "SWITCH_OUT";
+  const omitted = verify
+    ? `This ${what} matches the reversal by units and amount, so neither row is imported. Check in the PDF that the reversal undoes this ${what}. It may undo a trade on an earlier statement.`
+    : `The statement reverses this ${what}, so neither row is imported.`;
   if (original.row.type === "SWITCH_IN_MERGER" || original.row.type === "SWITCH_OUT_MERGER") {
     return `${omitted} ${MERGER_REVERSAL_NOTE}`;
   }
