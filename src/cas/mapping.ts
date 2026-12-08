@@ -616,7 +616,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
       continue;
     }
     // A bounced payment casparser types as a redemption has no kind, but a credit can undo it too.
-    const bounce = restores && state.entries.find((entry) => entry.bounce && matches(entry));
+    const bounce = restores && !switched && state.entries.find((entry) => entry.bounce && matches(entry));
     if (bounce) {
       reversal.problem = `An earlier bounced payment ${reversalLabel(bounce.row)} has opposite units and amount, so this row isn't imported. Check it, the bounced purchase and any redemption it may undo against the PDF before reconciling the affected trades and cash in Wealthfolio.`;
       for (const sale of candidates) {

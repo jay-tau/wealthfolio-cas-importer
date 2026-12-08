@@ -1204,6 +1204,16 @@ describe("reversals", () => {
     assert.deepEqual(plain.warnings.map((w) => w.rows), [[sale, credit]]);
   });
 
+  test("a switch-out reversal still matches its switch when an equal bounced payment precedes it", () => {
+    const switchOut = tx("2023-10-02", "SWITCH_OUT", "-500.00", "-10.000", "50.0000", { description: "S T P (Systematic Transfer Plan) Out" });
+    const bounce = tx("2023-10-09", "REDEMPTION", "-500.00", "-10.000", "50.0000", { description: "Account Closed OR Transferred" });
+    const undone = tx("2023-10-12", "REVERSAL", "500.00", "10.000", "50.0000", { description: "S T P (Systematic Transfer Plan) Out - Reversal" });
+    const mapping = map(statement(scheme("A", [switchOut, bounce, undone], { open: "20.000" })));
+    assert.deepEqual(mapping.transactions, []);
+    assert.deepEqual(mapping.warnings.map((w) => w.rows), [[bounce], [switchOut, undone]]);
+    assert.equal(mapping.warnings[1].message, verifyPair("switch out"));
+  });
+
   test("an IDCW reinvestment reversal leaves an equal switch alone", () => {
     const dividend = { ...purchase, type: "DIVIDEND_REINVEST", description: "IDCW Reinvestment @ Rs.1.00 per unit", dividend_rate: "1" };
     const switchIn = { ...purchase, type: "SWITCH_IN", description: "Switch In" };
