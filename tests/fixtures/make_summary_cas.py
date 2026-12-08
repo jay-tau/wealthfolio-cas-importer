@@ -39,12 +39,12 @@ parsers read (parsers/cams_summary.py, _investor.py, detect.py):
     "<CODE>-<scheme name>", Cost Value (blank when unknown), Unit Balance,
     NAV Date, NAV, Market Value, Registrar. Folio, ISIN, Scheme, NAV Date and
     Registrar are left-aligned at their label's left edge; Cost, Balance,
-    NAV and Market Value are right-aligned on their label's right edge, and
-    every glyph midpoint must fall within 42 pt of that edge. At 7 pt
-    Helvetica that holds 99,99,999.99. casparser 1.4.1 dropped the leading
-    digit of an amount of a crore or more (in the Cost column appending it
-    to the scheme name); 1.5.0 places a number by its last glyph and reads
-    it whole (casparser#160). A scheme name must end before Cost.right - 42.
+    NAV and Market Value are right-aligned on their label's right edge.
+    casparser 1.4.1 assigned each glyph by its midpoint, so a number wider
+    than the 42 pt zone lost its leading digits. At 7 pt Helvetica that zone
+    holds 99,99,999.99. casparser 1.5.0 assigns each run of numeric glyphs by
+    its last glyph, so a wider number can read whole (casparser#160).
+    A scheme name must end before Cost.right - 42.
     A folio whose "/N" crosses into the ISIN zone (ISIN.left - 3) comes back
     without its "/N";
   * a scheme name too wide for its column wraps onto the line below, which

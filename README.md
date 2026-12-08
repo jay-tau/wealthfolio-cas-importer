@@ -200,21 +200,31 @@ difference. Check its rows against the PDF and add or correct the missing ones i
 
 A purchase costs the statement's units × NAV plus stamp duty; a redemption pays units × NAV less
 STT and TDS. casparser says some older CAMS and KFintech layouts print no NAV column. casparser
-1.5.0 derives those NAVs as amount ÷ units, rounded to 4 places, and marks them as derived, but the
-add-on doesn't read that mark yet and uses them as printed. The price can differ from the fund's NAV for that day; for a fund priced by
-hand, it also becomes the fund's price for that day. The add-on can't tell whether the amount used
-to derive a NAV includes that day's charges, and treats it as before them.
+1.5.0 derives those NAVs as amount ÷ units, rounded to 4 places, and marks them as derived. The
+add-on still uses these values the same way as printed NAVs. The price can differ from the fund's NAV
+for that day. For a fund priced by hand, it also becomes the fund's price for that day. The add-on
+treats the amount used to derive a NAV as the amount before charges.
+
+Review leaves out bonus units and units received or passed on by transmission. If the add-on can
+match a reversal to one earlier purchase, redemption or switch by units and amount, it leaves out
+both rows. If a merger reversal matches one half of a conversion, Review also leaves out the other
+half. A reversal with no unique match, or a reversal of a bonus allotment, transmission or
+segregated credit, needs manual review. If an earlier import saved a trade for a reversal, follow the
+warning about removing it and any related cash. Unlink a linked transfer before deleting either
+side and keep any row from your bank statement.
 
 casparser lists each charge on a row of its own after its transaction, without linking the two, so
 a charge goes with the one transaction of its fund and folio on its day that it can belong to:
 stamp duty with a purchase, a switch in or a reinvested dividend; STT with a redemption or a switch
-out; TDS with a redemption, a switch out or a dividend. A gift, a segregated portfolio's credit, a
-reversal or a row casparser couldn't read on that day counts for every kind too, and a gift or
-credit with a charge on its day is left out. With more than one, the add-on can't tell which, and
-leaves them all out, unless none is a reversal or a row casparser couldn't read, they're equal, with
-the same type, units and amount, and the day has one charge of that kind for each, all for the same
-positive amount. Then each gets one, in the statement's order; any pairing would import the same
-activities.
+out; TDS with a redemption, a switch out or a dividend. Bonus units and units received by
+transmission can also be candidates for stamp duty. Units passed on by transmission can be
+candidates for STT or TDS. When casparser 1.4.1 would have read a reversal as a trade, it can take
+that trade's charges. Other reversals, gifts, segregated credits and unreadable rows can be
+candidates for any charge. A gift or segregated credit with a charge on its day is left out.
+With more than one candidate, the add-on leaves them out unless casparser 1.4.1 would have read
+them as the same type that can create an activity, they have the same units and amount, and the day has one
+charge of that kind for each, all for the same positive amount. Then each gets one, in the
+statement's order.
 
 An activity also keeps each of its charges as a tax line labelled "Stamp duty", "STT" or "TDS". The
 lines add up to its tax, and the activity's details list them under it; they change no figure.
@@ -228,8 +238,9 @@ save. Removing the last line keeps the total, which can be typed again.
 
 Importing the same statement again, or an overlapping one, adds only what's new. Each activity
 carries an ID made from its statement row: a hash of the folio number, the date, the units and the
-amount, numbered when equal transaction rows repeat. Charge and unsupported rows don't advance
-that count. The fund isn't part of it, since one statement can omit a fund's ISIN or print another
+amount, numbered when equal transaction rows repeat. That count keeps the positions of rows
+casparser 1.4.1 read as trades and now reads as bonus units, transmission or reversals. The fund
+isn't part of it, since one statement can omit a fund's ISIN or print another
 registrar code than another, and neither is the fund house, whose name changes when it's renamed.
 Two funds' equal rows in one folio, or two fund houses' folios with the same number and equal rows,
 are told apart by their order alone; another order can swap which equal activity each matches.
@@ -513,10 +524,10 @@ Review screen shows, in this order:
   this section also shows when the holdings read for a demat account or for mutual fund folios held
   outside demat don't add up to the value read from the summary page. It gives the summary value, the
   holdings total and the difference, even when no holdings were found. Check the PDF for missing or
-  misread holdings, including types the add-on can't read. For example, casparser 1.5.0 leaves out a
-  CDSL fund line printed without an ISIN when the statement's list of schemes doesn't give one for
-  its scheme code, since the add-on doesn't ship casparser's ISIN database. casparser warns about
-  such an account too; that warning isn't repeated.
+  misread holdings, including types the add-on can't read. casparser 1.5.0 can rejoin a CDSL ISIN
+  wrapped at a soft hyphen. If an ISIN is missing from the units table, casparser looks for it in
+  the folio details. Without a match, it leaves the holding out because the add-on omits casparser's
+  ISIN database. Review shows each account mismatch once.
 
   To allow for rounding, the check adds up half the last decimal place of each value, including the
   summary value, with a minimum of half a paisa each. A zero without decimal places gets half a
@@ -631,8 +642,8 @@ prices you enter, not from market data:
   Statements print no scheme code, so its symbol comes from the printed name, without the words
   every scheme name repeats: "NPS TRUST- A/C SBI PENSION FUNDS PRIVATE LIMITED SCHEME E - TIER I" is
   `NPS-SBI-E-TIER-I`. Its name is the printed one, with control characters as spaces. casparser
-  1.5.0 returns NPS holdings for CDSL statements only. An NPS account goes by its PRAN as printed (masked), or by the investor when
-  none is printed.
+  1.5.0 returns NPS holdings for CDSL statements only. An NPS account goes by its PRAN as printed
+  (masked), or by the investor when none is printed.
 - After saving, the add-on keeps the statement's details on the asset's metadata: as printed under
   `casStatement` (a fund's or share's name, ISIN, registrar and scheme code, as printed), and for a
   bond asset, the ISIN, maturity date, coupon rate, face value and
@@ -648,10 +659,10 @@ from fund houses merging, is still imported, but what its imports add isn't shar
 folio's imports from depository statements.
 
 A summary statement's fund whose units × NAV don't give its value, to the paisa plus the units'
-and NAV's rounding, is left out as possibly misread, and so is one with units but no NAV, or a value but no
-units. casparser 1.5.0 reads a cell it can't read, such as "N.A.", as 0, without a warning. Check such
-a line against the PDF. You still confirm its asset, so the import can leave that fund's holding in the folio's account
-as it is: its units, cost and price, and what earlier imports added. Without such a holding, the
+and NAV's rounding, is left out as possibly misread. So is a fund with units and no NAV or a value
+and no units. casparser 1.5.0 still reads a cell it can't read, such as "N.A.", as 0 without a warning.
+Check the line against the PDF. You still confirm its asset so the import can preserve the fund's
+existing units, cost, price and earlier import records in the folio's account. Without such a holding, the
 fund isn't added, even from another folio's line. This holds in the account the line's folio goes to;
 another account gets the fund's units from the folios that go to it. Its units on the statement are
 unknown, so it isn't compared with an account that tracks transactions.
@@ -1150,10 +1161,11 @@ beyond casparser's tolerance. The add-on holds them by default too.
   for import.
 
 All three rule counts are zero for summary and depository statements. A positive rule count fails
-its slot and prints as `rules.duplicateRowIds 0 -> 1`. Comparison with a baseline written before
-these counts fails with `error: BaselineInvalid`. To refresh it, use the same manifest, statements
-and password files for both runs. Compare on the last commit before these counts were added. If the
-comparison passes, switch to the commit that adds the counts and run `--update-baseline` once.
+its slot and prints as `rules.duplicateRowIds 0 -> 1`. A baseline must have the current count keys,
+including `warnings.account` for casparser 1.5.0's CDSL account warnings. Comparison with an older
+baseline fails with `error: BaselineInvalid`. To refresh it, use the same manifest, statements and
+password files for both runs. Compare on the last commit that accepts the old baseline. If the
+comparison passes, switch to the new commit and run `--update-baseline` once.
 
 `--update-baseline` replaces the baseline only when every statement passes. Only comparison mode
 checks ordinary counts against the old baseline. If a slot fails, the update reports

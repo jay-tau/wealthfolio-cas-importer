@@ -18,11 +18,9 @@ class _Db:
     def batch_isin_lookup(self, isins):
         return {}
 
-    # casparser 1.5.0 looks up a CDSL fund line printed without an ISIN, whose scheme code the
-    # statement's scheme list doesn't give one for, by its scheme code and name. It reads ValueError
-    # as no match and leaves the line out; the add-on's account totals check (#338) then flags it.
+    # With no ISIN database, the CDSL lookup by scheme code has no matches.
     def run_query(self, sql, params=None):
-        raise ValueError("no ISIN database in the add-on")
+        return []
 
     # Only casparser's capital gains report asks for this; the add-on doesn't use it.
     def nav_lookup(self, isin):

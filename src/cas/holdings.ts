@@ -122,8 +122,7 @@ const HALF = dec("0.5");
 /**
  * Why a summary statement's line may have been misread, or undefined when its units × NAV give its
  * value to the paisa plus the units' and NAV's rounding, or it has neither units nor value. casparser
- * reads a cell it can't read as 0, and a number too wide for its column without its leading
- * digits, without a warning.
+ * reads a cell it can't read as 0 without a warning.
  */
 function misread(h: StatementHolding) {
   if (!positive(h.units)) return positive(h.value) ? `It has no units but a value of ${rupees(h.value)}` : undefined;
@@ -242,11 +241,10 @@ const printed = (details: Record<string, string | null | undefined>) =>
   Object.fromEntries(Object.entries(details).filter((e): e is [string, string] => typeof e[1] === "string" && e[1].trim() !== ""));
 
 /**
- * A CDSL statement prints a folio's fund as "<scheme code> - <scheme name>", and casparser keeps
- * the code, which it finds with the same pattern. "FMCDG - Fictiva Midcap Fund - Direct Plan -
- * Growth" → "Fictiva Midcap Fund - Direct Plan - Growth".
+ * casparser keeps the printed scheme code. It allows hyphens inside the code when spaces mark
+ * the separator before the scheme name, as in "FMCDG-1 - Fictiva Midcap Fund".
  */
-const withoutSchemeCode = (name: string) => name.replace(/^\s*[A-Z0-9]+\s*-\s*/, "") || name;
+const withoutSchemeCode = (name: string) => name.replace(/^\s*(?:[A-Z0-9]+(?:-[A-Z0-9]+)*\s+-\s+|[A-Z0-9]+\s*-\s*)/, "") || name;
 
 /** A fund house's short name ending in "MF", and the separator after it: U+0002 or "-", with any spaces around it. */
 const SHORT_NAME = /^\s*[^\s#\x02-][^#\x02-]*?MF\s*[\x02-]\s*/;

@@ -2359,7 +2359,7 @@ test("marks a CDSL statement's CDSL demat fund printed as long as a cut name, wh
   }
 });
 
-test("CDSL folio scheme codes can contain digits and leave the rest of the name intact", async () => {
+test("CDSL folio scheme codes can contain digits and hyphens and leave the rest of the name intact", async () => {
   const data = await fixture("made-up-cdsl");
   const folio = data.accounts.find((a) => a.type === "Mutual Fund Folios");
   const fund = folio.mutual_funds[0];
@@ -2367,6 +2367,7 @@ test("CDSL folio scheme codes can contain digits and leave the rest of the name 
   folio.mutual_funds = [fund];
   for (const [printed, expected] of [
     ["  AB12\t- Fictiva Multi-Asset Fund - Direct Plan - Growth", "Fictiva Multi-Asset Fund - Direct Plan - Growth"],
+    ["AB12-CD3-E4 - Fictiva Multi-Asset Fund - Direct Plan - Growth", "Fictiva Multi-Asset Fund - Direct Plan - Growth"],
     ["123-Fictiva Midcap Fund", "Fictiva Midcap Fund"],
     ["Fictiva Multi-Asset Fund - Direct Plan - Growth", "Fictiva Multi-Asset Fund - Direct Plan - Growth"],
     ["AB12 - ", "AB12 -"],

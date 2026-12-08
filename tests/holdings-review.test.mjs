@@ -957,6 +957,20 @@ test("leaving funds or a folio out of the save neither adds an account's gap nor
   }
 });
 
+test("holdings Review allows rounding on an account that casparser warns about", async () => {
+  const statement = JSON.parse(await readFile("tests/fixtures/made-up-cdsl.json", "utf8"));
+  const folios = statement.accounts.find((a) => a.type === "Mutual Fund Folios");
+  // Five two-place values (the four holdings and the balance) could differ by up to ₹0.025.
+  folios.balance = "319411.58";
+  statement.parse_warnings = ["Mutual Fund Folios (Mutual Fund Folios): parsed holdings value 319411.56 does not match statement balance 319411.58"];
+  const { readHoldings } = await server.ssrLoadModule("/src/cas/holdings.ts");
+  const holdings = readHoldings(statement);
+  const { run, props } = setup(holdings.sources, false);
+  Object.assign(props, { statement, holdings });
+  await run.flush();
+  assert.deepEqual(statementWarnings(run), []);
+});
+
 test("a misread line's warning on a holding's question names the accounts that line goes to, if the holding's other saved places go elsewhere", async () => {
   const { run, units, misread, saveTo, shown } = await liquidMisread();
   await run.flush();

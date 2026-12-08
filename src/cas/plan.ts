@@ -282,6 +282,7 @@ export function indexActivities(existing: ActivityDetails[], funds: FundRefs) {
     has: (row: ActivityImport) =>
       (!!row.sourceRecordId && records.has(recordKey(row.accountId, row.sourceRecordId))) ||
       cashIdentities(row).some(({ key }) => index.has(key)),
+    hasRecord: (accountId: string, id: string) => records.has(recordKey(accountId, id)),
     index,
     records,
   };

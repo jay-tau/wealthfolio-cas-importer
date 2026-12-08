@@ -712,12 +712,14 @@ export function DetailedImport({
     const opening = openingUnits(data, target, existing, funds, timeZone);
     const covered = new Set(opening.filter(sameUnits).flatMap((f) => f.schemes));
     const entered = giftEntries(existing, funds, timeZone);
+    const activities = indexActivities(existing, funds);
     const mapping = mapStatement(data, {
       target: (folio, scheme) => {
         const t = target(folio, scheme);
         return t && { ...t, openingCovered: covered.has(scheme), importUnbalanced: importsUnbalanced(schemeKey(scheme)) };
       },
-      alreadyImported: indexActivities(existing, funds).has,
+      alreadyImported: activities.has,
+      hasRecord: activities.hasRecord,
       entered: (row) => entered(row).length > 0,
     });
     const rows = rowsOf(mapping);

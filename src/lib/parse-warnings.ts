@@ -7,7 +7,7 @@ import { fundName, readableName } from "./fund-name.ts";
 import { longDate, STATEMENT_WORDS, units } from "./review-format.ts";
 
 // casparser's `parse_warnings`, read from their text and said in the Review screen's words. casparser
-// 1.5.0 words six kinds; any other, such as a new one in a later casparser, keeps its own text so it
+// 1.5.0 uses six message formats. Any other, such as a new one in a later casparser, keeps its text so it
 // can be reported.
 
 /** A scheme as a warning names it: its name as printed, and its registrar's scheme code. */
@@ -124,11 +124,7 @@ export interface WarningContext {
    * about, as Wealthfolio has all their transactions: their closing balances are warned about, once.
    */
   unasked?: readonly CasScheme[];
-  /**
-   * The holdings Review screen checks each NSDL or CDSL account's holdings against its summary value
-   * itself, allowing for each amount's rounding (`gapLine`): casparser's warning about an account isn't
-   * repeated.
-   */
+  /** Prefer the depository Review screen's account check, which allows for each amount's rounding. */
   checksAccounts?: boolean;
 }
 

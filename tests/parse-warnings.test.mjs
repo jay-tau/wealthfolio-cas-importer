@@ -1,4 +1,4 @@
-// casparser's warnings on the Review screen, in plain words: casparser 1.5.0's six kinds, read from
+// casparser's warnings on the Review screen, in plain words: casparser 1.5.0's six message formats, read from
 // its text as it writes them under the add-on's Pyodide, and any other kept to copy and report.
 // Made-up funds and numbers.
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ const listed = new Map([[fundKey(flexi), "Fictiva Flexi Cap Fund"], [fundKey(liq
 const nameOf = (key) => listed.get(key);
 const lines = (warnings, context = {}) => warningLines(warnings, { statement, nameOf, ...context }).map((l) => (l.message === undefined ? l.text : l));
 
-test("casparser 1.5.0's six warnings are read from its text", () => {
+test("casparser 1.5.0's warning formats are read from its text", () => {
   assert.deepEqual(readWarning(flexiGap), {
     kind: "balance",
     scheme: { name: "Fictiva Flexi Cap Fund - Direct Plan - Growth", code: "FFCDG" },

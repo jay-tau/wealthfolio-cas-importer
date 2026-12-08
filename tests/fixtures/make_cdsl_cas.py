@@ -47,7 +47,8 @@ Every line here is its own text-show op; lines meant as separate blocks are
         <n>" | ISIN count | value. The roster alone creates the accounts (in
         roster order) and their balance and folios (= the printed ISIN
         count). The DP name and DP Id lines must stack into one cell: shifted
-        10 pt apart they make 5 cells and the whole account disappears;
+        10 pt apart they make 5 cells, and casparser 1.4.1 dropped the whole
+        account (1.5.0 reads 4 or 5 cells, casparser#151);
       - owners: an "Accounts in the single|joint name of" line resets them,
         then each "<NAME> (PAN : <PAN>)" line (its own block, no "Mutual" in
         it) adds one; each roster row takes the owners collected so far.
@@ -86,7 +87,8 @@ Every line here is its own text-show op; lines meant as separate blocks are
     account. Row: "<CODE> - <scheme>" (wraps) | ISIN | Folio | ARN code or
     DIRECT | Units | NAV | Invested | Valuation | TER % | Commission |
     Profit/(Loss) | Return %. The code prefix links the row to its
-    descriptive group's UCC (the only thing the descriptive groups feed).
+    descriptive group's UCC, and in casparser 1.5.0 to its ISIN when the
+    row prints none (all the descriptive groups feed).
     Tried and silently wrong, with no parse_warnings:
       - a loss in brackets: pnl null and return = TER (brackets are not
         numbers), so losses print with a minus sign;
