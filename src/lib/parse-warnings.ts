@@ -151,6 +151,8 @@ function isinName(isin: string, context: WarningContext) {
 
 /** One warning on the Review screen. */
 export interface WarningLine {
+  /** Statement section and row for a warning tied to a particular transaction. */
+  id?: string;
   /** What it means and what to do, in the Review screen's words. */
   text: string;
   /** casparser's own text, to copy and report, for a warning the add-on doesn't recognise. */

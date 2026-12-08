@@ -85,8 +85,23 @@ test("Review gives cleanup advice even when the fund is missing its opening unit
   assert.deepEqual(counts.leftOut, []);
   const [note] = blockedRowWarnings(mapping.warnings);
   assert.deepEqual(note.rows, [reversal]);
-  assert.match(note.message, /An earlier import added the reversal to Wealthfolio as a sale/);
+  assert.match(note.message, /A saved Wealthfolio row may be the sale or cash from an earlier import of this reversal/);
   assert.deepEqual(blockedRowWarnings(planFor(data, { existing }).mapping.warnings), []);
+});
+
+test("a saved sale in another fund can match a blocked reversal's row ID without proving its origin", () => {
+  const sale = tx("2024-01-20", "REDEMPTION", "-1000", "-10", "100");
+  const balances = { open: "15", close: "5", close_calculated: "5" };
+  const dataFor = (fund, row) => statement(folio("F1", [scheme(fund, [row], balances)]));
+  const activityOf = (fund) => planFor(dataFor(fund, sale)).mapping.transactions[0].activity;
+  const saved = activityOf("B");
+  assert.notEqual(saved.symbol, activityOf("A").symbol);
+  assert.equal(saved.sourceRecordId, activityOf("A").sourceRecordId);
+  const reversal = { ...sale, type: "REVERSAL", description: "Trxn reversed based on Inst. from your Bank" };
+  const { mapping, plan } = planFor(dataFor("A", reversal), { existing: [stored(saved)], covered: () => false });
+  assert.deepEqual(plan, []);
+  const [warning] = blockedRowWarnings(mapping.warnings);
+  assert.match(warning.message, /Delete the sale and cash only after confirming the fund and checking that those rows came from this reversal\./);
 });
 
 describe("row outcomes", () => {
@@ -543,7 +558,7 @@ describe("bank entries", () => {
 });
 
 test("notes that would read alike name their fund houses, so each stays a line of its own", () => {
-  const note = ({ amc, folio, fund }, house) => `${fund}${house ? ` (${amc})` : ""}, folio ${folio}.`;
+  const note = ({ amc, folio, fund }, detail) => `${fund}${detail === "house" ? ` (${amc})` : ""}, folio ${folio}.`;
   const items = [
     { amc: "Fictiva Mutual Fund", folio: "123", fund: "Liquid Fund" },
     { amc: "Testbridge Mutual Fund", folio: "123", fund: "Liquid Fund" },

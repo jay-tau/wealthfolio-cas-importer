@@ -2006,6 +2006,46 @@ test("Review identifies earlier cash or trades for each reversal while the openi
   }
 });
 
+test("blocked reversals with the same Review name have distinct scheme labels and React keys", async () => {
+  const date = "2023-10-10";
+  const direct = "Fictiva Flexi Cap Fund - Direct Plan - Growth";
+  const regular = "Fictiva Flexi Cap Fund - Regular Plan - Growth";
+  const sections = [
+    { scheme: direct, isin: "INFZ90K01FC8", rta: "CAMS", rta_code: "FDG" },
+    { scheme: regular, isin: null, rta: "CAMS", rta_code: "FRG" },
+    { scheme: regular, isin: null, rta: "KFINTECH", rta_code: "FRG" },
+  ];
+  const { run, data, profiles, activities } = setup({ entries: [], change(data) {
+    const folio = data.folios[0];
+    const fund = folio.schemes.find((s) => s.isin === "INFZ90K01FC8");
+    folio.schemes = sections.map((section) => ({
+      ...fund, ...section,
+      close: "1240", close_calculated: "1240",
+      transactions: [{
+        date, description: "Trxn reversed based on Inst. from your Bank", type: "REVERSAL",
+        amount: "-500", units: "-10", nav: "50", balance: null, dividend_rate: null, gift_folio: null,
+      }],
+    }));
+    data.folios = [folio];
+    return data;
+  } });
+  for (const [i, { isin, rta_code }] of data.folios[0].schemes.entries()) {
+    const symbol = isin ?? rta_code;
+    profiles[symbol] = { instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", instrumentType: "MUTUALFUND" };
+    activities.push(flexiCap(`sale-${i}`, "SELL", "10", { date: `${date}T00:00:00Z`, assetId: symbol, assetSymbol: symbol }));
+  }
+  await run.flush();
+  const warnings = nodes(run.tree).find((node) => node.type?.name === "StatementWarnings");
+  const notes = nodes(warnings.type(warnings.props)).filter((node) => node.type === "li");
+  assert.equal(notes.length, sections.length);
+  assert.equal(new Set(notes.map((note) => note.key)).size, sections.length);
+  const texts = notes.map(textOf);
+  assert.equal(new Set(texts).size, sections.length);
+  assert.ok(texts[0].startsWith(direct));
+  assert.ok(texts[1].startsWith(regular) && texts[1].includes("CAMS FRG"));
+  assert.ok(texts[2].startsWith(regular) && texts[2].includes("KFINTECH FRG"));
+});
+
 test("a fund waiting for earlier purchases says what its account already has of them", async () => {
   const shape = (earlier) => earlier.map(({ units, waiting, accounts }) => ({ units, waiting, accounts }));
   const mf = (held) => [{ units: "1,250.000", account: "Mutual funds", folios: ["91234567 / 12"], ...(held && { held }) }];

@@ -36,7 +36,7 @@ export interface MappingInput {
   target(folio: CasFolio, scheme: CasScheme): SchemeTarget | undefined;
   /** Whether Wealthfolio has this row by ID or by matching values. Asked about reversals. */
   alreadyImported(activity: ActivityImport): boolean;
-  /** Whether the add-on recorded this ID in the account. A matching amount alone can't prove that. */
+  /** Whether the add-on recorded this ID in the account. The ID may belong to another fund. */
   hasRecord?(accountId: string, id: string): boolean;
   /**
    * Whether Wealthfolio has activities that may be this gift's row, entered by hand or imported:
@@ -316,8 +316,16 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
       warn([], problem);
       for (const entry of entries) {
         if (entry.attached) continue;
-        const earlier = target && !wrongAsset.has(state) && earlierReversalNote(entry, target, ids.get(state)![entry.index], input);
-        if (earlier) warn([entry.row, ...entry.charges], earlier);
+        if (target && !wrongAsset.has(state)) {
+          // Nothing of this fund is imported, but Wealthfolio can have a reversed trade, or the
+          // reversal, from an earlier import.
+          const id = ids.get(state)![entry.index];
+          const original = entry.reverses;
+          const message = original
+            ? withEarlierReversal(reversalMessage(original, input), entry, target, id, input)
+            : earlierReversalNote(entry, target, id, input);
+          if (message) warn([...(original ? [original.row, ...original.charges] : []), entry.row, ...entry.charges], message);
+        }
         counted.push({ entry, leftOut: { kind: state.problemKind ?? "scheme", reason: problem } });
       }
       continue;
@@ -579,7 +587,9 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
       const reason = unmatched
         ? `No matching ${what} was found in the statement`
         : `${plural(candidates.length, what, movements(what))} in the statement could be the one this reverses`;
-      const cleanup = unmatched ? `If Wealthfolio has the ${what} it reverses, delete it and its cash in the fund account.` : `Delete the reversed ${what} and its cash in the fund account after importing.`;
+      const cleanup = unmatched
+        ? `If Wealthfolio has the ${what} it reverses, delete it and its cash in the fund account.`
+        : `After importing, find in the PDF which one it reverses, then delete that ${what} and its cash in the fund account.`;
       reversal.problem = `${reason}, so the reversal isn't imported. ${merger ? MERGER_REVERSAL_NOTE : `${cleanup} ${REVERSAL_CASH_NOTE}`}`;
     }
   }
@@ -849,10 +859,10 @@ function reversalMessage(original: Entry, input: MappingInput) {
   const { rows } = original;
   if (original.kind === "sell" && original.reversedBy?.row.type !== "REVERSAL") {
     const putBack = "A later row has the opposite units and amount to this redemption. This could be a reversal or a new purchase, so neither row is imported. Check the statement and handle these rows by hand.";
-    if (rows && (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)))) {
-      return `${putBack} Wealthfolio has the sale or its cash from an earlier import; delete the fund rows only if this is a reversal. ${REVERSAL_CASH_NOTE}`;
+    if (!rows || input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash))) {
+      return `${putBack} Delete saved sale and cash rows only after confirming this is a reversal and checking that those rows belong to the sale and fund it reverses. ${REVERSAL_CASH_NOTE}`;
     }
-    return rows ? putBack : `${putBack} If Wealthfolio has the sale or its cash from an earlier import, delete the fund rows only if this is a reversal. ${REVERSAL_CASH_NOTE}`;
+    return putBack;
   }
   // As printed, and as Wealthfolio has it.
   const what = REVERSED_WORDS[original.row.type] ?? "purchase";
@@ -865,14 +875,9 @@ function reversalMessage(original: Entry, input: MappingInput) {
     return `${omitted} If Wealthfolio has the ${activity} from an earlier import, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`;
   }
   const saved = (row?: ActivityImport) => row?.sourceRecordId && input.hasRecord?.(row.accountId, row.sourceRecordId);
-  if (saved(rows.activity)) {
-    return `Wealthfolio has this ${activity} from an earlier import, but the statement reverses it. Delete that ${activity} and its cash in the fund account; neither row is imported. ${REVERSAL_CASH_NOTE}`;
-  }
-  if (saved(rows.cash) || saved(rows.bank)) {
-    return `${omitted} Wealthfolio has cash from an earlier import of this ${activity}. Delete that import's remaining cash. ${REVERSAL_CASH_NOTE}`;
-  }
-  if (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash))) {
-    return `${omitted} Wealthfolio has a matching ${activity} or cash row. Delete rows only if they came from an earlier import of this trade. ${REVERSAL_CASH_NOTE}`;
+  if (saved(rows.activity) || saved(rows.cash) || saved(rows.bank) ||
+    input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash))) {
+    return `${omitted} Wealthfolio has a possible match for the ${activity} or its cash. Delete saved rows only after confirming the fund and checking that those rows came from an earlier import of this trade. ${REVERSAL_CASH_NOTE}`;
   }
   return omitted;
 }
@@ -887,12 +892,12 @@ function earlierReversalNote(entry: Entry, target: SchemeTarget, id: string, inp
   const hasRecord = input.hasRecord ?? (() => false);
   const trade = hasRecord(accountId, id);
   if (trade && (type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER")) {
-    return "An earlier import added this reversal as a merger. Review both sides of the conversion in Wealthfolio.";
+    return "A saved row may be an earlier import of this reversal as a merger. Verify the fund and both sides of the conversion in Wealthfolio.";
   }
   const as = kind === "sell" ? "sale" : "purchase";
   const bank = BANKED.has(type) && bankAccountId && hasRecord(bankAccountId, `${id}:bank`);
   if (trade || hasRecord(accountId, `${id}:cash`) || bank) {
-    return `An earlier import added the reversal to Wealthfolio as a ${as} or recorded its cash. Delete the ${as} and cash from that import if present. ${REVERSAL_CASH_NOTE}`;
+    return `A saved Wealthfolio row may be the ${as} or cash from an earlier import of this reversal. Delete the ${as} and cash only after confirming the fund and checking that those rows came from this reversal. ${REVERSAL_CASH_NOTE}`;
   }
   // Older imports had no row IDs. The same trade or cash amount can come from another source.
   const earlier = { ...entry, row: { ...entry.row, type }, kind };

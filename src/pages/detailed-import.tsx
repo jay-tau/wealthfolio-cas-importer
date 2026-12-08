@@ -1185,10 +1185,17 @@ export function DetailedImport({
   /** " (1 of 2)" after a movement, for a row with a place. */
   const marker = (place: ReturnType<typeof placeOf>) => (place ? ` (${place.n} of ${place.of})` : "");
   const rowWhen = (row: CasTransaction) => `${longDate(row.date)} · ${readableName(row.description).trim() || row.type}${marker(placeOf(row))}`;
-  const blockedNotes = distinctNotes(blockedRowWarnings(shownWarnings), (w, house) => {
+  const blockedWarnings = blockedRowWarnings(shownWarnings);
+  const blockedNotes = distinctNotes(blockedWarnings, (w, detail) => {
     const row = w.rows[0];
     const details = [rowWhen(row), amountOf(row)].filter(Boolean).join(" · ");
-    return `${fundNameOf(fundKey(w.section))}${house ? ` (${w.amc})` : ""}, folio ${w.folio}. ${details}. ${w.message}`;
+    const name = detail === "scheme" ? w.scheme : fundNameOf(fundKey(w.section));
+    const code = detail === "scheme" ? w.section.isin || `${w.section.rta} ${w.section.rta_code}` : undefined;
+    const label = detail ? ` (${[w.amc, code].filter(Boolean).join(" · ")})` : "";
+    return `${name}${label}, folio ${w.folio}. ${details}. ${w.message}`;
+  }).map((text, i) => {
+    const { section, rows } = blockedWarnings[i];
+    return { id: `${schemeKey(section)}:${section.transactions.indexOf(rows[0])}`, text };
   });
   // Group by today's screen names once, so rendering each table row needs only a lookup.
   const equalFolios = useMemo(() => {
@@ -2636,7 +2643,7 @@ export function DetailedImport({
             asksUnbalanced: true,
             unasked,
           }),
-          ...blockedNotes.map((text) => ({ text })),
+          ...blockedNotes,
         ]}
         before="importing"
       />

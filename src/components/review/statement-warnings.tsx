@@ -13,7 +13,7 @@ export function StatementWarnings({ lines, before }: { lines: WarningLine[]; bef
       <AlertDescription>
         <ul className="list-disc ps-4">
           {lines.map((line) => (
-            <li key={`${line.text}\n${line.message ?? ""}`}>
+            <li key={line.id === undefined ? `${line.text}\n${line.message ?? ""}` : `row:${line.id}`}>
               {line.text}
               {line.message && (
                 <>

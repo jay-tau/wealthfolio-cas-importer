@@ -253,13 +253,12 @@ export function blockedRowWarnings(warnings: readonly MappingWarning[]) {
   return warnings.filter((w) => w.rows.length && blocked.has(w.section));
 }
 
-/**
- * A note for each item, naming its fund house in any note that would otherwise read like another's:
- * two fund houses can print the same folio number and fund name, and each note is its own line.
- */
-export function distinctNotes<T>(items: readonly T[], note: (item: T, house: boolean) => string) {
-  const plain = items.map((item) => note(item, false));
-  return items.map((item, i) => (plain.indexOf(plain[i]) === plain.lastIndexOf(plain[i]) ? plain[i] : note(item, true)));
+/** Add the fund house for equal notes, then the printed scheme if the house is also the same. */
+export function distinctNotes<T>(items: readonly T[], note: (item: T, detail?: "house" | "scheme") => string) {
+  const distinguish = (notes: string[], detail: "house" | "scheme") => notes.map((text, i) =>
+    notes.indexOf(text) === notes.lastIndexOf(text) ? text : note(items[i], detail));
+  const withHouses = distinguish(items.map((item) => note(item)), "house");
+  return distinguish(withHouses, "scheme");
 }
 
 /**
