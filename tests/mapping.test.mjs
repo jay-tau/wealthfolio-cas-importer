@@ -1124,6 +1124,16 @@ describe("reversals", () => {
     }
   });
 
+  test("a reversal with more units that names a purchase leaves an unrelated redemption alone", () => {
+    for (const description of ["Purchase SIP - Reversed", "Systematic Investment Purchase-Reversed"]) {
+      const redoPurchase = { ...putBack, description };
+      const mapping = map(statement(scheme("A", [extinguished, redoPurchase], { open: "171.447" })));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]], description);
+      const warning = mapping.warnings.find((w) => w.rows.includes(redoPurchase));
+      assert.match(warning.message, /move in the same direction as the named trade.*Check whether it undoes an earlier reversal/, description);
+    }
+  });
+
   test("a reversal that puts units back without its redemption, or with more than one candidate, is a warning", () => {
     assert.deepEqual(summary(map(statement(scheme("A", [putBack])))).warnings, [
       "No matching redemption was found in the statement, so the reversal isn't imported. If Wealthfolio has the redemption it reverses, delete it and its cash in the fund account. If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.",
