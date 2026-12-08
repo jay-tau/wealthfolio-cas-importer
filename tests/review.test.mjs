@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { format } from "../src/cas/decimal.ts";
 import { mapStatement } from "../src/cas/mapping.ts";
 import { bankMatches, fundRef, fundRefs, importRows, indexActivities, planImport, RECORD_PREFIX, rowsOf } from "../src/cas/plan.ts";
-import { bankMovements, bankPairs, blockedRowWarnings, breakdown, describes, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
+import { bankMovements, bankPairs, blockedRowWarnings, breakdown, describes, distinctNotes, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
 
 const tx = (date, type, amount, units = null, nav = null, extra = {}) => ({
   date, description: type, amount, units, nav, balance: null, type, dividend_rate: null, gift_folio: null, ...extra,
@@ -540,4 +540,19 @@ describe("bank entries", () => {
     const sent = plan.filter((t) => sends(t, () => false));
     assert.deepEqual(bankMovements(sent, (t) => t === sent[0]), { linked: 1, created: 4 });
   });
+});
+
+test("notes that would read alike name their fund houses, so each stays a line of its own", () => {
+  const note = ({ amc, folio, fund }, house) => `${fund}${house ? ` (${amc})` : ""}, folio ${folio}.`;
+  const items = [
+    { amc: "Fictiva Mutual Fund", folio: "123", fund: "Liquid Fund" },
+    { amc: "Testbridge Mutual Fund", folio: "123", fund: "Liquid Fund" },
+    { amc: "Fictiva Mutual Fund", folio: "456", fund: "Liquid Fund" },
+  ];
+  assert.deepEqual(distinctNotes(items, note), [
+    "Liquid Fund (Fictiva Mutual Fund), folio 123.",
+    "Liquid Fund (Testbridge Mutual Fund), folio 123.",
+    "Liquid Fund, folio 456.",
+  ]);
+  assert.deepEqual(distinctNotes([], note), []);
 });

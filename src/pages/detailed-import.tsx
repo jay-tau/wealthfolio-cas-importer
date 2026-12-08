@@ -36,6 +36,7 @@ import {
   bankPairs,
   blockedRowWarnings,
   breakdown,
+  distinctNotes,
   type DuplicateState,
   fundGroups,
   MOVEMENT,
@@ -1184,11 +1185,11 @@ export function DetailedImport({
   /** " (1 of 2)" after a movement, for a row with a place. */
   const marker = (place: ReturnType<typeof placeOf>) => (place ? ` (${place.n} of ${place.of})` : "");
   const rowWhen = (row: CasTransaction) => `${longDate(row.date)} · ${readableName(row.description).trim() || row.type}${marker(placeOf(row))}`;
-  const blockedNotes = new Set(blockedRowWarnings(shownWarnings).map((w) => {
+  const blockedNotes = distinctNotes(blockedRowWarnings(shownWarnings), (w, house) => {
     const row = w.rows[0];
     const details = [rowWhen(row), amountOf(row)].filter(Boolean).join(" · ");
-    return `${fundNameOf(fundKey(w.section))}, folio ${w.folio}. ${details}. ${w.message}`;
-  }));
+    return `${fundNameOf(fundKey(w.section))}${house ? ` (${w.amc})` : ""}, folio ${w.folio}. ${details}. ${w.message}`;
+  });
   // Group by today's screen names once, so rendering each table row needs only a lookup.
   const equalFolios = useMemo(() => {
     const names = new Map(items.map(({ key }) => [key, fundNameOf(key)]));
@@ -2635,7 +2636,7 @@ export function DetailedImport({
             asksUnbalanced: true,
             unasked,
           }),
-          ...[...blockedNotes].map((text) => ({ text })),
+          ...blockedNotes.map((text) => ({ text })),
         ]}
         before="importing"
       />

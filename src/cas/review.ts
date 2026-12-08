@@ -254,6 +254,15 @@ export function blockedRowWarnings(warnings: readonly MappingWarning[]) {
 }
 
 /**
+ * A note for each item, naming its fund house in any note that would otherwise read like another's:
+ * two fund houses can print the same folio number and fund name, and each note is its own line.
+ */
+export function distinctNotes<T>(items: readonly T[], note: (item: T, house: boolean) => string) {
+  const plain = items.map((item) => note(item, false));
+  return items.map((item, i) => (plain.indexOf(plain[i]) === plain.lastIndexOf(plain[i]) ? plain[i] : note(item, true)));
+}
+
+/**
  * The parts of the statement whose rows don't add up, but have at least one transaction and
  * Wealthfolio has them all. A merger's or gift's transaction counts for both its funds.
  */
