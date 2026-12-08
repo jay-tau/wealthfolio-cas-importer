@@ -1187,8 +1187,8 @@ export function DetailedImport({
   const rowWhen = (row: CasTransaction) => `${longDate(row.date)} · ${readableName(row.description).trim() || row.type}${marker(placeOf(row))}`;
   const blockedWarnings = blockedRowWarnings(shownWarnings);
   const blockedNotes = distinctNotes(blockedWarnings, (w, detail) => {
-    const row = w.rows[0];
-    const details = [rowWhen(row), amountOf(row)].filter(Boolean).join(" · ");
+    const details = list(w.rows.filter((row) => !row.type.endsWith("_TAX"))
+      .map((row) => [rowWhen(row), amountOf(row)].filter(Boolean).join(" · ")));
     const name = detail === "scheme" ? w.scheme : fundNameOf(fundKey(w.section));
     const code = detail === "scheme" ? w.section.isin || `${w.section.rta} ${w.section.rta_code}` : undefined;
     const label = detail ? ` (${[w.amc, code].filter(Boolean).join(" · ")})` : "";

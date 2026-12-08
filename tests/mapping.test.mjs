@@ -953,7 +953,7 @@ describe("reversals", () => {
     for (const { sourceRecordId: _, ...old } of legacy) {
       const mapping = map(statement(scheme("A", [purchase, bounced, stt])), { target: banked, ...indexed([old]) });
       assert.deepEqual(mapping.transactions, []);
-      assert.match(summary(mapping).warnings[0], /Wealthfolio has a sale or cash matching this reversal\. If it came from an earlier import/);
+      assert.match(summary(mapping).warnings[0], /Wealthfolio has a sale or cash matching this reversal\. Delete those rows only after confirming the fund/);
     }
   });
 
@@ -968,7 +968,7 @@ describe("reversals", () => {
     for (const old of conversion.earlier.slice(0, 2)) {
       const mapping = map(data, { target: banked, ...indexed([old]) });
       assert.deepEqual(mapping.transactions, []);
-      assert.match(summary(mapping).warnings[0], /Wealthfolio has a sale or cash matching this reversal\. If it came from an earlier import/);
+      assert.match(summary(mapping).warnings[0], /Wealthfolio has a sale or cash matching this reversal\. Delete those rows only after confirming the fund/);
     }
   });
 
@@ -1126,14 +1126,21 @@ describe("reversals", () => {
     }
   });
 
-  test("a reversed trade in a fund left out whole is still warned about, as Wealthfolio can have it from an earlier import", () => {
-    const blocked = { target: (folio, s) => ({ ...input().target(folio, s), openingCovered: false }) };
-    const mapping = map(statement(scheme("A", [purchase, reversal], { open: "10.000" })), blocked);
-    assert.deepEqual(mapping.transactions, []);
-    const pair = mapping.warnings.find((w) => w.rows.length);
-    assert.deepEqual(pair.rows, [purchase, reversal]);
-    assert.match(pair.message, /^The statement reverses this purchase, so neither row is imported\. If Wealthfolio has the purchase from an earlier import, delete it and its cash in the fund account\./);
-    assert.ok(mapping.warnings.some((w) => !w.rows.length && /starts with 10\.000 units/.test(w.message)));
+  test("a reversed trade in a fund left out whole gets the warning it gets elsewhere, as Wealthfolio can have it from an earlier import", () => {
+    const blocked = (alreadyImported = () => false) => ({ target: (folio, s) => ({ ...input().target(folio, s), openingCovered: false }), alreadyImported });
+    const read = (options) => map(statement(scheme("A", [purchase, reversal], { open: "10.000" })), options);
+    const pairOf = (mapping) => mapping.warnings.find((w) => w.rows.length);
+    for (const saved of [false, true]) {
+      const alreadyImported = (activity) => saved && activity.activityType === "BUY";
+      const mapping = read(blocked(alreadyImported));
+      assert.deepEqual(mapping.transactions, []);
+      assert.ok(mapping.warnings.some((w) => !w.rows.length && /starts with 10\.000 units/.test(w.message)));
+      const pair = pairOf(mapping);
+      assert.deepEqual(pair.rows, [purchase, reversal]);
+      // The same text as in a fund that's read: Wealthfolio's rows are checked here too.
+      assert.equal(pair.message, pairOf(read({ alreadyImported })).message, String(saved));
+    }
+    assert.match(pairOf(read(blocked((activity) => activity.activityType === "BUY"))).message, /Wealthfolio has a possible match for the purchase or its cash\./);
   });
 
   test("a reversal with more units that names a purchase leaves an unrelated redemption alone", () => {

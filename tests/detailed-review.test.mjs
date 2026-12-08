@@ -2006,6 +2006,27 @@ test("Review identifies earlier cash or trades for each reversal while the openi
   }
 });
 
+test("Review identifies both transactions in a reversal pair while the opening units are missing", async () => {
+  const purchase = {
+    date: "2023-10-10", description: "SIP Purchase", type: "PURCHASE_SIP", amount: "500", units: "10",
+    nav: "50", balance: null, dividend_rate: null, gift_folio: null,
+  };
+  const charge = { ...purchase, type: "STAMP_DUTY_TAX", description: "Stamp duty", amount: "0.05", units: null, nav: null };
+  const reversal = { ...purchase, date: "2023-10-13", type: "REVERSAL", description: "SIP Purchase Reversed", amount: "-500", units: "-10" };
+  const { run, earlier } = await earlierWith([], { change(data) {
+    const folio = data.folios[0];
+    const fund = folio.schemes.find((s) => s.isin === "INFZ90K01FC8");
+    folio.schemes = [fund];
+    data.folios = [folio];
+    fund.transactions = [purchase, charge, reversal];
+    fund.close = fund.close_calculated = fund.open;
+    return data;
+  } });
+  assert.deepEqual(earlier.map((fund) => fund.waiting), [2]);
+  const [{ text }] = find(run, "StatementWarnings").lines;
+  assert.match(text, /10 Oct 2023 · SIP Purchase · ₹500 and 13 Oct 2023 · SIP Purchase Reversed · ₹500/);
+});
+
 test("blocked reversals with the same Review name have distinct scheme labels and React keys", async () => {
   const date = "2023-10-10";
   const direct = "Fictiva Flexi Cap Fund - Direct Plan - Growth";
@@ -2044,6 +2065,13 @@ test("blocked reversals with the same Review name have distinct scheme labels an
   assert.ok(texts[0].startsWith(direct));
   assert.ok(texts[1].startsWith(regular) && texts[1].includes("CAMS FRG"));
   assert.ok(texts[2].startsWith(regular) && texts[2].includes("KFINTECH FRG"));
+});
+
+test("warning lines tied to statement rows are keyed by their rows, even when their texts match", async () => {
+  const { StatementWarnings } = await server.ssrLoadModule("/src/components/review/statement-warnings.tsx");
+  const lines = [{ id: "a:0", text: "Same" }, { id: "b:0", text: "Same" }, { text: "Other" }];
+  const items = nodes(StatementWarnings({ lines, before: "importing" })).filter((node) => node.type === "li");
+  assert.deepEqual(items.map((item) => item.key), ["row:a:0", "row:b:0", "Other\n"]);
 });
 
 test("a fund waiting for earlier purchases says what its account already has of them", async () => {

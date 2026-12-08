@@ -321,8 +321,12 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           // reversal, from an earlier import.
           const id = ids.get(state)![entry.index];
           const original = entry.reverses;
-          const message = original
-            ? withEarlierReversal(reversalMessage(original, input), entry, target, id, input)
+          // The original's rows aren't built for a fund left out whole, and the warning needs them
+          // to tell whether Wealthfolio has them.
+          const built = original?.kind && rowsFor(original, original.kind, target);
+          const checked = original && typeof built === "object" ? { ...original, rows: identify(built, original, ids.get(state)![original.index]) } : original;
+          const message = checked
+            ? withEarlierReversal(reversalMessage(checked, input), entry, target, id, input)
             : earlierReversalNote(entry, target, id, input);
           if (message) warn([...(original ? [original.row, ...original.charges] : []), entry.row, ...entry.charges], message);
         }
@@ -903,7 +907,7 @@ function earlierReversalNote(entry: Entry, target: SchemeTarget, id: string, inp
   const earlier = { ...entry, row: { ...entry.row, type }, kind };
   const rows = rowsFor(earlier, kind, target);
   if (typeof rows !== "string" && (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)))) {
-    return `Wealthfolio has a ${as} or cash matching this reversal. If it came from an earlier import of the reversal, delete those rows. ${REVERSAL_CASH_NOTE}`;
+    return `Wealthfolio has a ${as} or cash matching this reversal. Delete those rows only after confirming the fund and checking that they came from an earlier import of this reversal. ${REVERSAL_CASH_NOTE}`;
   }
   return undefined;
 }
