@@ -517,15 +517,16 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
   for (const reversal of state.entries) {
     if (reversal.row.type !== "REVERSAL") continue;
     const units = reversal.row.units;
-    // casparser 1.5.0 types a reversal by its units: fewer undo a purchase, such as a bounced SIP
-    // instalment; more put back what a redemption took, such as KFintech's "Payment - Units
-    // Extinguished-Reversed" or "Unclaimed Redemption-Reversed".
+    // casparser 1.5.0 types a reversal by its units: fewer undo a purchase or switch in, such as a
+    // bounced SIP instalment; more put back what a redemption or switch out took, such as
+    // KFintech's "Payment - Units Extinguished-Reversed" or "Unclaimed Redemption-Reversed".
     const restores = units !== null && dec(units).n > 0n;
     const what = restores ? "redemption" : "purchase";
+    const undoes: TransactionType[] = restores ? ["REDEMPTION", "SWITCH_OUT"] : ["PURCHASE", "PURCHASE_SIP", "SWITCH_IN"];
     const candidates = state.entries.filter(
       (entry) =>
         entry.index < reversal.index &&
-        (restores ? entry.row.type === "REDEMPTION" : entry.row.type === "PURCHASE" || entry.row.type === "PURCHASE_SIP") &&
+        undoes.includes(entry.row.type) &&
         !entry.reversedBy &&
         units !== null &&
         entry.row.units !== null &&
@@ -790,6 +791,9 @@ function segregationRows(entry: Entry, target: SchemeTarget): NonNullable<Entry[
   };
 }
 
+/** A row a reversal undoes, as its warning names it; any other is a purchase. */
+const REVERSED_WORDS: Partial<Record<TransactionType, string>> = { REDEMPTION: "redemption", SWITCH_IN: "switch in", SWITCH_OUT: "switch out" };
+
 function reversalMessage(original: Entry, input: MappingInput) {
   const { rows } = original;
   if (original.kind === "sell" && original.reversedBy?.row.type !== "REVERSAL") {
@@ -800,7 +804,8 @@ function reversalMessage(original: Entry, input: MappingInput) {
     return rows ? putBack : `${putBack} If Wealthfolio has the sale or its cash from an earlier import, delete the fund rows only if this is a reversal. ${REVERSAL_CASH_NOTE}`;
   }
   // As printed, and as Wealthfolio has it.
-  const [what, activity] = original.kind === "sell" ? ["redemption", "sale"] : ["purchase", "purchase"];
+  const what = REVERSED_WORDS[original.row.type] ?? "purchase";
+  const activity = original.kind === "sell" ? "sale" : "purchase";
   if (!rows) {
     return `The statement reverses this ${what}, so neither row is imported. If Wealthfolio has the ${activity} from an earlier import, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`;
   }
@@ -812,10 +817,10 @@ function reversalMessage(original: Entry, input: MappingInput) {
 
 /**
  * What an earlier import added to Wealthfolio for this reversal, if anything. Up to version 3.4.0,
- * the add-on bundled casparser 1.4.1, which typed a reversal worded "...reversed" as a redemption,
- * and one that puts units back with other words than "reversal" as a purchase, so it could be
- * imported as a sale or purchase. That trade has this row's ID: a reversal's ID counts the same
- * earlier rows.
+ * the add-on bundled casparser 1.4.1, which typed a reversal worded "...reversed" as a redemption
+ * or switch out, and one that puts units back with other words than "reversal" as a purchase or
+ * switch in, so it could be imported as a sale or purchase. That trade has this row's ID, as a
+ * reversal's ID counts the same earlier rows, and its cash is found under either type.
  */
 function importedAs(entry: Entry, target: SchemeTarget, id: string, input: MappingInput): Entry["importedAs"] {
   const { units } = entry.row;

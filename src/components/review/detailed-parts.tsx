@@ -314,7 +314,10 @@ function reversalWords(pairs: { sale: boolean; sure: boolean }[]) {
 export function breakdownParts(b: Breakdown) {
   const reversals = b.leftOut.filter((l) => l.kind === "reversal");
   // Each reversed row comes just before the row that reverses it.
-  const pairs = reversals.flatMap((l, i) => (i % 2 ? [] : [{ sale: l.row.row.type === "REDEMPTION", sure: reversals[i + 1]?.row.row.type === "REVERSAL" }]));
+  const pairs = reversals.flatMap((l, i) => {
+    const { type } = l.row.row;
+    return i % 2 ? [] : [{ sale: type === "REDEMPTION" || type === "SWITCH_OUT", sure: reversals[i + 1]?.row.row.type === "REVERSAL" }];
+  });
   const others = b.leftOut.length - reversals.length;
   const reversed = reversalWords(pairs);
   const leftOut = reversed.length

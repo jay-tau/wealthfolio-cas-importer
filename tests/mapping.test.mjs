@@ -936,6 +936,18 @@ describe("reversals", () => {
     assert.deepEqual(asked, []);
   });
 
+  test("a reversal undoes a switch too, which casparser 1.4.1 typed as the opposite switch", () => {
+    const switchIn = tx("2024-03-01", "SWITCH_IN", "5000.00", "500.000", "10.0000", { description: "Switch In - From Fictiva Liquid Fund" });
+    const switchOut = tx("2024-03-01", "SWITCH_OUT", "-5000.00", "-500.000", "10.0000", { description: "Switch Out - To Fictiva Flexi Cap Fund" });
+    const flip = (figure) => (figure.startsWith("-") ? figure.slice(1) : `-${figure}`);
+    for (const [row, word, open] of [[switchIn, "switch in", "0"], [switchOut, "switch out", "500.000"]]) {
+      const undone = { ...row, date: "2024-03-04", type: "REVERSAL", amount: flip(row.amount), units: flip(row.units), description: `${row.description} - Reversed` };
+      const mapping = map(statement(scheme("A", [row, undone], { open })));
+      assert.deepEqual(mapping.transactions, []);
+      assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [[[row, undone], `The statement reverses this ${word}, so neither row is imported.`]]);
+    }
+  });
+
   test("a reversal that puts units back without its redemption, or with more than one candidate, is a warning", () => {
     assert.deepEqual(summary(map(statement(scheme("A", [putBack])))).warnings, [
       "This reversal's redemption isn't in the statement, so the reversal isn't imported. If Wealthfolio has that redemption, delete it and its cash in the fund account. If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.",
