@@ -258,6 +258,8 @@ interface Entry {
   reversedBy?: Entry;
   /** The reversal names a merger, even when an older parser saw an ordinary trade. */
   mergerReversal?: boolean;
+  /** The merger leg this reversal could undo. */
+  undoesMerger?: "SWITCH_IN_MERGER" | "SWITCH_OUT_MERGER";
   /** The other leg of a merger. */
   partner?: Entry;
   /** The other side of a gift between two folios of this statement. */
@@ -327,9 +329,12 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           // to tell whether Wealthfolio has them.
           const built = original?.kind && !original.problem && rowsFor(original, original.kind, target);
           const checked = original && typeof built === "object" ? { ...original, rows: identify(built, original, ids.get(state)![original.index]) } : original;
+          // An unmatched reversal keeps its own warning too, as the fund's problem doesn't say to check it.
           const message = checked
             ? withEarlierReversal(reversalMessage(checked, input), entry, target, id, input)
-            : earlierReversalNote(entry, target, id, input);
+            : entry.row.type === "REVERSAL" && entry.problem
+              ? withEarlierReversal(entry.problem, entry, target, id, input)
+              : earlierReversalNote(entry, target, id, input);
           if (message) warn([...(original ? [original.row, ...original.charges] : []), entry.row, ...entry.charges], message);
         }
         counted.push({ entry, leftOut: { kind: state.problemKind ?? "scheme", reason: problem } });
@@ -585,23 +590,26 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
       continue;
     }
     const trade: TransactionType[] = restores ? ["REDEMPTION"] : ["PURCHASE", "PURCHASE_SIP"];
-    const direction = merger ? (restores ? "SWITCH_OUT_MERGER" : "SWITCH_IN_MERGER") : restores ? "SWITCH_OUT" : "SWITCH_IN";
-    const undoes = switched ? [direction] : namesTrade ? trade : [...trade, direction];
+    if (merger) reversal.undoesMerger = restores ? "SWITCH_OUT_MERGER" : "SWITCH_IN_MERGER";
+    const direction = reversal.undoesMerger ?? (restores ? "SWITCH_OUT" : "SWITCH_IN");
+    const undoes = switched ? [direction] : trade;
     const what = switched ? REVERSED_WORDS[direction]! : !namesTrade ? "trade" : restores ? "redemption" : "purchase";
     const oppositeUnits = units === null ? null : format(neg(dec(units)));
     const oppositeAmount = amount === null ? null : format(neg(dec(amount)));
     const unnamed = !switched && !namesTrade;
-    const candidates = state.entries.filter(
-      (entry) =>
-        entry.index < reversal.index &&
-        ((unnamed && entry.row.type === "REVERSAL") || (entry.kind && undoes.includes(entry.row.type) && !entry.reversedBy)) &&
-        oppositeUnits !== null &&
-        sameNumber(entry.row.units, oppositeUnits) &&
-        (merger ? sameNumber(entry.row.amount ?? "0", oppositeAmount ?? "0") : oppositeAmount !== null && sameNumber(entry.row.amount, oppositeAmount)),
-    );
-    const earlierReversal = unnamed && candidates.find((entry) => entry.row.type === "REVERSAL");
+    const matches = (entry: Entry) => entry.index < reversal.index && oppositeUnits !== null &&
+      sameNumber(entry.row.units, oppositeUnits) &&
+      (merger ? sameNumber(entry.row.amount ?? "0", oppositeAmount ?? "0") : oppositeAmount !== null && sameNumber(entry.row.amount, oppositeAmount));
+    const candidates = state.entries.filter((entry) =>
+      (entry.row.type === "REVERSAL" || (entry.kind && undoes.includes(entry.row.type) && !entry.reversedBy)) && matches(entry));
+    const earlierReversal = candidates.find((entry) => entry.row.type === "REVERSAL");
     if (earlierReversal) {
       reversal.problem = `An earlier reversal, ${reversalLabel(earlierReversal.row)}, has opposite units and amount, so this row isn't imported. Check both reversals against the PDF before reconciling the affected trades and cash in Wealthfolio.`;
+      continue;
+    }
+    const possibleSwitch = unnamed && !candidates.length && state.entries.find((entry) => entry.row.type === direction && !entry.reversedBy && matches(entry));
+    if (possibleSwitch) {
+      reversal.problem = `An earlier switch ${reversalLabel(possibleSwitch.row)} has opposite units and amount. This reversal isn't imported. Check both rows and any other possible matches against the PDF before reconciling the affected trades and cash in Wealthfolio.`;
       continue;
     }
     if (candidates.length === 1) {
@@ -612,9 +620,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
       const reason = unmatched
         ? `No matching ${what} was found in the statement`
         : `${plural(candidates.length, what, movements(what))} in the statement could be the one this reverses`;
-      const cleanup = unmatched
-        ? `If Wealthfolio has the ${what} it reverses, delete it and its cash in the fund account.`
-        : `After importing, find in the PDF which one it reverses, then delete that ${what} and its cash in the fund account.`;
+      const cleanup = `Find in the PDF which ${what} it reverses. ${unmatched ? "Delete" : "After importing, delete"} saved trade and cash rows only after checking that they belong to that trade and fund.`;
       reversal.problem = `${reason}, so the reversal isn't imported. ${merger ? MERGER_REVERSAL_NOTE : `${cleanup} ${REVERSAL_CASH_NOTE}`}`;
     }
   }
@@ -673,7 +679,10 @@ function matchMergers(schemes: Scheme[]) {
   const entries = schemes.flatMap((s) => s.entries);
   const isLeg = (type: TransactionType) => type === "SWITCH_OUT_MERGER" || type === "SWITCH_IN_MERGER";
   const legs = entries.filter((e) => isLeg(e.row.type));
-  const reversals = entries.filter((e) => e.row.type === "REVERSAL" && !e.reverses && isLeg(earlierType(e.row)));
+  const reversals = entries.filter((e) => e.row.type === "REVERSAL" && !e.reverses && (
+    isLeg(earlierType(e.row)) || (e.undoesMerger && legs.some((leg) =>
+      leg.scheme === e.scheme && leg.row.date === e.row.date && leg.row.type === e.undoesMerger))
+  ));
   for (const leg of legs) {
     const reversal = reversals.find((entry) => entry.row.date === leg.row.date);
     if (reversal) {

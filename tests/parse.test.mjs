@@ -94,12 +94,13 @@ for (const name of ["made-up-summary-cams", "made-up-summary-kfintech", "made-up
   });
 }
 
-test("summary costs exclude nearby scheme-name digits and retain wide amounts", async () => {
+test("summary costs exclude nearby scheme-name digits and retain wide amounts split across operations", async () => {
   const pdf = new Uint8Array(await readFile("tests/fixtures/made-up-summary-wide.pdf"));
   const data = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data.folios[0].schemes.map(({ scheme, valuation: { cost, value } }) => [scheme, cost, value]), [
     ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 12", "1000000.00", "1000000.00"],
     ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 13", "1000000.00", "1000000.00"],
+    ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 4", "10000000.00", "10000000.00"],
     ["Fictiva Bluechip Fund - Direct Plan - Growth", "123456789.01", "125000000.00"],
   ]);
 });

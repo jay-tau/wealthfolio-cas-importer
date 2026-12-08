@@ -2002,7 +2002,8 @@ test("Review identifies earlier cash or trades for each reversal while the openi
   const notes = find(run, "StatementWarnings").lines.map((line) => line.text);
   assert.equal(notes.length, 3);
   for (const [i, row] of [`${description} (1 of 2) · ₹500`, `${description} · ₹1,000`, `${description} (2 of 2) · ₹500`].entries()) {
-    assert.ok(notes[i].includes(`10 Oct 2023 · ${row}. Wealthfolio has a sale or cash matching this reversal.`), notes[i]);
+    assert.ok(notes[i].includes(`10 Oct 2023 · ${row}. No matching purchase was found in the statement`), notes[i]);
+    assert.ok(notes[i].includes("Wealthfolio has a sale or cash matching this reversal."), notes[i]);
   }
 });
 
@@ -2086,6 +2087,34 @@ test("Review shows each matched switch reversal with its own switch, amounts and
     `1 Feb 2024 · Switch Out · ₹200 · folio ${second} and 3 Feb 2024 · Switch Out Reversed · ₹200 · folio ${second}`,
   ]);
   assert.ok(fund.lines.every((line) => line.reason.includes("Check in the PDF that the reversal undoes this switch out")));
+});
+
+test("Review shows each unmatched reversal on its own line, with its amount and folio when needed", async () => {
+  const { run, data } = setup({ entries: [], change(data) {
+    const [folio] = data.folios;
+    const fund = folio.schemes.find((s) => s.scheme.includes("Liquid"));
+    const row = (date, type, amount, units, description) => ({
+      ...fund.transactions[0], date, type, amount, units, description, nav: "100", balance: null,
+    });
+    const section = { ...fund, open: "0", close: "10", close_calculated: "10", transactions: [
+      row("2024-01-31", "PURCHASE", "1000", "10", "Purchase"),
+      row("2024-02-03", "REVERSAL", "200", "2", "Redemption Reversed"),
+    ] };
+    folio.schemes = [section];
+    const other = structuredClone({ ...section, transactions: [section.transactions[0], row("2024-02-03", "REVERSAL", "300", "3", "Redemption Reversed")] });
+    const third = structuredClone(section);
+    data.folios = [folio, { ...folio, folio: "22222222", schemes: [other] }, { ...folio, folio: "33333333", schemes: [third] }];
+    return data;
+  } });
+  await run.flush();
+  const [fund] = find(run, "NotIncludedDetailed").leftOut;
+  const [first, , third] = data.folios.map((folio) => folio.folio);
+  assert.deepEqual(fund.lines.map((line) => line.when), [
+    `3 Feb 2024 · Redemption Reversed · ₹200 · folio ${first}`,
+    "3 Feb 2024 · Redemption Reversed · ₹300",
+    `3 Feb 2024 · Redemption Reversed · ₹200 · folio ${third}`,
+  ]);
+  assert.ok(fund.lines.every((line) => line.reason.startsWith("No matching redemption was found")));
 });
 
 test("blocked reversals with the same Review name have distinct scheme labels and React keys", async () => {

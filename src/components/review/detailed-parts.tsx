@@ -296,14 +296,16 @@ export function NotIncludedDetailed({
  * Describe the rows held after a figures match. A sale can match an explicit reversal or a later
  * purchase with the opposite units and amount.
  */
-function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean }[]) {
-  const purchases = pairs.filter((p) => !p.sale && !p.merger).length;
+function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean; switch: boolean }[]) {
+  const purchases = pairs.filter((p) => !p.sale && !p.merger && !p.switch).length;
   const sales = pairs.filter((p) => p.sale && p.sure).length;
   const maybe = pairs.filter((p) => p.sale && !p.sure).length;
+  const switches = pairs.filter((p) => p.switch).length;
   const mergers = pairs.filter((p) => p.merger).length;
   return [
     purchases === 1 ? "a purchase and a reversal that may undo it" : purchases ? `${purchases} purchases and reversals that may undo them` : "",
     sales === 1 ? "a sale and a reversal that may undo it" : sales ? `${sales} sales and reversals that may undo them` : "",
+    switches === 1 ? "a switch and a reversal that may undo it" : switches ? `${switches} switches and reversals that may undo them` : "",
     mergers === 1 ? "a merger row and a reversal that may undo it" : mergers ? `${mergers} merger rows and reversals that may undo them` : "",
     maybe === 1 ? "a sale and a later row that may reverse it" : maybe ? `${maybe} sales and later rows that may reverse them` : "",
   ].filter(Boolean);
@@ -319,8 +321,9 @@ export function breakdownParts(b: Breakdown) {
   const pairs = reversals.flatMap((l, i) => {
     const { type } = l.row.row;
     return i % 2 ? [] : [{
-      sale: type === "REDEMPTION" || type === "SWITCH_OUT",
+      sale: type === "REDEMPTION",
       sure: reversals[i + 1]?.row.row.type === "REVERSAL",
+      switch: type === "SWITCH_IN" || type === "SWITCH_OUT",
       merger: type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER",
     }];
   });

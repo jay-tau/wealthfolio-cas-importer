@@ -863,12 +863,12 @@ describe("reversals", () => {
 
   test("a reversal without its purchase, or with more than one candidate, is a warning", () => {
     assert.deepEqual(summary(map(statement(scheme("A", [reversal])))).warnings, [
-      "No matching purchase was found in the statement, so the reversal isn't imported. If Wealthfolio has the purchase it reverses, delete it and its cash in the fund account. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
+      "No matching purchase was found in the statement, so the reversal isn't imported. Find in the PDF which purchase it reverses. Delete saved trade and cash rows only after checking that they belong to that trade and fund. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
     ]);
     const twice = summary(map(statement(scheme("A", [purchase, { ...purchase, date: "2024-01-11" }, reversal]))));
     assert.equal(twice.rows.length, 2);
     assert.match(twice.warnings[0], /^2 purchases in the statement could be the one this reverses/);
-    assert.match(twice.warnings[0], /After importing, find in the PDF which one it reverses, then delete that purchase and its cash in the fund account\. If that cash is a transfer/);
+    assert.match(twice.warnings[0], /Find in the PDF which purchase it reverses\. After importing, delete saved trade and cash rows only after checking that they belong to that trade and fund\. If that cash is a transfer/);
   });
 
   test("a reversal with contradictory or missing amounts does not cancel a purchase", () => {
@@ -955,6 +955,13 @@ describe("reversals", () => {
     const mapping = map(statement(scheme("A", [switchIn, undone])));
     assert.deepEqual(mapping.transactions, []);
     assert.match(summary(mapping).warnings[0], /^This switch in matches the reversal by units and amount/);
+  });
+
+  test("a reversal of a paid redemption can name an IDCW reinvestment option", () => {
+    const undone = { ...putBack, description: "Redemption - Fictiva Fund IDCW Reinvestment Option - Reversed" };
+    const mapping = map(statement(scheme("A", [extinguished, undone], { open: "171.447" })));
+    assert.deepEqual(mapping.transactions, []);
+    assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [[[extinguished, undone], verifyPair("redemption")]]);
   });
 
   test("a reversal casparser 1.4.1 typed as a switch, which has no bank side, isn't matched by a saved bank row", () => {
@@ -1096,6 +1103,17 @@ describe("reversals", () => {
     assert.match(warning.message, /5 Apr 2021.*Payment - Units Extinguished-Reversed.*Check both reversals against the PDF/);
   });
 
+  test("a named reversal can undo an earlier named reversal with the opposite figures", () => {
+    const description = "Purchase Reversal";
+    const earlier = { ...purchase, date: "2024-01-11", type: "REVERSAL", description };
+    const undone = { ...reversal, description };
+    const mapping = map(statement(scheme("A", [purchase, earlier, undone])));
+    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[purchase]]);
+    const warning = mapping.warnings.find((w) => w.rows.includes(undone));
+    assert.deepEqual(warning.rows, [undone]);
+    assert.match(warning.message, /11 Jan 2024.*Purchase Reversal.*Check both reversals against the PDF/);
+  });
+
   test("a known bounced purchase description cannot be imported or reverse a later purchase as a sale", () => {
     const bounce = { ...extinguished, description: "Account Closed OR Transferred" };
     const bought = { ...restored, description: "Purchase" };
@@ -1150,15 +1168,23 @@ describe("reversals", () => {
     }
   });
 
-  test("a reversal that names no trade undoes a switch too, or neither when both could be it", () => {
+  test("an unnamed reversal holds a possible switch match for review without suppressing the switch", () => {
     const switchIn = { ...purchase, type: "SWITCH_IN", description: "Switch In - From Fictiva Liquid Fund" };
-    const undone = { ...reversal, description: "Reversal" };
-    const mapping = map(statement(scheme("A", [switchIn, undone])));
-    assert.deepEqual(mapping.transactions, []);
-    assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [[[switchIn, undone], verifyPair("switch in")]]);
-    const both = map(statement(scheme("A", [purchase, switchIn, undone])));
-    assert.equal(both.transactions.length, 2);
-    assert.match(summary(both).warnings[0], /^2 trades in the statement could be the one this reverses/);
+    const switchOut = { ...extinguished, type: "SWITCH_OUT", description: "Switch Out - To Fictiva Liquid Fund" };
+    for (const [trade, switched, undone, open] of [
+      [purchase, switchIn, { ...reversal, description: "Reversal" }, "0"],
+      [purchase, switchIn, { ...reversal, description: "Name Mismatch" }, "0"],
+      [extinguished, switchOut, { ...putBack, description: "Reversal" }, "171.447"],
+    ]) {
+      const mapping = map(statement(scheme("A", [switched, undone], { open })));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[switched]], undone.description);
+      assert.deepEqual(mapping.warnings.map((w) => w.rows), [[undone]]);
+      assert.ok(mapping.warnings[0].message.includes(switched.description));
+      assert.match(mapping.warnings[0].message, /Check both rows and any other possible matches against the PDF/);
+      const both = map(statement(scheme("A", [trade, switched, undone], { open })));
+      assert.deepEqual(both.transactions.map((t) => t.rows), [[switched]], undone.description);
+      assert.deepEqual(both.warnings.map((w) => w.rows), [[trade, undone]]);
+    }
   });
 
   test("an equal charge follows each of two equal SIP purchases or switches in, one of which casparser 1.5.0 retypes", () => {
@@ -1246,6 +1272,15 @@ describe("reversals", () => {
     }
   });
 
+  test("an unmatched reversal in a fund left out whole keeps its own warning, with no saved match", () => {
+    const blocked = { target: (folio, s) => ({ ...input().target(folio, s), openingCovered: false }) };
+    const mapping = map(statement(scheme("A", [putBack], { open: "10.000" })), blocked);
+    assert.deepEqual(mapping.transactions, []);
+    assert.ok(mapping.warnings.some((w) => !w.rows.length && /starts with 10\.000 units/.test(w.message)));
+    const own = mapping.warnings.find((w) => w.rows.includes(putBack));
+    assert.match(own?.message ?? "", /^No matching redemption was found in the statement/);
+  });
+
   test("a reversal with more units that names a purchase leaves an unrelated redemption alone", () => {
     for (const description of ["Purchase SIP - Reversed", "Systematic Investment Purchase-Reversed"]) {
       const redoPurchase = { ...putBack, description };
@@ -1258,11 +1293,11 @@ describe("reversals", () => {
 
   test("a reversal that puts units back without its redemption, or with more than one candidate, is a warning", () => {
     assert.deepEqual(summary(map(statement(scheme("A", [putBack])))).warnings, [
-      "No matching redemption was found in the statement, so the reversal isn't imported. If Wealthfolio has the redemption it reverses, delete it and its cash in the fund account. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
+      "No matching redemption was found in the statement, so the reversal isn't imported. Find in the PDF which redemption it reverses. Delete saved trade and cash rows only after checking that they belong to that trade and fund. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
     ]);
     const twice = summary(map(statement(scheme("A", [extinguished, { ...extinguished, date: "2021-03-31" }, putBack], { open: "342.894" }))));
     assert.equal(twice.rows.length, 2);
-    assert.match(twice.warnings[0], /^2 redemptions in the statement could be the one this reverses, so the reversal isn't imported\. After importing, find in the PDF which one it reverses, then delete that redemption and its cash in the fund account\. If that cash is a transfer/);
+    assert.match(twice.warnings[0], /^2 redemptions in the statement could be the one this reverses, so the reversal isn't imported\. Find in the PDF which redemption it reverses\. After importing, delete saved trade and cash rows only after checking that they belong to that trade and fund\. If that cash is a transfer/);
   });
 
   test("a reversal undoes only a row the other way: fewer units a purchase, more units a redemption", () => {
@@ -1415,6 +1450,24 @@ describe("mergers", () => {
     }
     const otherDay = map(statement(scheme("A", [out, { ...undone, date: "2024-08-02" }]), scheme("B", [into])));
     assert.equal(otherDay.transactions.length, 1);
+  });
+
+  test("an unmatched reversal naming a merger holds both same-day legs when it could undo one", () => {
+    const undone = tx(out.date, "REVERSAL", "-1000.00", "-50.000", null, { description: "Merger - Reversed" });
+    const matching = map(statement(scheme("A", [out]), scheme("B", [undone, into])));
+    assert.deepEqual(matching.transactions, []);
+    for (const leg of [out, into]) {
+      assert.match(matching.warnings.find((w) => w.rows.includes(leg)).message, /Merger - Reversed.*could affect this conversion/);
+    }
+    for (const data of [
+      statement(scheme("A", [out]), scheme("B", [into]), scheme("C", [undone])),
+      statement(scheme("A", [undone, out]), scheme("B", [into])),
+      statement(scheme("A", [out]), scheme("B", [{ ...undone, description: "Merger Out - Reversed" }, into])),
+    ]) {
+      const unrelated = map(data);
+      assert.equal(unrelated.transactions.length, 1);
+      assert.ok(unrelated.transactions[0].arriving);
+    }
   });
 
   test("an unmatched or ambiguous merger reversal directs users to both sides of the conversion", () => {

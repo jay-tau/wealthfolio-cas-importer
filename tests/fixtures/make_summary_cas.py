@@ -2,9 +2,9 @@
 
 Usage: python make_summary_cas.py out.pdf [--kfintech] [--wide]
 
---wide puts two numbered scheme names close to their costs, one with its
+--wide puts three numbered scheme names close to their costs, one with its
 final digits in a separate text-show op, and adds a holding with figures
-wider than the parser's numeric zones.
+wider than the parser's numeric zones and a cost split across two ops.
 
 Everything in the statement is invented: investor, PAN (ABCDE1234F, the
 PDF's user password), address, email, phone, folios, AMCs ("Fictiva Mutual
@@ -351,7 +351,12 @@ def render(folios: List[Folio], kfin: bool, wide: bool = False) -> bytes:
                 if s:
                     if not wide:
                         check_right(s, x, what)
-                    c.drawRightString(x, y, s)
+                    if wide and what == "cost" and h.code == "FBCDG":
+                        start = x - width(s)
+                        c.drawString(start, y, s[:1])
+                        c.drawString(start + width(s[:1]), y, s[1:])
+                    else:
+                        c.drawRightString(x, y, s)
             for cont in lines[1:]:
                 y -= CONT_STEP
                 c.drawString(X_SCHEME, y, cont)
@@ -396,12 +401,14 @@ def main(argv: List[str]) -> None:
     wide = "--wide" in flags
     folios = build_portfolio()
     if wide:
-        # A numbered name close to its cost, followed by genuinely wide figures.
+        # Numbered names close to their costs, followed by genuinely wide figures.
         folios = [Folio("Fictiva Mutual Fund", "91234567", [
             Holding("FFMP12", "Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 12",
                     isin("INFZ90K01FC"), D("10000"), D("100"), D("1000000"), "CAMS"),
             Holding("FFMP13", "Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 13",
                     isin("INFZ90K01LQ"), D("10000"), D("100"), D("1000000"), "CAMS"),
+            Holding("FFMP14", "Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 4",
+                    isin("INFZ90K01BC"), D("100000"), D("100"), D("10000000"), "CAMS"),
             Holding("FBCDG", "Fictiva Bluechip Fund - Direct Plan - Growth",
                     isin("INFZ90K01BA"), D("500000"), D("250"), D("123456789.01"), "CAMS"),
         ])]

@@ -206,16 +206,16 @@ for that day. For a fund priced by hand, it also becomes the fund's price for th
 treats the amount used to derive a NAV as the amount before charges.
 
 Review leaves out bonus units and units received or passed on by transmission. If the add-on can
-match a reversal to one earlier purchase, redemption or switch by units and amount, it leaves out
-both rows. If a merger reversal matches one half of a conversion, Review also leaves out the other
-half. A same-day unmatched reversal that can affect a merger also keeps both halves out. Check
-reversals by hand when there's no unique match, when they may undo an earlier reversal, when they
-move units in the same direction as the named trade or switch, or when they reverse a bonus
-allotment, transmission, segregated credit or reinvested dividend. Review also holds a possible
-failed purchase worded “Account Closed OR Transferred”. For a match by figures, verify which trade
-the reversal undoes against the PDF. Confirm the fund and the saved rows before deleting any past
-imports. Unlink a linked transfer before deleting either side and keep any row from your bank
-statement.
+match a reversal to one earlier purchase, redemption or switch by units and amount, it leaves
+out both rows. A reversal has to name a switch for the add-on to match them. If a merger reversal
+matches one half of a conversion, Review also leaves out the other half. Review holds a conversion
+when an unmatched reversal could affect one of its legs on the same day. Check reversals by hand
+when there's no unique match, when they may undo an earlier reversal, when they move units in the
+same direction as the named trade or switch, or when they reverse a bonus allotment, transmission,
+segregated credit or reinvested dividend. Review also holds a possible failed purchase worded
+“Account Closed OR Transferred”. For a match by figures, verify which trade the reversal undoes
+against the PDF. Confirm the fund and the saved rows before deleting any past imports. Unlink a
+linked transfer before deleting either side and keep any row from your bank statement.
 
 casparser lists each charge on a row of its own after its transaction, without linking the two, so
 a charge goes with the one transaction of its fund and folio on its day that it can belong to:
@@ -1200,14 +1200,17 @@ itself, listed in `runtime.json`, follow its version. CI then:
 - reads a statement in Chromium, Firefox and WebKit inside a copy of the add-on sandbox, a job per
   browser.
 
-`src/cas/cas_parse.py` patches casparser 1.5.0 in three places until upstream fixes them:
-`cdsl._resolve_missing_mf_isin`, so a CDSL fund line printed without an ISIN takes one from the
-folio details only when its scheme code, name and folio agree, and `extract._cluster_into_lines`
-with `cams_summary._glyph_runs`, so a summary statement's scheme name ending in digits isn't read
-into the cost beside it. If casparser renames or removes one of them, `tests/runtime.test.mjs`
-fails, and so does the Renovate pull request's CI. Check each patch against the new casparser, and
-drop it once casparser fixes the bug; the parse tests on `made-up-cdsl-unresolved` and
-`made-up-summary-wide` fail without them.
+`src/cas/cas_parse.py` patches three functions in casparser 1.5.0. The patch to
+`cdsl._resolve_missing_mf_isin` requires the scheme code, name and folio to agree before taking an
+ISIN from the folio details. The patches to `extract._cluster_into_lines` and
+`cams_summary._glyph_runs` keep digits drawn as part of a scheme name out of a cost drawn
+separately. Number fragments drawn separately can still join when together they make a valid
+number, so the patches preserve wide amounts. A separately drawn name suffix can still join a
+cost if the combined digits form a valid number.
+
+`tests/runtime.test.mjs` fails if casparser renames or removes one of these functions. Check each
+patch when updating casparser. The parse tests on `made-up-cdsl-unresolved` and
+`made-up-summary-wide` cover the affected layouts.
 
 Every bump also needs `THIRD_PARTY_NOTICES.md` (and perhaps `licenses/`) brought up to date; the
 tests fail until it names the new files. When casparser starts needing a package Pyodide builds,

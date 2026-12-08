@@ -1222,7 +1222,7 @@ export function DetailedImport({
   const leftOutFunds: LeftOutFund[] = (() => {
     if (!counts) return [];
     type Line = { whens: string[]; reason: string; entered?: HandEntry; transactions: Set<PlannedTransaction> };
-    const byFund = new Map<string, Omit<LeftOutFund, "label" | "lines"> & { reasons: Map<string | NonNullable<RowOutcome["leftOut"]>, Line> }>();
+    const byFund = new Map<string, Omit<LeftOutFund, "label" | "lines"> & { reasons: Map<string | NonNullable<RowOutcome["leftOut"]> | CasTransaction, Line> }>();
     for (const { row, reason } of counts.leftOut) {
       const key = fundKey(row.scheme);
       const fund = byFund.get(key) ?? {
@@ -1235,10 +1235,12 @@ export function DetailedImport({
       const entered = t?.handEntry;
       // The mapper gives both rows in a reversal pair the same reason object.
       const pair = row.leftOut?.kind === "reversal" ? row.leftOut : undefined;
-      const by = pair ?? JSON.stringify(entered ? [entered.kind, row.row.date, [...entered.ids].sort()] : [reason]);
+      // An unmatched reversal is a line of its own too: its advice is about that row.
+      const single = !pair && row.row.type === "REVERSAL" ? row.row : undefined;
+      const by = pair ?? single ?? JSON.stringify(entered ? [entered.kind, row.row.date, [...entered.ids].sort()] : [reason]);
       const line = fund.reasons.get(by) ?? { whens: [], reason, entered, transactions: new Set() };
-      const folio = pair && inTwoFolios(row.row) ? ` · folio ${row.folio.folio}` : "";
-      line.whens.push(pair ? `${rowDetails(row.row)}${folio}` : rowWhen(row.row));
+      const folio = (pair || single) && inTwoFolios(row.row) ? ` · folio ${row.folio.folio}` : "";
+      line.whens.push(pair || single ? `${rowDetails(row.row)}${folio}` : rowWhen(row.row));
       if (t?.handEntry) line.transactions.add(t);
       fund.reasons.set(by, line);
       byFund.set(key, fund);
