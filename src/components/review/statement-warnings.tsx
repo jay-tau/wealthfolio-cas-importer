@@ -2,9 +2,8 @@ import { Alert, AlertDescription, AlertTitle } from "@wealthfolio/ui";
 import type { WarningLine } from "../../lib/parse-warnings";
 
 /**
- * What casparser couldn't read cleanly, above Save to: each warning in the Review screen's words,
- * with what to do. An unrecognised one keeps casparser's text, selected whole with one click so it
- * can be copied and reported.
+ * What to check against the PDF, above Save to. An unrecognised parser warning keeps casparser's
+ * text, selected whole with one click so it can be copied and reported.
  */
 export function StatementWarnings({ lines, before }: { lines: WarningLine[]; before: "importing" | "saving" }) {
   if (!lines.length) return null;

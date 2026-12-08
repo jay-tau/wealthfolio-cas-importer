@@ -41,14 +41,14 @@ Every line here is its own text-show op; lines meant as separate blocks are
         lines, "PINCODE: ..." (the PINCODE line ends the block and is kept as
         the last address line; without it the rest of the page's left
         column would become address);
-      - account roster, one block per row with exactly 4 cells:
+      - account roster, one block per row, drawn with 4 cells here:
         "CDSL|NSDL Demat Account" | "<DP name>" over "DP Id: <dp> Client Id :
         <client>" | ISIN count | value, and "Mutual Fund Folios" | "Folios :
         <n>" | ISIN count | value. The roster alone creates the accounts (in
         roster order) and their balance and folios (= the printed ISIN
-        count). The DP name and DP Id lines must stack into one cell: shifted
-        10 pt apart they make 5 cells, and casparser 1.4.1 dropped the whole
-        account (1.5.0 reads 4 or 5 cells, casparser#151);
+        count). This fixture stacks the DP name and DP Id into one cell to
+        work with 1.4.1 too. At 10 pt apart they make 5 cells, which 1.5.0
+        also reads (casparser#151);
       - owners: an "Accounts in the single|joint name of" line resets them,
         then each "<NAME> (PAN : <PAN>)" line (its own block, no "Mutual" in
         it) adds one; each roster row takes the owners collected so far.
@@ -64,8 +64,8 @@ Every line here is its own text-show op; lines meant as separate blocks are
       - NSDL: "NSDL Demat Account" stacked over "DP Name : <DP> ... DP ID :
         IN...  CLIENT ID : ..." (this header form is typed NSDL only when the
         same block says NSDL and not CDSL; with the label 16 pt above, the
-        NSDL holdings silently go nowhere and the account keeps only its
-        roster balance). "DP Name : <DP> ... DPID : IN<dp><client>" (16
+        NSDL holdings are left out and the account keeps its roster
+        balance). "DP Name : <DP> ... DPID : IN<dp><client>" (16
         chars) also works, typed by its IN prefix;
       - "STATEMENT OF TRANSACTIONS ..." switches holdings parsing off, so the
         transaction ledger is skipped;
@@ -87,9 +87,9 @@ Every line here is its own text-show op; lines meant as separate blocks are
     account. Row: "<CODE> - <scheme>" (wraps) | ISIN | Folio | ARN code or
     DIRECT | Units | NAV | Invested | Valuation | TER % | Commission |
     Profit/(Loss) | Return %. The code prefix links the row to its
-    descriptive group's UCC, and in casparser 1.5.0 to its ISIN when the
-    row prints none (all the descriptive groups feed).
-    Tried and silently wrong, with no parse_warnings:
+    descriptive group's UCC. In casparser 1.5.0 the group can also supply
+    the ISIN when the holdings row prints none.
+    Known misreads in these columns:
       - a loss in brackets: pnl null and return = TER (brackets are not
         numbers), so losses print with a minus sign;
       - blank Invested with TER etc. still printed: invested = valuation,

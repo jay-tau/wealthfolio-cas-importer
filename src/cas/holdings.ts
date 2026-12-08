@@ -122,7 +122,7 @@ const HALF = dec("0.5");
 /**
  * Why a summary statement's line may have been misread, or undefined when its units × NAV give its
  * value to the paisa plus the units' and NAV's rounding, or it has neither units nor value. casparser
- * reads a cell it can't read as 0 without a warning.
+ * can read an unreadable units, NAV or value cell as 0 without a warning.
  */
 function misread(h: StatementHolding) {
   if (!positive(h.units)) return positive(h.value) ? `It has no units but a value of ${rupees(h.value)}` : undefined;

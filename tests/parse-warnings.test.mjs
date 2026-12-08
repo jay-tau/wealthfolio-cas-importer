@@ -49,9 +49,8 @@ test("casparser 1.5.0's warning formats are read from its text", () => {
   assert.deepEqual(readWarning(onPage(3, "'FFXDG-Fictiva X Fund / Registrar : CAMS'")), { kind: "skipped", page: "3", text: "FFXDG-Fictiva X Fund / Registrar : CAMS" });
   assert.deepEqual(readWarning(discarded("folio boundary", "'FFXDG-Fictiva X Fund'")), { kind: "skipped", where: "folio boundary", text: "FFXDG-Fictiva X Fund" });
   assert.deepEqual(readWarning(inferred("INFZ90K01BA1")), { kind: "value", isin: "INFZ90K01BA1" });
-  assert.deepEqual(readWarning(account("CDSL Demat Account", "FICTIVA (INDIA) SECURITIES LIMITED", "0", "546150.95")), {
-    kind: "account", type: "CDSL Demat Account", name: "FICTIVA (INDIA) SECURITIES LIMITED", read: "0", printed: "546150.95",
-  });
+  const mismatch = account("CDSL Demat Account", "FICTIVA (INDIA) SECURITIES LIMITED", "0", "546150.95");
+  assert.deepEqual(readWarning(mismatch), { kind: "account", text: mismatch });
   // casparser quotes names and printed text as Python's repr does: a control character is an escape,
   // and a name with a single quote is in double quotes, unless it has a double quote too.
   const quoted = [
@@ -166,15 +165,11 @@ test("a fund that wasn't read says its transactions aren't imported, and where t
   );
 });
 
-test("a CDSL account whose holdings don't add up is worded as the holdings Review screen's own check, which it doesn't repeat", () => {
+test("a CDSL account warning leaves the depository Review screen to do its own check", () => {
   const folios = account("Mutual Fund Folios", "Mutual Fund Folios", "319411.56", "367206.37");
   const demat = account("CDSL Demat Account", "FICTIVA SECURITIES\u0002 LIMITED", "546150.950", "546150.9");
   const unnamed = account("NSDL Demat Account", "", "0", "1250.00");
-  assert.deepEqual(lines([folios, demat, unnamed]), [
-    "Mutual fund folios: the statement's summary value was read as ₹3,67,206.37, but the holdings found add up to ₹3,19,411.56, ₹47,794.81 less. Check the PDF for missing or misread holdings, including types this add-on can't read.",
-    "FICTIVA SECURITIES LIMITED demat account: the statement's summary value was read as ₹5,46,150.90, but the holdings found add up to ₹5,46,150.95, ₹0.05 more. Check the PDF for missing or misread holdings, including types this add-on can't read.",
-    "NSDL Demat Account: the statement's summary value was read as ₹1,250, but the holdings found add up to ₹0, ₹1,250 less. Check the PDF for missing or misread holdings, including types this add-on can't read.",
-  ]);
+  assert.equal(lines([folios])[0].message, folios);
   // The holdings Review screen checks every account itself, allowing for rounding.
   assert.deepEqual(lines([folios, demat, unnamed, flexiGap], { checksAccounts: true }), [lines([flexiGap])[0]]);
   // Figures it can't read keep casparser's text to copy and report.

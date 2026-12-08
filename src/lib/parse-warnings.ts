@@ -1,5 +1,4 @@
 import { abs, add, boundedDecimal, cmp, dec, format, sub } from "../cas/decimal.ts";
-import { gapLine } from "../cas/holdings.ts";
 import { rowsMissClosing, UNIT_TOLERANCE } from "../cas/mapping.ts";
 import type { CasData, CasScheme } from "../cas/types.ts";
 import { fundKey, holdingKey } from "./choices.ts";
@@ -26,11 +25,8 @@ export type ParseWarning =
   | { kind: "skipped"; page?: string; where?: string; text: string }
   /** A depository statement's fund line whose NAV and value were worked out from its largest amount. */
   | { kind: "value"; isin: string }
-  /**
-   * A CDSL statement's account whose holdings, as read, don't add up to the value its summary prints:
-   * its type ("CDSL Demat Account", "Mutual Fund Folios") and broker as casparser names it.
-   */
-  | { kind: "account"; type: string; name: string; read: string; printed: string }
+  /** A CDSL account whose holdings don't add up to its printed value. */
+  | { kind: "account"; text: string }
   | { kind: "other"; text: string };
 
 // A Python string's repr, as casparser quotes names and printed text: in single quotes, or in double
@@ -54,7 +50,7 @@ const UNREAD_AT = new RegExp(
   "u",
 );
 const VALUE = /^MF holdings (.*?): no closing nav\/value pair; inferred from max tail(?![\s\S])/;
-const ACCOUNT = /^(.+?) \((.*)\): parsed holdings value (\S+) does not match statement balance (\S+)(?![\s\S])/;
+const ACCOUNT = /^.+? \(.*\): parsed holdings value (\S+) does not match statement balance (\S+)(?![\s\S])/;
 
 const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
 
@@ -77,8 +73,8 @@ export function readWarning(text: string): ParseWarning {
   if ((m = UNREAD_ON_PAGE.exec(text))) return { kind: "skipped", page: m[1], text: unrepr(m[2]) };
   if ((m = UNREAD_AT.exec(text))) return { kind: "skipped", where: m[1], text: unrepr(m[2]) };
   if ((m = VALUE.exec(text))) return { kind: "value", isin: m[1].trim() };
-  if ((m = ACCOUNT.exec(text)) && boundedDecimal(m[3]) && boundedDecimal(m[4])) {
-    return { kind: "account", type: m[1], name: m[2], read: m[3], printed: m[4] };
+  if ((m = ACCOUNT.exec(text)) && boundedDecimal(m[1]) && boundedDecimal(m[2])) {
+    return { kind: "account", text };
   }
   return { kind: "other", text };
 }
@@ -188,12 +184,7 @@ export function warningLine(warning: ParseWarning, context: WarningContext): War
       return {
         text: `${isinName(warning.isin, context)}: its NAV and value couldn't be read from its line, so the largest amount on that line was taken as its value. Check its NAV, value and cost against the PDF.`,
       };
-    case "account": {
-      // Named as the holdings Review screen names the account.
-      const broker = readableName(warning.name);
-      const account = warning.type === "Mutual Fund Folios" ? "Mutual fund folios" : broker ? `${broker} demat account` : warning.type;
-      return gapLine({ account, printed: format(dec(warning.printed)), read: format(dec(warning.read)), empty: false });
-    }
+    case "account":
     case "other":
       return { text: "casparser found something it couldn't read cleanly. To report it, copy its message:", message: readableName(warning.text) };
   }

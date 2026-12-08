@@ -1981,6 +1981,31 @@ async function earlierWith(activities, { edit = () => {}, ...options } = {}) {
   return { ...setUp, earlier: find(setUp.run, "NotIncludedDetailed").earlier };
 }
 
+test("Review identifies earlier cash or trades for each reversal while the opening units are missing", async () => {
+  const date = "2023-10-10";
+  const description = "Trxn reversed based on Inst. from your Bank";
+  const quantities = [10, 20, 10];
+  const activities = quantities.map((n, i) => flexiCap(`sale-${i}`, "SELL", String(n), { date: `${date}T00:00:00Z` }));
+  const { run, earlier } = await earlierWith(activities, { change(data) {
+    const folio = data.folios[0];
+    const fund = folio.schemes.find((s) => s.isin === "INFZ90K01FC8");
+    folio.schemes = [fund];
+    data.folios = [folio];
+    fund.transactions = quantities.map((n) => ({
+      date, description, type: "REVERSAL", amount: String(-n * 50), units: String(-n), nav: "50", balance: null,
+      dividend_rate: null, gift_folio: null,
+    }));
+    fund.close = fund.close_calculated = "1210";
+    return data;
+  } });
+  assert.deepEqual(earlier.map((fund) => fund.waiting), [3]);
+  const notes = find(run, "StatementWarnings").lines.map((line) => line.text);
+  assert.equal(notes.length, 3);
+  for (const [i, row] of [`${description} (1 of 2) · ₹500`, `${description} · ₹1,000`, `${description} (2 of 2) · ₹500`].entries()) {
+    assert.ok(notes[i].includes(`10 Oct 2023 · ${row}. Wealthfolio has a sale or cash matching this reversal.`), notes[i]);
+  }
+});
+
 test("a fund waiting for earlier purchases says what its account already has of them", async () => {
   const shape = (earlier) => earlier.map(({ units, waiting, accounts }) => ({ units, waiting, accounts }));
   const mf = (held) => [{ units: "1,250.000", account: "Mutual funds", folios: ["91234567 / 12"], ...(held && { held }) }];

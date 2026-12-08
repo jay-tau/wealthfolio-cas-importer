@@ -1,7 +1,7 @@
 import type { ActivityDetails, ActivityImport } from "@wealthfolio/addon-sdk";
 import { abs, add, cmp, dec, type Dec, format, neg, sub } from "./decimal.ts";
 import type { EntryFacts } from "./bank-entries.ts";
-import type { FundAsset, Mapping, MappedTransaction, RowOutcome } from "./mapping.ts";
+import type { FundAsset, Mapping, MappedTransaction, MappingWarning, RowOutcome } from "./mapping.ts";
 import {
   bankAmounts,
   bankCandidates,
@@ -245,6 +245,12 @@ export function breakdown({
     else b.leftOut.push({ row: outcome, reason: invalidReason(t), kind: "row" });
   }
   return b;
+}
+
+/** Row warnings that need to be shown separately because a scheme-wide problem supplies the outcome reason. */
+export function blockedRowWarnings(warnings: readonly MappingWarning[]) {
+  const blocked = new Set(warnings.flatMap((w) => w.leftOut && !w.unbalanced && !w.rows.length ? [w.section] : []));
+  return warnings.filter((w) => w.rows.length && blocked.has(w.section));
 }
 
 /**

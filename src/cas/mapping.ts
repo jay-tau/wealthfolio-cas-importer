@@ -1,7 +1,7 @@
 import type { ActivityCharge, ActivityImport, ActivityType } from "@wealthfolio/addon-sdk";
 import { hasSegregatedMarker, readableName } from "../lib/fund-name.ts";
 import { plural } from "../lib/plural.ts";
-import { quantity as quantityText, rupees } from "../lib/review-format.ts";
+import { movements, quantity as quantityText, rupees } from "../lib/review-format.ts";
 import { sha256 } from "../lib/sha256.ts";
 import { abs, add, cmp, dec, type Dec, format, isZero, mul, neg, step, sub } from "./decimal.ts";
 import { fundRef } from "./plan.ts";
@@ -226,6 +226,8 @@ const UNSUPPORTED: Partial<Record<TransactionType, string>> = {
 /** Wealthfolio deletes both sides of a linked transfer, and the bank's side may be the user's own row. */
 const REVERSAL_CASH_NOTE =
   "If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.";
+const MERGER_REVERSAL_NOTE =
+  "Review both sides of the merger against the PDF. In Wealthfolio, check the conversion or any trades and cash from an older import.";
 
 interface Scheme {
   folio: CasFolio;
@@ -539,11 +541,17 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     // units and amount, including when the real original is on an earlier statement.
     const restores = units !== null && dec(units).n > 0n;
     const switched = SWITCH_WORDS.test(description);
-    const namesTrade = restores ? /redemption|units extinguished/i.test(description) : /purchase|\bsip\b|from your bank/i.test(description);
-    const transmission = /^\s*(?:purchase[\s-]+)?transmission\b/i.test(description);
+    const namesSale = /redemption|units extinguished/i.test(description);
+    const namesPurchase = /purchase|\bsip\b|from your bank/i.test(description);
+    const namesTrade = restores ? namesSale : namesPurchase;
+    const transmission = /(?:^\s*|\bpurchase[\s-]+)transmission\b/i.test(description);
     // "Purchase Transmission In" is a transmission, and "Redemption of Bonus Units" is a sale.
     if (transmission || (!switched && !namesTrade && /\b(?:bonus|transmission|segregat\w*)\b/i.test(description))) {
       reversal.problem = "This reversal of a unit movement isn't imported. Check both rows against the PDF.";
+      continue;
+    }
+    if (!switched && !namesTrade && (restores ? namesPurchase : namesSale)) {
+      reversal.problem = "The units on this row move in the same direction as the named trade, so the reversal isn't imported. Check whether it undoes an earlier reversal. Reconcile the affected trades and cash in Wealthfolio using the PDF.";
       continue;
     }
     const trade: TransactionType[] = restores ? ["REDEMPTION"] : ["PURCHASE", "PURCHASE_SIP"];
@@ -566,10 +574,12 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
       reversal.reverses = candidates[0];
       candidates[0].reversedBy = reversal;
     } else {
-      reversal.problem =
-        candidates.length === 0
-          ? `No matching ${what} was found in the statement, so the reversal isn't imported. If Wealthfolio has the ${what} it reverses, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`
-          : `${plural(candidates.length, what)} in the statement could be the one this reverses, so the reversal isn't imported. Delete the reversed ${what} and its cash in the fund account after importing. ${REVERSAL_CASH_NOTE}`;
+      const unmatched = candidates.length === 0;
+      const reason = unmatched
+        ? `No matching ${what} was found in the statement`
+        : `${plural(candidates.length, what, movements(what))} in the statement could be the one this reverses`;
+      const cleanup = unmatched ? `If Wealthfolio has the ${what} it reverses, delete it and its cash in the fund account.` : `Delete the reversed ${what} and its cash in the fund account after importing.`;
+      reversal.problem = `${reason}, so the reversal isn't imported. ${merger ? MERGER_REVERSAL_NOTE : `${cleanup} ${REVERSAL_CASH_NOTE}`}`;
     }
   }
 
@@ -842,14 +852,18 @@ function reversalMessage(original: Entry, input: MappingInput) {
   const what = REVERSED_WORDS[original.row.type] ?? "purchase";
   const omitted = `The statement reverses this ${what}, so neither row is imported.`;
   if (original.row.type === "SWITCH_IN_MERGER" || original.row.type === "SWITCH_OUT_MERGER") {
-    return `${omitted} If Wealthfolio has the conversion, review both sides against the PDF.`;
+    return `${omitted} ${MERGER_REVERSAL_NOTE}`;
   }
   const activity = original.kind === "sell" ? "sale" : "purchase";
   if (!rows) {
     return `${omitted} If Wealthfolio has the ${activity} from an earlier import, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`;
   }
-  if ([rows.activity, rows.cash, rows.bank].some((row) => row?.sourceRecordId && input.hasRecord?.(row.accountId, row.sourceRecordId))) {
+  const saved = (row?: ActivityImport) => row?.sourceRecordId && input.hasRecord?.(row.accountId, row.sourceRecordId);
+  if (saved(rows.activity)) {
     return `Wealthfolio has this ${activity} from an earlier import, but the statement reverses it. Delete that ${activity} and its cash in the fund account; neither row is imported. ${REVERSAL_CASH_NOTE}`;
+  }
+  if (saved(rows.cash) || saved(rows.bank)) {
+    return `${omitted} Wealthfolio has cash from an earlier import of this ${activity}. Delete that import's remaining cash. ${REVERSAL_CASH_NOTE}`;
   }
   if (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash))) {
     return `${omitted} Wealthfolio has a matching ${activity} or cash row. Delete rows only if they came from an earlier import of this trade. ${REVERSAL_CASH_NOTE}`;

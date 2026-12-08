@@ -216,8 +216,7 @@ def check_left(s: str, x: float, limit: float, what: str):
 
 
 def check_right(s: str, x_hi: float, what: str):
-    # casparser assigns a glyph by its midpoint; the leftmost one must be
-    # inside the column's NUMERIC_WIDTH zone.
+    # Keep this fixture readable by casparser 1.4.1, which uses each glyph's midpoint.
     mid = x_hi - width(s) + width(s[0]) / 2
     if mid < x_hi - NUMERIC_WIDTH + 1:
         raise SystemExit(f"{what} too wide for the {NUMERIC_WIDTH}pt numeric zone: {s!r}")

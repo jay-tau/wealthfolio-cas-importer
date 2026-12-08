@@ -34,6 +34,7 @@ import {
 import {
   bankMovements,
   bankPairs,
+  blockedRowWarnings,
   breakdown,
   type DuplicateState,
   fundGroups,
@@ -1182,6 +1183,12 @@ export function DetailedImport({
   const placeOf = (row: CasTransaction) => places.get(row);
   /** " (1 of 2)" after a movement, for a row with a place. */
   const marker = (place: ReturnType<typeof placeOf>) => (place ? ` (${place.n} of ${place.of})` : "");
+  const rowWhen = (row: CasTransaction) => `${longDate(row.date)} · ${readableName(row.description).trim() || row.type}${marker(placeOf(row))}`;
+  const blockedNotes = new Set(blockedRowWarnings(shownWarnings).map((w) => {
+    const row = w.rows[0];
+    const details = [rowWhen(row), amountOf(row)].filter(Boolean).join(" · ");
+    return `${fundNameOf(fundKey(w.section))}, folio ${w.folio}. ${details}. ${w.message}`;
+  }));
   // Group by today's screen names once, so rendering each table row needs only a lookup.
   const equalFolios = useMemo(() => {
     const names = new Map(items.map(({ key }) => [key, fundNameOf(key)]));
@@ -1218,7 +1225,7 @@ export function DetailedImport({
       const entered = t?.handEntry;
       const by = JSON.stringify(entered ? [entered.kind, row.row.date, [...entered.ids].sort()] : [reason]);
       const line = fund.reasons.get(by) ?? { whens: [], reason, entered, transactions: new Set() };
-      line.whens.push(`${longDate(row.row.date)} · ${readableName(row.row.description).trim() || row.row.type}${marker(placeOf(row.row))}`);
+      line.whens.push(rowWhen(row.row));
       if (t?.handEntry) line.transactions.add(t);
       fund.reasons.set(by, line);
       byFund.set(key, fund);
@@ -2621,12 +2628,15 @@ export function DetailedImport({
         )}
       </div>
       <StatementWarnings
-        lines={warningLines(statement.parse_warnings, {
-          statement,
-          nameOf: (key) => (itemOf.has(key) ? fundNameOf(key) : undefined),
-          asksUnbalanced: true,
-          unasked,
-        })}
+        lines={[
+          ...warningLines(statement.parse_warnings, {
+            statement,
+            nameOf: (key) => (itemOf.has(key) ? fundNameOf(key) : undefined),
+            asksUnbalanced: true,
+            unasked,
+          }),
+          ...[...blockedNotes].map((text) => ({ text })),
+        ]}
         before="importing"
       />
       <SaveToDetailed

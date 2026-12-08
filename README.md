@@ -208,10 +208,11 @@ treats the amount used to derive a NAV as the amount before charges.
 Review leaves out bonus units and units received or passed on by transmission. If the add-on can
 match a reversal to one earlier purchase, redemption or switch by units and amount, it leaves out
 both rows. If a merger reversal matches one half of a conversion, Review also leaves out the other
-half. A reversal with no unique match, or a reversal of a bonus allotment, transmission or
-segregated credit, needs manual review. If an earlier import saved a trade for a reversal, follow the
-warning about removing it and any related cash. Unlink a linked transfer before deleting either
-side and keep any row from your bank statement.
+half. Check reversals by hand when there's no unique match, when they move units in the same
+direction as the named purchase or redemption, or when they reverse a bonus allotment, transmission
+or segregated credit. If an earlier import saved a trade for a reversal, follow the warning about
+removing it and any related cash. Unlink a linked transfer before deleting either side and keep any
+row from your bank statement.
 
 casparser lists each charge on a row of its own after its transaction, without linking the two, so
 a charge goes with the one transaction of its fund and folio on its day that it can belong to:
@@ -660,7 +661,8 @@ folio's imports from depository statements.
 
 A summary statement's fund whose units × NAV don't give its value, to the paisa plus the units'
 and NAV's rounding, is left out as possibly misread. So is a fund with units and no NAV or a value
-and no units. casparser 1.5.0 still reads a cell it can't read, such as "N.A.", as 0 without a warning.
+and no units. casparser 1.5.0 can still read an unreadable units, NAV or value cell, such as "N.A.",
+as 0 without a warning.
 Check the line against the PDF. You still confirm its asset so the import can preserve the fund's
 existing units, cost, price and earlier import records in the folio's account. Without such a holding, the
 fund isn't added, even from another folio's line. This holds in the account the line's folio goes to;

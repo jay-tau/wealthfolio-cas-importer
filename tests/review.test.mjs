@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { format } from "../src/cas/decimal.ts";
 import { mapStatement } from "../src/cas/mapping.ts";
 import { bankMatches, fundRef, fundRefs, importRows, indexActivities, planImport, RECORD_PREFIX, rowsOf } from "../src/cas/plan.ts";
-import { bankMovements, bankPairs, breakdown, describes, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
+import { bankMovements, bankPairs, blockedRowWarnings, breakdown, describes, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
 
 const tx = (date, type, amount, units = null, nav = null, extra = {}) => ({
   date, description: type, amount, units, nav, balance: null, type, dividend_rate: null, gift_folio: null, ...extra,
@@ -53,12 +53,14 @@ const entry = (entryId, activityType, amount, date, comment, extra = {}) => ({
 function planFor(data, { existing = [], bank, skip = () => false, covered = () => true, unbalanced = () => false } = {}) {
   const target = (f, s) => (skip(f, s) ? undefined : { accountId: ACCOUNT, asset: asset(s), bankAccountId: bank });
   const funds = fundRefs(data.folios.flatMap((f) => f.schemes.map(asset)), profiles);
+  const activities = indexActivities(existing, funds);
   const mapping = mapStatement(data, {
     target: (f, s) => {
       const t = target(f, s);
       return t && { ...t, openingCovered: covered(f, s), importUnbalanced: unbalanced(f, s) };
     },
-    alreadyImported: indexActivities(existing, funds).has,
+    alreadyImported: activities.has,
+    hasRecord: activities.hasRecord,
   });
   const plan = planImport(mapping, existing, check(rowsOf(mapping)), funds);
   return { mapping, plan, planned: plannedOf(plan), target, funds, existing };
@@ -68,6 +70,24 @@ const sip = (date, amount = "4999.75", units = "103.088", nav = "48.5000") => [
   tx(date, "PURCHASE_SIP", amount, units, nav),
   tx(date, "STAMP_DUTY_TAX", "0.25"),
 ];
+
+test("Review gives cleanup advice even when the fund is missing its opening units", () => {
+  const sale = tx("2024-01-20", "REDEMPTION", "-1000", "-10", "100", { description: "Trxn reversed based on Inst. from your Bank" });
+  const prior = { open: "15", close: "5", close_calculated: "5" };
+  const earlier = planFor(statement(folio("F1", [scheme("A", [sale], prior)])));
+  const existing = [stored(earlier.mapping.transactions[0].activity)];
+  const reversal = { ...sale, type: "REVERSAL" };
+  const data = statement(folio("F1", [scheme("A", [reversal], prior)]));
+  const { mapping, planned } = planFor(data, { existing, covered: () => false });
+  const counts = breakdown({ mapping, planned, sent: () => false, why: () => "answers" });
+  assert.equal(counts.earlier, 1);
+  assert.equal(counts.toImport, 0);
+  assert.deepEqual(counts.leftOut, []);
+  const [note] = blockedRowWarnings(mapping.warnings);
+  assert.deepEqual(note.rows, [reversal]);
+  assert.match(note.message, /An earlier import added the reversal to Wealthfolio as a sale/);
+  assert.deepEqual(blockedRowWarnings(planFor(data, { existing }).mapping.warnings), []);
+});
 
 describe("row outcomes", () => {
   test("every row but event-only rows and charges added to a transaction, with its transaction or why it's left out", () => {
