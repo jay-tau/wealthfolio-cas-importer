@@ -17,6 +17,7 @@ _PRINTED_NUMBER = re.compile(r"(?:\d+|\d{1,2}(?:,\d{2})+,\d{3}|\d{1,3}(?:,\d{3})
 
 def _resolve_from_matching_folio(name, folio, scheme_meta):
     # casparser 1.5.0 can pick a different fund's ISIN when its scheme code and name look alike.
+    # Drop this patch once casparser ships a change for codereverser/casparser#169.
     code, scheme_name = cdsl._split_scheme_code(name or "")
     meta = scheme_meta.get(code, {})
     if (
@@ -28,7 +29,10 @@ def _resolve_from_matching_folio(name, folio, scheme_meta):
     return _resolve_missing_isin(name, folio, scheme_meta)
 
 
+# The next two patches keep a summary scheme name's trailing digits out of the cost beside it.
+# Drop them once casparser ships a change for codereverser/casparser#170.
 def _mark_number_glyphs(atoms, page_num):
+    atoms = list(atoms)
     for index, atom in enumerate(atoms):
         numeric_atom = all(char.text in cams_summary.NUMBER_GLYPHS or char.text.isspace() for char in atom.chars)
         for char in atom.chars:
@@ -39,6 +43,11 @@ def _mark_number_glyphs(atoms, page_num):
 
 
 def _separate_number_runs(chars):
+    # A list, as casparser's _glyph_runs returns.
+    return list(_number_runs(chars))
+
+
+def _number_runs(chars):
     for run in _glyph_runs(chars):
         # Keep fragments of one printed amount together. A text atom ending in digits or two
         # adjacent amounts can otherwise be swept whole into the column where the run ends.

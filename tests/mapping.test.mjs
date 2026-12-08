@@ -1123,6 +1123,50 @@ describe("reversals", () => {
     assert.match(mapping.warnings.find((w) => w.rows.includes(bounce)).message, /may record a failed purchase/);
   });
 
+  test("a bounced SIP casparser types as a redemption is left out with the purchase it undoes", () => {
+    const sip = tx("2023-10-02", "PURCHASE_SIP", "500.00", "10.000", "50.0000", { description: "SIP Purchase" });
+    const bounce = tx("2023-10-09", "REDEMPTION", "-500.00", "-10.000", "50.0000", { description: "Account Closed OR Transferred" });
+    const mapping = map(statement(scheme("A", [sip, bounce])));
+    assert.deepEqual(mapping.transactions, []);
+    assert.deepEqual(mapping.warnings.map((w) => w.rows), [[sip, bounce]]);
+    assert.match(mapping.warnings[0].message, /^This purchase matches the reversal by units and amount, so neither row is imported\./);
+    // With two such purchases, each is held, naming the bounce.
+    const again = { ...sip, date: "2023-10-03" };
+    const two = map(statement(scheme("A", [sip, again, bounce])));
+    assert.deepEqual(two.transactions, []);
+    for (const row of [sip, again]) {
+      assert.match(two.warnings.find((w) => w.rows.includes(row)).message, /^The row on 9 Oct 2023 \(“Account Closed OR Transferred”\) may record this purchase failing/);
+    }
+    // Add-on 3.4.0 imported the bounce as a sale, with its row ID.
+    const legacy = rowsOf(map(statement(scheme("A", [{ ...bounce, description: "Redemption" }]))));
+    const saved = map(statement(scheme("A", [sip, bounce])), indexed([{ ...legacy[0], amount: "1" }]));
+    assert.match(saved.warnings[0].message, /A saved Wealthfolio row may be the sale or cash from an earlier import of this row\./);
+  });
+
+  test("a reversal worded as a failed payment names a purchase whichever way its units go", () => {
+    // With more units it moves the same way as a purchase, so it can't cancel an unrelated redemption.
+    for (const description of ["Payment not received - Reversed", "Cheque Dishonoured"]) {
+      const undone = { ...putBack, description };
+      const mapping = map(statement(scheme("A", [extinguished, undone], { open: "171.447" })));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]], description);
+      assert.match(mapping.warnings.find((w) => w.rows.includes(undone)).message, /move in the same direction as the named trade/, description);
+    }
+  });
+
+  test("a reversal that names a sale of IDCW reinvestment or bonus units is a trade's", () => {
+    // A sale of reinvested-dividend units, put back: matched with the redemption, not held as a dividend.
+    const sale = { ...extinguished, description: "Redemption of IDCW Reinvestment units" };
+    const putSaleBack = { ...putBack, description: "Redemption of IDCW Reinvestment units - Reversed" };
+    const matched = map(statement(scheme("A", [sale, putSaleBack], { open: "171.447" })));
+    assert.deepEqual(matched.transactions, []);
+    assert.match(matched.warnings[0].message, /^This redemption matches the reversal by units and amount/);
+    // A reversal with fewer units that names a sale of bonus units undoes bonus units moving in, not a trade.
+    const undone = { ...bounced, description: "Redemption of Bonus Units - Reversal" };
+    const held = map(statement(scheme("A", [purchase, undone])));
+    assert.deepEqual(held.transactions.map((t) => t.rows), [[purchase]]);
+    assert.deepEqual(summary(held).warnings, ["This reversal of a unit movement isn't imported. Check both rows against the PDF."]);
+  });
+
   test("an IDCW reinvestment reversal leaves an equal switch alone", () => {
     const dividend = { ...purchase, type: "DIVIDEND_REINVEST", description: "IDCW Reinvestment @ Rs.1.00 per unit", dividend_rate: "1" };
     const switchIn = { ...purchase, type: "SWITCH_IN", description: "Switch In" };

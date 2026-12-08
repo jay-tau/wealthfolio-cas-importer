@@ -1210,7 +1210,10 @@ cost if the combined digits form a valid number.
 
 `tests/runtime.test.mjs` fails if casparser renames or removes one of these functions. Check each
 patch when updating casparser. The parse tests on `made-up-cdsl-unresolved` and
-`made-up-summary-wide` cover the affected layouts.
+`made-up-summary-wide` cover the affected layouts. Drop the CDSL patch once casparser ships a change
+for [codereverser/casparser#169](https://github.com/codereverser/casparser/issues/169), and the two
+summary patches once it ships one for
+[codereverser/casparser#170](https://github.com/codereverser/casparser/issues/170).
 
 Every bump also needs `THIRD_PARTY_NOTICES.md` (and perhaps `licenses/`) brought up to date; the
 tests fail until it names the new files. When casparser starts needing a package Pyodide builds,

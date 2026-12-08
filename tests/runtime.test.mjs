@@ -63,6 +63,16 @@ for module, name, patch in [
     (cams_summary, "_glyph_runs", cas_parse._separate_number_runs),
 ]:
     assert getattr(module, name) is patch, (module.__name__, name)
+# The originals still take what the patches pass them, and the helpers they use still exist.
+import inspect
+for original, parameters in [
+    (cas_parse._resolve_missing_isin, ["name", "folio", "scheme_meta"]),
+    (cas_parse._cluster_into_lines, ["atoms", "page_num"]),
+    (cas_parse._glyph_runs, ["chars"]),
+]:
+    assert list(inspect.signature(original).parameters) == parameters, (original.__name__, inspect.signature(original))
+assert callable(cdsl._split_scheme_code) and set("0123456789,.") <= set(cams_summary.NUMBER_GLYPHS)
+assert isinstance(cams_summary._glyph_runs([]), list)
 `);
 });
 

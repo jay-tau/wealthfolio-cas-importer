@@ -258,6 +258,8 @@ interface Entry {
   reversedBy?: Entry;
   /** The reversal names a merger, even when an older parser saw an ordinary trade. */
   mergerReversal?: boolean;
+  /** A bounced purchase casparser still types as a redemption: "Account Closed OR Transferred". */
+  bounce?: boolean;
   /** The merger leg this reversal could undo. */
   undoesMerger?: "SWITCH_IN_MERGER" | "SWITCH_OUT_MERGER";
   /** The other leg of a merger. */
@@ -332,7 +334,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           // An unmatched reversal keeps its own warning too, as the fund's problem doesn't say to check it.
           const message = checked
             ? withEarlierReversal(reversalMessage(checked, input), entry, target, id, input)
-            : entry.row.type === "REVERSAL" && entry.problem
+            : (entry.row.type === "REVERSAL" || entry.bounce) && entry.problem
               ? withEarlierReversal(entry.problem, entry, target, id, input)
               : earlierReversalNote(entry, target, id, input);
           if (message) warn([...(original ? [original.row, ...original.charges] : []), entry.row, ...entry.charges], message);
@@ -519,6 +521,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
       entry.problem = `This row changes the unit balance from ${format(unitsHeldBefore(scheme, index))} to ${format(dec(row.balance!))} without listing any units, so it isn't imported.`;
     } else if (row.type === "REDEMPTION" && /\baccount\s+closed\s+or\s+transferred\b/i.test(row.description)) {
       entry.kind = undefined;
+      entry.bounce = true;
       entry.problem = "This row may record a failed purchase. Check it and the purchase against the PDF before reconciling any trades and cash in Wealthfolio.";
     } else if (!entry.kind && !CHARGES[row.type] && row.type !== "REVERSAL") {
       entry.problem = UNSUPPORTED[row.type] ?? UNSUPPORTED.UNKNOWN;
@@ -564,7 +567,8 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     const restores = units !== null && dec(units).n > 0n;
     const namesSwitch = SWITCH_WORDS.test(description);
     const namesSale = /redemption|units extinguished|systematic\s+withdrawal|\bswp\b/i.test(description);
-    const bounced = !restores && /dishonoured|payment\s+not\s+received|insufficient\s+balance/i.test(description);
+    // Either way, a payment that failed undoes a purchase.
+    const bounced = /dishonoured|payment\s+not\s+received|insufficient\s+balance/i.test(description);
     const namesPurchase = !namesSale && (bounced || /purchase|\bsip\b|\bsys(?:tematic|\.)?\s+invest|\binstal+ment\b|from your bank/i.test(description));
     const namesTrade = namesSale || namesPurchase;
     const merger = namesSwitch ? /merger/i.test(description) : !namesTrade && /\bmerger\b/i.test(description);
@@ -622,6 +626,31 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
         : `${plural(candidates.length, what, movements(what))} in the statement could be the one this reverses`;
       const cleanup = `Find in the PDF which ${what} it reverses. ${unmatched ? "Delete" : "After importing, delete"} saved trade and cash rows only after checking that they belong to that trade and fund.`;
       reversal.problem = `${reason}, so the reversal isn't imported. ${merger ? MERGER_REVERSAL_NOTE : `${cleanup} ${REVERSAL_CASH_NOTE}`}`;
+    }
+  }
+
+  // A bounced purchase casparser still types as a redemption pairs with the one earlier purchase
+  // with its opposite units and amount, so neither is imported; with several, each is held.
+  for (const bounce of state.entries) {
+    if (!bounce.bounce) continue;
+    const opposite = (figure: string | null) => (figure === null ? null : format(neg(dec(figure))));
+    const [units, amount] = [opposite(bounce.row.units), opposite(bounce.row.amount)];
+    if (units === null || amount === null) continue;
+    const candidates = state.entries.filter(
+      (entry) =>
+        entry.index < bounce.index &&
+        (entry.row.type === "PURCHASE" || entry.row.type === "PURCHASE_SIP") &&
+        !entry.reversedBy &&
+        sameNumber(entry.row.units, units) &&
+        sameNumber(entry.row.amount, amount),
+    );
+    if (candidates.length === 1) {
+      bounce.reverses = candidates[0];
+      candidates[0].reversedBy = bounce;
+    } else {
+      for (const purchase of candidates) {
+        purchase.problem ??= `The row ${reversalLabel(bounce.row)} may record this purchase failing, so it isn't imported. Check both rows against the PDF.`;
+      }
     }
   }
 
@@ -927,9 +956,9 @@ function reversalMessage(original: Entry, input: MappingInput) {
   return omitted;
 }
 
-/** Rows that an older import may have saved before casparser recognized this reversal. */
+/** Rows that an older import may have saved before casparser recognized this reversal, or for a bounced purchase it still types as a redemption. */
 function earlierReversalNote(entry: Entry, target: SchemeTarget, id: string, input: MappingInput): string | undefined {
-  if (entry.row.type !== "REVERSAL") return undefined;
+  if (entry.row.type !== "REVERSAL" && !entry.bounce) return undefined;
   const type = earlierType(entry.row);
   const kind = kindOf(type);
   if (!kind) return undefined;
@@ -939,15 +968,16 @@ function earlierReversalNote(entry: Entry, target: SchemeTarget, id: string, inp
     ? "A saved Wealthfolio row may be an earlier import of this merger reversal. Verify the fund and both sides of the conversion or any earlier trades and cash in Wealthfolio."
     : undefined;
   const as = kind === "sell" ? "sale" : "purchase";
+  const it = entry.bounce ? "row" : "reversal";
   const bank = BANKED.has(type) && bankAccountId && hasRecord(bankAccountId, `${id}:bank`);
   if (hasRecord(accountId, id) || hasRecord(accountId, `${id}:cash`) || bank) {
-    return mergerNote ?? `A saved Wealthfolio row may be the ${as} or cash from an earlier import of this reversal. Delete the ${as} and cash only after confirming the fund and checking that those rows came from this reversal. ${REVERSAL_CASH_NOTE}`;
+    return mergerNote ?? `A saved Wealthfolio row may be the ${as} or cash from an earlier import of this ${it}. Delete the ${as} and cash only after confirming the fund and checking that those rows came from this ${it}. ${REVERSAL_CASH_NOTE}`;
   }
   // Older imports had no row IDs. The same trade or cash amount can come from another source.
   const earlier = { ...entry, row: { ...entry.row, type }, kind };
   const rows = rowsFor(earlier, kind, target);
   if (typeof rows !== "string" && (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)))) {
-    return mergerNote ?? `Wealthfolio has a ${as} or cash matching this reversal. Delete those rows only after confirming the fund and checking that they came from an earlier import of this reversal. ${REVERSAL_CASH_NOTE}`;
+    return mergerNote ?? `Wealthfolio has a ${as} or cash matching this ${it}. Delete those rows only after confirming the fund and checking that they came from an earlier import of this ${it}. ${REVERSAL_CASH_NOTE}`;
   }
   return undefined;
 }
