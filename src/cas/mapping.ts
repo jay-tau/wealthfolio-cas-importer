@@ -545,9 +545,8 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     const merger = switched && /merger/i.test(description);
     const namesSale = /redemption|units extinguished|systematic\s+withdrawal|\bswp\b/i.test(description);
     const namesPurchase = !namesSale && /purchase|\bsip\b|\bsys(?:tematic|\.)?\s+invest|\binstal+ment\b|from your bank/i.test(description);
-    // Use casparser's movement rules for the row being reversed. Transmission can go either way.
-    // Bonus and segregation describe unit credits outside switches.
-    if (/transmission/i.test(description) || (!restores && !switched && /bonus|segregat/i.test(description))) {
+    // Bonus and segregation can appear in the description of a sale or switch.
+    if (/transmission/i.test(description) || (!switched && (!restores || !namesSale) && /bonus|segregat/i.test(description))) {
       reversal.problem = "This reversal of a unit movement isn't imported. Check both rows against the PDF.";
       continue;
     }

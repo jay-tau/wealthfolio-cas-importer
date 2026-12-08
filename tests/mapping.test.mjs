@@ -1067,10 +1067,12 @@ describe("reversals", () => {
       assert.deepEqual(mapping.transactions.map((t) => t.rows), [[purchase]], description);
       assert.deepEqual(summary(mapping).warnings, [movement], description);
     }
-    const undone = { ...putBack, description: "Redemption Transmission Out - Reversed" };
-    const mapping = map(statement(scheme("A", [extinguished, undone], { open: "171.447" })));
-    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]]);
-    assert.deepEqual(summary(mapping).warnings, [movement]);
+    for (const description of ["Redemption Transmission Out - Reversed", "Bonus Reversal", "Creation of units - Segregated Portfolio-Reversed"]) {
+      const undone = { ...putBack, description };
+      const mapping = map(statement(scheme("A", [extinguished, undone], { open: "171.447" })));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]], description);
+      assert.deepEqual(summary(mapping).warnings, [movement], description);
+    }
   });
 
   test("a reversal that names no trade undoes a switch too, or neither when both could be it", () => {
