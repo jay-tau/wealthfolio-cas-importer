@@ -4,7 +4,7 @@ import { Alert, AlertDescription, AlertTitle, Badge, Button, Spinner } from "@we
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EntryFacts, readEntryFacts, recheckEntries, recheckLink, reuseBankEntry, type StaleEntry } from "../cas/bank-entries";
 import { abs, add, cmp, dec, type Dec, format, isZero, mul, neg, sub } from "../cas/decimal";
-import { type Mapping, mapStatement, type RowOutcome } from "../cas/mapping";
+import { isBouncedPurchase, type Mapping, mapStatement, type RowOutcome } from "../cas/mapping";
 import { type Approved, checkBankEntries, checkParts, checkRows, createdId, PLAN_BUG, PlanBug } from "../cas/plan-checks";
 import {
   bankCandidates,
@@ -1236,7 +1236,7 @@ export function DetailedImport({
       // The mapper gives both rows in a reversal pair the same reason object.
       const pair = row.leftOut?.kind === "reversal" ? row.leftOut : undefined;
       // An unmatched reversal is a line of its own too: its advice is about that row.
-      const single = !pair && row.row.type === "REVERSAL" ? row.row : undefined;
+      const single = !pair && (row.row.type === "REVERSAL" || isBouncedPurchase(row.row)) ? row.row : undefined;
       const by = pair ?? single ?? JSON.stringify(entered ? [entered.kind, row.row.date, [...entered.ids].sort()] : [reason]);
       const line = fund.reasons.get(by) ?? { whens: [], reason, entered, transactions: new Set() };
       const folio = (pair || single) && inTwoFolios(row.row) ? ` · folio ${row.folio.folio}` : "";

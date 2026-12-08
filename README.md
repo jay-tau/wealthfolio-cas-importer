@@ -212,10 +212,11 @@ matches one half of a conversion, Review also leaves out the other half. Review 
 when an unmatched reversal could affect one of its legs on the same day. Check reversals by hand
 when there's no unique match, when they may undo an earlier reversal, when they move units in the
 same direction as the named trade or switch, or when they reverse a bonus allotment, transmission,
-segregated credit or reinvested dividend. Review also holds a possible failed purchase worded
-“Account Closed OR Transferred”. For a match by figures, verify which trade the reversal undoes
-against the PDF. Confirm the fund and the saved rows before deleting any past imports. Unlink a
-linked transfer before deleting either side and keep any row from your bank statement.
+segregated credit or reinvested dividend. Review treats “Account Closed OR Transferred” as a possible
+failed purchase and leaves out any earlier purchase that could match it. For a match by figures,
+verify which trade the reversal undoes against the PDF. Confirm the fund and the saved rows before
+deleting any past imports. Unlink a linked transfer before deleting either side and keep any row
+from your bank statement.
 
 casparser lists each charge on a row of its own after its transaction, without linking the two, so
 a charge goes with the one transaction of its fund and folio on its day that it can belong to:

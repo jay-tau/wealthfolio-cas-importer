@@ -182,6 +182,10 @@ const KINDS: Record<TransactionType, Kind | null> = {
  */
 const kindOf = (type: TransactionType) => KINDS[type] ?? undefined;
 
+/** A bounced purchase casparser still types as a redemption. */
+export const isBouncedPurchase = ({ type, description }: CasTransaction) =>
+  type === "REDEMPTION" && /\baccount\s+closed\s+or\s+transferred\b/i.test(description);
+
 const SWITCH_WORDS = /switch|\bs\s*t\s*p\b|systematic\s+transfer/i;
 const OLD_REVERSAL_WORDS = /reversal|rejection|dishonoured|mismatch|insufficient\s+balance|payment\s+not\s+received/i;
 
@@ -519,7 +523,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     if (recordsNothing(row)) {
       // casparser returns transmission and transformation restatements with only a balance.
       entry.problem = `This row changes the unit balance from ${format(unitsHeldBefore(scheme, index))} to ${format(dec(row.balance!))} without listing any units, so it isn't imported.`;
-    } else if (row.type === "REDEMPTION" && /\baccount\s+closed\s+or\s+transferred\b/i.test(row.description)) {
+    } else if (isBouncedPurchase(row)) {
       entry.kind = undefined;
       entry.bounce = true;
       entry.problem = "This row may record a failed purchase. Check it and the purchase against the PDF before reconciling any trades and cash in Wealthfolio.";
@@ -629,31 +633,6 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     }
   }
 
-  // A bounced purchase casparser still types as a redemption pairs with the one earlier purchase
-  // with its opposite units and amount, so neither is imported; with several, each is held.
-  for (const bounce of state.entries) {
-    if (!bounce.bounce) continue;
-    const opposite = (figure: string | null) => (figure === null ? null : format(neg(dec(figure))));
-    const [units, amount] = [opposite(bounce.row.units), opposite(bounce.row.amount)];
-    if (units === null || amount === null) continue;
-    const candidates = state.entries.filter(
-      (entry) =>
-        entry.index < bounce.index &&
-        (entry.row.type === "PURCHASE" || entry.row.type === "PURCHASE_SIP") &&
-        !entry.reversedBy &&
-        sameNumber(entry.row.units, units) &&
-        sameNumber(entry.row.amount, amount),
-    );
-    if (candidates.length === 1) {
-      bounce.reverses = candidates[0];
-      candidates[0].reversedBy = bounce;
-    } else {
-      for (const purchase of candidates) {
-        purchase.problem ??= `The row ${reversalLabel(bounce.row)} may record this purchase failing, so it isn't imported. Check both rows against the PDF.`;
-      }
-    }
-  }
-
   // casparser 1.5.0 types a row that puts redeemed units back as a reversal when its description
   // says so; with other words, it returns a purchase.
   // shortcut: equal units and amounts can also be a new purchase, but such a row has no other signal.
@@ -675,6 +654,36 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     if (candidates.length === 1) {
       restore.reverses = candidates[0];
       candidates[0].reversedBy = restore;
+    }
+  }
+
+  // Keep an equal row that may have restored a redemption in its existing pair for manual review.
+  for (const bounce of state.entries) {
+    if (!bounce.bounce) continue;
+    const opposite = (figure: string | null) => (figure === null ? null : format(neg(dec(figure))));
+    const [units, amount] = [opposite(bounce.row.units), opposite(bounce.row.amount)];
+    if (units === null || amount === null) continue;
+    const candidates = state.entries.filter(
+      (entry) =>
+        entry.index < bounce.index &&
+        (entry.row.type === "PURCHASE" || entry.row.type === "PURCHASE_SIP") &&
+        !entry.reversedBy &&
+        sameNumber(entry.row.units, units) &&
+        sameNumber(entry.row.amount, amount),
+    );
+    const [purchase] = candidates;
+    if (candidates.length === 1 && !purchase.reverses) {
+      bounce.reverses = purchase;
+      purchase.reversedBy = bounce;
+    } else {
+      const restoration = candidates.find((entry) => entry.reverses);
+      if (restoration?.reverses) {
+        bounce.problem = `The earlier row ${reversalLabel(restoration.row)} has opposite units and amount, but it may undo the redemption ${reversalLabel(restoration.reverses.row)}. Check all three rows against the PDF before reconciling any trades and cash in Wealthfolio.`;
+      }
+      for (const candidate of candidates) {
+        if (candidate.reverses) continue;
+        candidate.problem ??= `The row ${reversalLabel(bounce.row)} may record this purchase failing, so it isn't imported. Check both rows against the PDF.`;
+      }
     }
   }
   return state;

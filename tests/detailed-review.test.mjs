@@ -2096,12 +2096,16 @@ test("Review shows each unmatched reversal on its own line, with its amount and 
     const row = (date, type, amount, units, description) => ({
       ...fund.transactions[0], date, type, amount, units, description, nav: "100", balance: null,
     });
-    const section = { ...fund, open: "0", close: "10", close_calculated: "10", transactions: [
+    const bounce = (amount, units) => row("2024-02-04", "REDEMPTION", amount, units, "Account Closed OR Transferred");
+    const section = { ...fund, open: "0", close: "8", close_calculated: "8", transactions: [
       row("2024-01-31", "PURCHASE", "1000", "10", "Purchase"),
       row("2024-02-03", "REVERSAL", "200", "2", "Redemption Reversed"),
+      bounce("-400", "-4"),
     ] };
     folio.schemes = [section];
-    const other = structuredClone({ ...section, transactions: [section.transactions[0], row("2024-02-03", "REVERSAL", "300", "3", "Redemption Reversed")] });
+    const other = structuredClone({ ...section, transactions: [
+      section.transactions[0], row("2024-02-03", "REVERSAL", "300", "3", "Redemption Reversed"), bounce("-500", "-5"),
+    ] });
     const third = structuredClone(section);
     data.folios = [folio, { ...folio, folio: "22222222", schemes: [other] }, { ...folio, folio: "33333333", schemes: [third] }];
     return data;
@@ -2111,10 +2115,13 @@ test("Review shows each unmatched reversal on its own line, with its amount and 
   const [first, , third] = data.folios.map((folio) => folio.folio);
   assert.deepEqual(fund.lines.map((line) => line.when), [
     `3 Feb 2024 · Redemption Reversed · ₹200 · folio ${first}`,
+    `4 Feb 2024 · Account Closed OR Transferred · ₹400 · folio ${first}`,
     "3 Feb 2024 · Redemption Reversed · ₹300",
+    "4 Feb 2024 · Account Closed OR Transferred · ₹500",
     `3 Feb 2024 · Redemption Reversed · ₹200 · folio ${third}`,
+    `4 Feb 2024 · Account Closed OR Transferred · ₹400 · folio ${third}`,
   ]);
-  assert.ok(fund.lines.every((line) => line.reason.startsWith("No matching redemption was found")));
+  assert.ok(fund.lines.every(({ reason }, i) => reason.startsWith(i % 2 ? "This row may record a failed purchase" : "No matching redemption was found")));
 });
 
 test("blocked reversals with the same Review name have distinct scheme labels and React keys", async () => {

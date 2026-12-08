@@ -1143,9 +1143,18 @@ describe("reversals", () => {
     assert.match(saved.warnings[0].message, /A saved Wealthfolio row may be the sale or cash from an earlier import of this row\./);
   });
 
+  test("a bounced payment does not release a redemption that an equal purchase row may undo", () => {
+    const restore = { ...restored, description: "Reinstatement of units" };
+    const bounce = { ...repaid, description: "Account Closed OR Transferred" };
+    const mapping = map(statement(scheme("A", [extinguished, restore, bounce], { open: "171.447" })));
+    assert.deepEqual(mapping.transactions, []);
+    assert.deepEqual(mapping.warnings.map((w) => w.rows), [[extinguished, restore], [bounce]]);
+    assert.match(mapping.warnings[1].message, /5 Apr 2021.*Reinstatement of units.*30 Mar 2021.*Payment - Units Extinguished.*Check all three rows/);
+  });
+
   test("a reversal worded as a failed payment names a purchase whichever way its units go", () => {
     // With more units it moves the same way as a purchase, so it can't cancel an unrelated redemption.
-    for (const description of ["Payment not received - Reversed", "Cheque Dishonoured"]) {
+    for (const description of ["Payment not received - Reversed", "Cheque Dishonoured", "Insufficient balance"]) {
       const undone = { ...putBack, description };
       const mapping = map(statement(scheme("A", [extinguished, undone], { open: "171.447" })));
       assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]], description);

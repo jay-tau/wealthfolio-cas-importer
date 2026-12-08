@@ -73,6 +73,11 @@ for original, parameters in [
     assert list(inspect.signature(original).parameters) == parameters, (original.__name__, inspect.signature(original))
 assert callable(cdsl._split_scheme_code) and set("0123456789,.") <= set(cams_summary.NUMBER_GLYPHS)
 assert isinstance(cams_summary._glyph_runs([]), list)
+# A single-pass atom iterator still reaches the clusterer after glyphs are tagged.
+glyph = extract.Char("1", x0=0, y0=0, x1=1, y1=1)
+atom = extract._Atom(x_left=0, x_right=1, y_top=1, y_bot=0, font="", chars=[glyph])
+lines = extract._cluster_into_lines(iter([atom]), 1)
+assert len(lines) == 1 and lines[0].chars == [glyph] and glyph._numeric_atom
 `);
 });
 
