@@ -922,7 +922,7 @@ describe("reversals", () => {
     assert.deepEqual(mapping.transactions, []);
     assert.equal(
       mapping.warnings[0].message,
-      `${verifyPair("redemption")} If Wealthfolio has the sale from an earlier import, delete it and its cash in the fund account. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.`,
+      `${verifyPair("redemption")} If Wealthfolio has the sale from an earlier import, delete it and its cash only after confirming the fund and checking that those rows came from that trade. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.`,
     );
   });
 
@@ -1174,6 +1174,34 @@ describe("reversals", () => {
     const held = map(statement(scheme("A", [purchase, undone])));
     assert.deepEqual(held.transactions.map((t) => t.rows), [[purchase]]);
     assert.deepEqual(summary(held).warnings, ["This reversal of a unit movement isn't imported. Check both rows against the PDF."]);
+  });
+
+  test("a switch reversal that names its direction after the plan's name in brackets is read by it", () => {
+    const switchIn = { ...purchase, type: "SWITCH_IN", description: "S T P (Systematic Transfer Plan) In" };
+    const undone = { ...reversal, description: "S T P (Systematic Transfer Plan) Out - Reversal" };
+    // It names a switch out and moves the same way, so it can't cancel the switch in.
+    const mapping = map(statement(scheme("A", [switchIn, undone])));
+    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[switchIn]]);
+    assert.match(mapping.warnings.find((w) => w.rows.includes(undone)).message, /move in the same direction as the named trade/);
+  });
+
+  test("a credit that may undo an earlier bounced payment is held with the redemption it might undo", () => {
+    const sale = tx("2023-10-02", "REDEMPTION", "-500.00", "-10.000", "50.0000", { description: "Redemption" });
+    const sip = tx("2023-10-05", "PURCHASE_SIP", "500.00", "10.000", "50.0000", { description: "SIP Purchase" });
+    const bounce = tx("2023-10-09", "REDEMPTION", "-500.00", "-10.000", "50.0000", { description: "Account Closed OR Transferred" });
+    const credit = tx("2023-10-12", "REVERSAL", "500.00", "10.000", "50.0000", { description: "Transaction Reversed" });
+    const mapping = map(statement(scheme("A", [sale, sip, bounce, credit], { open: "10.000" })));
+    assert.deepEqual(mapping.transactions, []);
+    assert.match(mapping.warnings.find((w) => w.rows.includes(credit)).message, /^An earlier bounced payment on 9 Oct 2023 \(“Account Closed OR Transferred”\) has opposite units and amount/);
+    // The redemption is held too: here the SIP could also put it back, so that warning comes first.
+    assert.ok(mapping.warnings.some((w) => w.rows.includes(sale)));
+    // With no SIP between, the credit's possible redemption is held, naming both.
+    const direct = map(statement(scheme("A", [sale, bounce, credit], { open: "20.000" })));
+    assert.deepEqual(direct.transactions, []);
+    assert.match(direct.warnings.find((w) => w.rows.includes(sale)).message, /may undo this redemption or the bounced payment/);
+    // Without a bounce, the credit is matched with the redemption as before.
+    const plain = map(statement(scheme("A", [sale, credit], { open: "10.000" })));
+    assert.deepEqual(plain.warnings.map((w) => w.rows), [[sale, credit]]);
   });
 
   test("an IDCW reinvestment reversal leaves an equal switch alone", () => {

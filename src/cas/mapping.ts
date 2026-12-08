@@ -582,7 +582,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
       continue;
     }
     const directionWords = namesSwitch
-      ? /\b(?:switch|s\s*t\s*p|systematic\s+transfer(?:\s+plan)?)[\s-]+(in|out)\b/i
+      ? /\b(?:switch|s\s*t\s*p|systematic\s+transfer(?:\s+plan)?)(?:\s*\([^)]*\))?\)?[\s-]+(in|out)\b/i
       : /\bmerger[\s-]+(in|out)\b/i;
     const switchDirection = directionWords.exec(description)?.[1].toLowerCase();
     reversal.mergerReversal = merger;
@@ -613,6 +613,15 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     const earlierReversal = candidates.find((entry) => entry.row.type === "REVERSAL");
     if (earlierReversal) {
       reversal.problem = `An earlier reversal, ${reversalLabel(earlierReversal.row)}, has opposite units and amount, so this row isn't imported. Check both reversals against the PDF before reconciling the affected trades and cash in Wealthfolio.`;
+      continue;
+    }
+    // A bounced payment casparser types as a redemption has no kind, but a credit can undo it too.
+    const bounce = restores && state.entries.find((entry) => entry.bounce && matches(entry));
+    if (bounce) {
+      reversal.problem = `An earlier bounced payment ${reversalLabel(bounce.row)} has opposite units and amount, so this row isn't imported. Check it, the bounced purchase and any redemption it may undo against the PDF before reconciling the affected trades and cash in Wealthfolio.`;
+      for (const sale of candidates) {
+        sale.problem ??= `The reversal ${reversalLabel(reversal.row)} may undo this redemption or the bounced payment ${reversalLabel(bounce.row)}, so this redemption isn't imported. Check them against the PDF.`;
+      }
       continue;
     }
     const possibleSwitch = unnamed && !candidates.length && state.entries.find((entry) => entry.row.type === direction && !entry.reversedBy && matches(entry));
@@ -957,7 +966,7 @@ function reversalMessage(original: Entry, input: MappingInput) {
   }
   const activity = original.kind === "sell" ? "sale" : "purchase";
   if (!rows) {
-    return `${omitted} If Wealthfolio has the ${activity} from an earlier import, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`;
+    return `${omitted} If Wealthfolio has the ${activity} from an earlier import, delete it and its cash only after confirming the fund and checking that those rows came from that trade. ${REVERSAL_CASH_NOTE}`;
   }
   if (hasMatch) {
     return `${omitted} Wealthfolio has a possible match for the ${activity} or its cash. Delete saved rows only after confirming the fund and checking that those rows came from an earlier import of this trade. ${REVERSAL_CASH_NOTE}`;
