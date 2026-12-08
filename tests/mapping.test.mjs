@@ -21,6 +21,7 @@ const tx = (date, type, amount, units = null, nav = null, extra = {}) => ({
   ...extra,
 });
 const charge = (date, type, amount) => tx(date, type, amount);
+const verifyPair = (trade) => `This ${trade} matches the reversal by units and amount, so neither row is imported. Check in the PDF that the reversal undoes this ${trade}. It may undo a trade on an earlier statement.`;
 
 const scheme = (name, transactions, extra = {}) => ({
   scheme: name,
@@ -823,7 +824,6 @@ describe("reversals", () => {
   const purchase = tx("2024-01-10", "PURCHASE_SIP", "999.95", "99.995", "10.0000");
   const reversal = tx("2024-01-15", "REVERSAL", "-999.95", "-99.995", "10.0000", { description: "Purchase SIP Cheque Dishonoured" });
   const bounced = { ...reversal, description: "Trxn reversed based on Inst. from your Bank" };
-  const verifyPair = (trade) => `This ${trade} matches the reversal by units and amount, so neither row is imported. Check in the PDF that the reversal undoes this ${trade}. It may undo a trade on an earlier statement.`;
   const banked = (folio, s) => ({ ...input().target(folio, s), bankAccountId: "bank-1" });
   const indexed = (rows) => {
     const funds = new Map(rows.filter((row) => row.symbol).map((row) => [row.symbol, fundRef(row.symbol, row.exchangeMic)]));
@@ -842,7 +842,7 @@ describe("reversals", () => {
     assert.deepEqual(mapping.transactions, []);
     assert.deepEqual(
       mapping.warnings.map((w) => [w.rows.map((row) => row.type), w.message]),
-      [[["PURCHASE_SIP", "STAMP_DUTY_TAX", "REVERSAL"], "The statement reverses this purchase, so neither row is imported."]],
+      [[["PURCHASE_SIP", "STAMP_DUTY_TAX", "REVERSAL"], verifyPair("purchase")]],
     );
   });
 
@@ -856,14 +856,14 @@ describe("reversals", () => {
       // casparser 1.4.1 already recognized this wording, so only the purchase could have been imported.
       assert.deepEqual(asked, ["BUY"]);
       assert.deepEqual(mapping.transactions, []);
-      assert.match(mapping.warnings[0].message, /^The statement reverses this purchase, so neither row is imported\. Wealthfolio has a possible match for the purchase or its cash\. Delete saved rows only after confirming the fund and checking that those rows came from an earlier import of this trade\./);
-      assert.match(mapping.warnings[0].message, /If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer\. Then delete the bank account's side too, unless it's a row from your bank statement\.$/);
+      assert.match(mapping.warnings[0].message, /Check in the PDF that the reversal undoes this purchase\. It may undo a trade on an earlier statement\. Wealthfolio has a possible match for the purchase or its cash\. Delete saved rows only after confirming the fund and checking that those rows came from an earlier import of this trade\./);
+      assert.match(mapping.warnings[0].message, /If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer\. Delete the bank account's side only if it belongs to the same import\. Keep any row from your bank statement\.$/);
     }
   });
 
   test("a reversal without its purchase, or with more than one candidate, is a warning", () => {
     assert.deepEqual(summary(map(statement(scheme("A", [reversal])))).warnings, [
-      "No matching purchase was found in the statement, so the reversal isn't imported. If Wealthfolio has the purchase it reverses, delete it and its cash in the fund account. If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.",
+      "No matching purchase was found in the statement, so the reversal isn't imported. If Wealthfolio has the purchase it reverses, delete it and its cash in the fund account. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
     ]);
     const twice = summary(map(statement(scheme("A", [purchase, { ...purchase, date: "2024-01-11" }, reversal]))));
     assert.equal(twice.rows.length, 2);
@@ -922,7 +922,7 @@ describe("reversals", () => {
     assert.deepEqual(mapping.transactions, []);
     assert.equal(
       mapping.warnings[0].message,
-      `${verifyPair("redemption")} If Wealthfolio has the sale from an earlier import, delete it and its cash in the fund account. If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.`,
+      `${verifyPair("redemption")} If Wealthfolio has the sale from an earlier import, delete it and its cash in the fund account. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.`,
     );
   });
 
@@ -1052,6 +1052,9 @@ describe("reversals", () => {
       [switchIn, { ...bounced, description: "Sys. Invest-Reversed" }, "purchase"],
       [switchIn, { ...bounced, description: "Systematic Invest-Reversed" }, "purchase"],
       [switchIn, { ...bounced, description: "Instalment No 12 - Rejection" }, "purchase"],
+      [switchIn, { ...bounced, description: "Payment not received" }, "purchase"],
+      [switchIn, { ...bounced, description: "Insufficient balance" }, "purchase"],
+      [switchIn, { ...bounced, description: "Cheque Dishonoured" }, "purchase"],
       [switchIn, { ...bounced, description: "Purchase Reversed - Fictiva Merger Arbitrage Fund" }, "purchase"],
       [switchOut, putBack, "redemption"],
       [switchOut, { ...putBack, description: "Systematic Withdrawal Instalment No 12-Reversed" }, "redemption"],
@@ -1061,6 +1064,24 @@ describe("reversals", () => {
       assert.deepEqual(mapping.transactions.map((t) => t.rows), [[row]], undone.description);
       assert.match(summary(mapping).warnings[0], new RegExp(`^No matching ${word} was found`));
     }
+  });
+
+  test("an unnamed second reversal leaves a lookalike trade for import and names the earlier reversal", () => {
+    const bought = { ...restored, description: "Purchase" };
+    const undone = { ...repaid, type: "REVERSAL", description: "Transaction Reversed" };
+    const mapping = map(statement(scheme("A", [extinguished, putBack, bought, undone], { open: "171.447" })));
+    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[bought]]);
+    const warning = mapping.warnings.find((w) => w.rows.includes(undone));
+    assert.match(warning.message, /5 Apr 2021.*Payment - Units Extinguished-Reversed.*Check both reversals against the PDF/);
+  });
+
+  test("a known bounced purchase description cannot be imported or reverse a later purchase as a sale", () => {
+    const bounce = { ...extinguished, description: "Account Closed OR Transferred" };
+    const bought = { ...restored, description: "Purchase" };
+    assert.deepEqual(map(statement(scheme("A", [bounce], { open: "171.447" }))).transactions, []);
+    const mapping = map(statement(scheme("A", [bounce, bought, putBack], { open: "171.447" })));
+    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[bought]]);
+    assert.match(mapping.warnings.find((w) => w.rows.includes(bounce)).message, /may record a failed purchase/);
   });
 
   test("an IDCW reinvestment reversal leaves an equal switch alone", () => {
@@ -1104,7 +1125,7 @@ describe("reversals", () => {
       const undone = { ...putBack, description };
       const mapping = map(statement(scheme("A", [extinguished, undone], { open: "171.447" })));
       assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]], description);
-      assert.deepEqual(summary(mapping).warnings, [movement], description);
+      assert.deepEqual(mapping.warnings.filter((w) => w.leftOut).map((w) => w.message), [movement], description);
     }
   });
 
@@ -1216,7 +1237,7 @@ describe("reversals", () => {
 
   test("a reversal that puts units back without its redemption, or with more than one candidate, is a warning", () => {
     assert.deepEqual(summary(map(statement(scheme("A", [putBack])))).warnings, [
-      "No matching redemption was found in the statement, so the reversal isn't imported. If Wealthfolio has the redemption it reverses, delete it and its cash in the fund account. If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.",
+      "No matching redemption was found in the statement, so the reversal isn't imported. If Wealthfolio has the redemption it reverses, delete it and its cash in the fund account. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
     ]);
     const twice = summary(map(statement(scheme("A", [extinguished, { ...extinguished, date: "2021-03-31" }, putBack], { open: "342.894" }))));
     assert.equal(twice.rows.length, 2);
@@ -1260,12 +1281,12 @@ describe("reversals", () => {
       assert.deepEqual(mapping.transactions, []);
       assert.match(mapping.warnings[0].message, /could be a reversal or a new purchase/);
       assert.match(mapping.warnings[0].message, /Delete saved sale and cash rows only after confirming this is a reversal and checking that those rows belong to the sale and fund it reverses\./);
-      assert.match(mapping.warnings[0].message, /If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer\. Then delete the bank account's side too, unless it's a row from your bank statement\.$/);
+      assert.match(mapping.warnings[0].message, /If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer\. Delete the bank account's side only if it belongs to the same import\. Keep any row from your bank statement\.$/);
     }
     const mapping = map(statement(scheme("A", [{ ...extinguished, nav: null }, restored], { open: "171.447" })));
     assert.deepEqual(mapping.transactions, []);
     assert.match(mapping.warnings[0].message, /Delete saved sale and cash rows only after confirming this is a reversal and checking that those rows belong to the sale and fund it reverses\./);
-    assert.match(mapping.warnings[0].message, /If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer\. Then delete the bank account's side too, unless it's a row from your bank statement\.$/);
+    assert.match(mapping.warnings[0].message, /If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer\. Delete the bank account's side only if it belongs to the same import\. Keep any row from your bank statement\.$/);
   });
 
   test("an explicit purchase reversal takes priority over a possible redemption reversal", () => {
@@ -1275,7 +1296,7 @@ describe("reversals", () => {
       const mapping = map(statement(scheme("A", [extinguished, bought, undone], { open: "171.447" })));
       assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]]);
       assert.deepEqual(mapping.warnings.map((w) => w.rows), [[bought, undone]]);
-      assert.equal(mapping.warnings[0].message, "The statement reverses this purchase, so neither row is imported.");
+      assert.equal(mapping.warnings[0].message, verifyPair("purchase"));
     }
   });
 
@@ -1356,10 +1377,23 @@ describe("mergers", () => {
       assert.deepEqual(mapping.transactions, []);
       assert.deepEqual(mapping.outcomes.map((row) => row.leftOut.kind).sort(), ["reversal", "reversal", "row"]);
       assert.deepEqual(summary(mapping).warnings.sort(), [
-        `The statement reverses this merger ${kind}, so neither row is imported. Review both sides of the merger against the PDF. In Wealthfolio, check the conversion or any trades and cash from an older import.`,
-        "The statement reverses the other half of this merger, so neither half is imported.",
+        `${verifyPair(`merger ${kind}`)} Review both sides of the merger against the PDF. In Wealthfolio, check the conversion or any trades and cash from an older import.`,
+        "A reversal matches the other half of this merger, so neither half is imported.",
       ].sort());
     }
+  });
+
+  test("an unmatched reversal formerly read as a same-day merger leg keeps the conversion out", () => {
+    const undone = tx(out.date, "REVERSAL", "999.00", "100.000", null, { description: "Switch Out Merger - Reversed" });
+    for (const rows of [[out, undone], [{ ...undone, amount: "1000.00" }, out]]) {
+      const mapping = map(statement(scheme("A", rows), scheme("B", [into])));
+      assert.deepEqual(mapping.transactions, []);
+      for (const leg of [out, into]) {
+        assert.match(mapping.warnings.find((w) => w.rows.includes(leg)).message, /Switch Out Merger - Reversed.*could affect this conversion/);
+      }
+    }
+    const otherDay = map(statement(scheme("A", [out, { ...undone, date: "2024-08-02" }]), scheme("B", [into])));
+    assert.equal(otherDay.transactions.length, 1);
   });
 
   test("an unmatched or ambiguous merger reversal directs users to both sides of the conversion", () => {
@@ -1905,6 +1939,14 @@ describe("segregated portfolios", () => {
       else assert.match(mapping.warnings[0].message, /^The statement starts with 100\.000 units/);
       assert.deepEqual(asked, []);
     }
+  });
+
+  test("a retyped credit still identifies a segregated portfolio without a name marker", () => {
+    const reversal = { ...credit(), type: "REVERSAL", description: "Creation of units - Segregated Portfolio-Reversed" };
+    const data = statement(scheme("M", [bought], { scheme: MAIN }), scheme("S", [reversal, payout]));
+    const mapping = sameAsset(data);
+    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[bought]]);
+    assert.deepEqual(messages(mapping), [["S", [], true, confirmedAs(MAIN)]]);
   });
 
   test("units credited are a purchase of the segregated portfolio's own fund with a zero total and no cash", () => {

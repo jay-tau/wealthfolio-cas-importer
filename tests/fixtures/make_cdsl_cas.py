@@ -8,12 +8,10 @@ folios that casparser 1.4.1 left out without a warning and 1.5.0 reads
 whose ISIN wraps across two lines at a U+0002 soft hyphen in the units
 table, and one printed there with no ISIN.
 
---unresolved (made-up-cdsl-unresolved.pdf) adds a fund printed with no ISIN
-in the units table and left out of the folio details, which the roster's
-value for the folios counts. casparser 1.5.0 then looks its ISIN up in
-casparser-isin's database by its scheme code and name; with the add-on's
-stand-in, which has none, it leaves the fund out and warns that the folios
-don't add up to their value.
+--unresolved (made-up-cdsl-unresolved.pdf) adds two holdings printed without
+ISINs or folio details of their own. One shares a scheme code and folio
+with a different IDCW option. The other shares the name and code but has
+a different folio. The roster includes both values.
 
 Everything in the statement is invented: investor, PANs (ABCDE1234F, the
 PDF's user password, and a joint holder's ABCDE5678K; the fourth letter D is
@@ -412,12 +410,17 @@ DROPPED_FOLIOS = [
     ),
 ]
 
-# --unresolved: a fund with no ISIN in the units table and no folio details to give casparser one.
+# --unresolved: two rows with no printed ISIN and no exact match in the folio details.
 UNRESOLVED_FOLIOS = [
     MFFolio(
-        "TMMDG", "Testbridge Mutual Fund", "Testbridge Money Market Fund - Direct Plan - Growth",
-        isin("INFZ91T01MM"), "1040012345", "DIRECT", "KFINTECH", "UCCZ900007",
-        D("100.000"), D("50.0000"), D("4000.00"), ter=D("0.30"), ret=D("25.00"), isin_cell="blank", details=False,
+        "TCBRP", "Testbridge Mutual Fund", "Testbridge Corporate Bond Fund - Regular Plan - IDCW Reinvestment",
+        isin("INFZ91T01MM"), "1040012345", "ARN-000000", "KFINTECH", "UCCZ900007",
+        D("40.000"), D("50.0000"), D("1600.00"), ter=D("0.30"), ret=D("25.00"), isin_cell="blank", details=False,
+    ),
+    MFFolio(
+        "TCBRP", "Testbridge Mutual Fund", "Testbridge Corporate Bond Fund - Regular Plan - IDCW Payout",
+        isin("INFZ91T01ZZ"), "1040098765", "ARN-000000", "KFINTECH", "UCCZ900008",
+        D("60.000"), D("50.0000"), D("2400.00"), ter=D("0.30"), ret=D("25.00"), isin_cell="blank", details=False,
     ),
 ]
 

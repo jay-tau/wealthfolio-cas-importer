@@ -208,11 +208,14 @@ treats the amount used to derive a NAV as the amount before charges.
 Review leaves out bonus units and units received or passed on by transmission. If the add-on can
 match a reversal to one earlier purchase, redemption or switch by units and amount, it leaves out
 both rows. If a merger reversal matches one half of a conversion, Review also leaves out the other
-half. Check reversals by hand when there's no unique match, when they move units in the same
-direction as the named trade or switch, or when they reverse a bonus allotment, transmission,
-segregated credit or reinvested dividend. If an earlier import saved a trade for a reversal, follow
-the warning about removing it and any related cash. Unlink a linked transfer before deleting either
-side and keep any row from your bank statement.
+half. A same-day unmatched reversal that can affect a merger also keeps both halves out. Check
+reversals by hand when there's no unique match, when they may undo an earlier reversal, when they
+move units in the same direction as the named trade or switch, or when they reverse a bonus
+allotment, transmission, segregated credit or reinvested dividend. Review also holds a possible
+failed purchase worded “Account Closed OR Transferred”. For a match by figures, verify which trade
+the reversal undoes against the PDF. Confirm the fund and the saved rows before deleting any past
+imports. Unlink a linked transfer before deleting either side and keep any row from your bank
+statement.
 
 casparser lists each charge on a row of its own after its transaction, without linking the two, so
 a charge goes with the one transaction of its fund and folio on its day that it can belong to:
@@ -527,8 +530,9 @@ Review screen shows, in this order:
   holdings total and the difference, even when no holdings were found. Check the PDF for missing or
   misread holdings, including types the add-on can't read. casparser 1.5.0 can rejoin a CDSL ISIN
   wrapped at a soft hyphen. If an ISIN is missing from the units table, casparser looks for it in
-  the folio details. Without a match, it leaves the holding out because the add-on omits casparser's
-  ISIN database. Review shows each account mismatch once.
+  the folio details. The add-on requires the scheme code, name and folio to agree. Without a match,
+  it leaves the holding out because the add-on omits casparser's ISIN database. Review shows each
+  account mismatch outside the rounding allowance once.
 
   To allow for rounding, the check adds up half the last decimal place of each value, including the
   summary value, with a minimum of half a paisa each. A zero without decimal places gets half a
@@ -1188,12 +1192,22 @@ itself, listed in `runtime.json`, follow its version. CI then:
 
 - downloads every file and checks its hash, failing when a release has no wheel Pyodide can load;
 - checks that casparser imports only what the add-on bundles, that the bundled wheels meet each
-  other's requirements, and that the `casparser_isin` stub has every method casparser calls;
+  other's requirements, that the `casparser_isin` stub has every method casparser calls, and that
+  the casparser functions the add-on patches still exist;
 - parses the made-up statements, and runs casparser's own tests, under Pyodide in Node;
 - builds the package and checks it against Wealthfolio's limits: 256 entries, 5 MiB per file and
   25 MiB in total;
 - reads a statement in Chromium, Firefox and WebKit inside a copy of the add-on sandbox, a job per
   browser.
+
+`src/cas/cas_parse.py` patches casparser 1.5.0 in three places until upstream fixes them:
+`cdsl._resolve_missing_mf_isin`, so a CDSL fund line printed without an ISIN takes one from the
+folio details only when its scheme code, name and folio agree, and `extract._cluster_into_lines`
+with `cams_summary._glyph_runs`, so a summary statement's scheme name ending in digits isn't read
+into the cost beside it. If casparser renames or removes one of them, `tests/runtime.test.mjs`
+fails, and so does the Renovate pull request's CI. Check each patch against the new casparser, and
+drop it once casparser fixes the bug; the parse tests on `made-up-cdsl-unresolved` and
+`made-up-summary-wide` fail without them.
 
 Every bump also needs `THIRD_PARTY_NOTICES.md` (and perhaps `licenses/`) brought up to date; the
 tests fail until it names the new files. When casparser starts needing a package Pyodide builds,

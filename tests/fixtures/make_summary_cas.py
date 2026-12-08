@@ -1,6 +1,10 @@
 """Write a MADE-UP CAMS or KFintech summary Consolidated Account Statement PDF.
 
-Usage: python make_summary_cas.py out.pdf [--kfintech]
+Usage: python make_summary_cas.py out.pdf [--kfintech] [--wide]
+
+--wide puts two numbered scheme names close to their costs, one with its
+final digits in a separate text-show op, and adds a holding with figures
+wider than the parser's numeric zones.
 
 Everything in the statement is invented: investor, PAN (ABCDE1234F, the
 PDF's user password), address, email, phone, folios, AMCs ("Fictiva Mutual
@@ -225,12 +229,12 @@ def check_right(s: str, x_hi: float, what: str):
 SCHEME_LIMIT = COST_R - NUMERIC_WIDTH  # Scheme zone ends where Cost's begins
 
 
-def wrap_scheme(text: str) -> List[str]:
+def wrap_scheme(text: str, limit: float) -> List[str]:
     """Greedy word wrap at single spaces, so casparser's " "-join restores it."""
     lines, cur = [], ""
     for word in text.split(" "):
         cand = f"{cur} {word}" if cur else word
-        if cur and X_SCHEME + width(cand) > SCHEME_LIMIT - 1:
+        if cur and X_SCHEME + width(cand) > limit - 1:
             lines.append(cur)
             cur = word
         else:
@@ -274,7 +278,7 @@ def header(c, kfin: bool):
         rt(BAL_R, y - 10, "Balance")
 
 
-def render(folios: List[Folio], kfin: bool) -> bytes:
+def render(folios: List[Folio], kfin: bool, wide: bool = False) -> bytes:
     issuer = "KFINTECH" if kfin else "CAMS"
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(PAGE_W, PAGE_H), invariant=1)
@@ -318,6 +322,7 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
     y = HEADER_TOP - 24  # first content line well outside the 15pt header window
     amc = None
     tot_cost = tot_value = D(0)
+    scheme_limit = SCHEME_LIMIT + 1 if wide else SCHEME_LIMIT
     for f in folios:
         if f.amc != amc:
             amc = f.amc
@@ -325,9 +330,9 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
             c.drawString(X_FOLIO, y, f.amc)
             y -= ROW_STEP
         for h in f.holdings:
-            lines = wrap_scheme(f"{h.code}-{h.name}")
+            lines = wrap_scheme(f"{h.code}-{h.name}", scheme_limit)
             cells_l = [(X_FOLIO, f.folio, X_ISIN - 3, "folio"), (X_ISIN, h.isin, X_SCHEME - 3, "ISIN"),
-                       (X_SCHEME, lines[0], SCHEME_LIMIT, "scheme"),
+                       (X_SCHEME, lines[0], scheme_limit, "scheme"),
                        (X_NAVDATE, dstr(h.nav_date), NAV_R - NUMERIC_WIDTH, "NAV date"),
                        (X_REG, h.rta, PAGE_W - 30, "registrar")]
             cells_r = [(COST_R, inr(h.cost) if h.cost is not None else "", "cost"),
@@ -336,10 +341,16 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
             c.setFont(FONT, SIZE)
             for x, s, limit, what in cells_l:
                 check_left(s, x, limit, what)
-                c.drawString(x, y, s)
+                if wide and what == "scheme" and h.code == "FFMP12":
+                    label, number = s.rsplit(" ", 1)
+                    c.drawString(x, y, label)
+                    c.drawString(x + width(label + " "), y, number)
+                else:
+                    c.drawString(x, y, s)
             for x, s, what in cells_r:
                 if s:
-                    check_right(s, x, what)
+                    if not wide:
+                        check_right(s, x, what)
                     c.drawRightString(x, y, s)
             for cont in lines[1:]:
                 y -= CONT_STEP
@@ -352,7 +363,8 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
     c.setFont(BOLD, SIZE)
     c.drawString(X_FOLIO, y, "Total")
     for x, s in ((COST_R, inr(tot_cost)), (MV_R, inr(tot_value))):
-        check_right(s, x, "total")
+        if not wide:
+            check_right(s, x, "total")
         c.drawRightString(x, y, s)
 
     # Notes after the Total row. They are short enough to sit only in the
@@ -379,9 +391,21 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
 def main(argv: List[str]) -> None:
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
-    if len(args) != 1 or flags - {"--kfintech"}:
-        raise SystemExit("usage: python make_summary_cas.py out.pdf [--kfintech]")
-    plain = render(build_portfolio(), "--kfintech" in flags)
+    if len(args) != 1 or flags - {"--kfintech", "--wide"}:
+        raise SystemExit("usage: python make_summary_cas.py out.pdf [--kfintech] [--wide]")
+    wide = "--wide" in flags
+    folios = build_portfolio()
+    if wide:
+        # A numbered name close to its cost, followed by genuinely wide figures.
+        folios = [Folio("Fictiva Mutual Fund", "91234567", [
+            Holding("FFMP12", "Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 12",
+                    isin("INFZ90K01FC"), D("10000"), D("100"), D("1000000"), "CAMS"),
+            Holding("FFMP13", "Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 13",
+                    isin("INFZ90K01LQ"), D("10000"), D("100"), D("1000000"), "CAMS"),
+            Holding("FBCDG", "Fictiva Bluechip Fund - Direct Plan - Growth",
+                    isin("INFZ90K01BA"), D("500000"), D("250"), D("123456789.01"), "CAMS"),
+        ])]
+    plain = render(folios, "--kfintech" in flags, wide)
     with pikepdf.open(io.BytesIO(plain)) as pdf:
         pdf.save(
             args[0],

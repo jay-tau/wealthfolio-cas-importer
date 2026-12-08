@@ -94,6 +94,16 @@ for (const name of ["made-up-summary-cams", "made-up-summary-kfintech", "made-up
   });
 }
 
+test("summary costs exclude nearby scheme-name digits and retain wide amounts", async () => {
+  const pdf = new Uint8Array(await readFile("tests/fixtures/made-up-summary-wide.pdf"));
+  const data = JSON.parse(parse(pdf, PASSWORD));
+  assert.deepEqual(data.folios[0].schemes.map(({ scheme, valuation: { cost, value } }) => [scheme, cost, value]), [
+    ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 12", "1000000.00", "1000000.00"],
+    ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 13", "1000000.00", "1000000.00"],
+    ["Fictiva Bluechip Fund - Direct Plan - Growth", "123456789.01", "125000000.00"],
+  ]);
+});
+
 // casparser#163: 1.4.1 left out both funds without a warning, and 1.5.0 reads them. The Review tests
 // of the account-total warning (#338) take them out of this output.
 test("reads a CDSL fund whose ISIN wraps at U+0002, and one printed without an ISIN", async () => {
@@ -110,16 +120,15 @@ test("reads a CDSL fund whose ISIN wraps at U+0002, and one printed without an I
   assert.deepEqual([folios(control).balance, folios(data).balance], ["319411.56", "367206.37"]);
 });
 
-// casparser 1.5.0 looks a CDSL fund line printed without an ISIN up by its scheme code in the folio
-// details, then in casparser-isin's database, which the add-on's stand-in doesn't have.
-test("leaves out a CDSL fund line without an ISIN that the folio details don't name, and warns that its account doesn't add up", async () => {
+// The blank-ISIN rows each share a scheme code with a populated entry, but differ in name or folio.
+test("leaves out CDSL fund lines without ISINs when the folio details conflict with their name or folio", async () => {
   const { pdf, expected } = await fixture("made-up-cdsl-unresolved");
   const data = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   const folios = (statement) => statement.accounts.find((a) => a.type === "Mutual Fund Folios");
   const control = (await fixture("made-up-cdsl")).expected;
   assert.deepEqual(folios(data).mutual_funds, folios(control).mutual_funds);
-  // The summary counts the fund's 100 units at NAV 50.
+  // The summary includes the two missing lines' ₹2,000 and ₹3,000.
   assert.deepEqual(data.parse_warnings, [
     "Mutual Fund Folios (Mutual Fund Folios): parsed holdings value 319411.56 does not match statement balance 324411.56",
   ]);

@@ -51,6 +51,21 @@ finally:
 `);
 });
 
+test("the casparser functions cas_parse.py patches still exist, and are patched", async () => {
+  const py = await loadRuntime();
+  // Importing cas_parse applies the patches; a casparser that renamed one fails here.
+  py.runPython(`
+import cas_parse
+from casparser.parsers import cams_summary, cdsl, extract
+for module, name, patch in [
+    (cdsl, "_resolve_missing_mf_isin", cas_parse._resolve_from_matching_folio),
+    (extract, "_cluster_into_lines", cas_parse._mark_number_glyphs),
+    (cams_summary, "_glyph_runs", cas_parse._separate_number_runs),
+]:
+    assert getattr(module, name) is patch, (module.__name__, name)
+`);
+});
+
 test("the bundled wheels meet each other's requirements", async () => {
   // A runtime of its own: packaging, loaded for this check, would hide a missing import above.
   const { py, check } = await loadChecks();

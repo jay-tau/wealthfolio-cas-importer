@@ -81,7 +81,7 @@ test("the transactions in a statement count each part only when it isn't zero, o
   const reversal = (type) => ({ kind: "reversal", reason: "reversed", row: { row: { type } } });
   const parts = (b) => components.breakdownParts({ ...none, ...b });
   assert.deepEqual(parts({ total: 142, toImport: 128, answers: 8, earlier: 4, leftOut: [reversal("PURCHASE"), reversal("REVERSAL")] }), [
-    "128 to import", "8 waiting for your answers", "4 waiting for earlier purchases", "2 left out: a reversed purchase and its reversal",
+    "128 to import", "8 waiting for your answers", "4 waiting for earlier purchases", "2 left out: a purchase and a reversal that may undo it",
   ]);
   assert.deepEqual(parts({ before: 21, duplicates: 1, skipped: 6, notImported: 3, unbalanced: 2 }), [
     "21 imported before, skipped",
@@ -96,13 +96,13 @@ test("the transactions in a statement count each part only when it isn't zero, o
   ]);
   // A sale casparser says a row reverses, and one a purchase with its units and amount may.
   const pairs = (...types) => types.flatMap(([reversed, by]) => [reversal(reversed), reversal(by)]);
-  assert.deepEqual(parts({ leftOut: pairs(["REDEMPTION", "REVERSAL"]) }), ["2 left out: a reversed sale and its reversal"]);
-  assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT_MERGER", "REVERSAL"]) }), ["2 left out: a reversed merger row and its reversal"]);
-  assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT_MERGER", "REVERSAL"], ["SWITCH_IN_MERGER", "REVERSAL"]) }), ["4 left out: 2 reversed merger rows and their reversals"]);
-  assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT", "REVERSAL"], ["SWITCH_IN", "REVERSAL"]) }), ["4 left out: a reversed purchase and its reversal and a reversed sale and its reversal"]);
+  assert.deepEqual(parts({ leftOut: pairs(["REDEMPTION", "REVERSAL"]) }), ["2 left out: a sale and a reversal that may undo it"]);
+  assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT_MERGER", "REVERSAL"]) }), ["2 left out: a merger row and a reversal that may undo it"]);
+  assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT_MERGER", "REVERSAL"], ["SWITCH_IN_MERGER", "REVERSAL"]) }), ["4 left out: 2 merger rows and reversals that may undo them"]);
+  assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT", "REVERSAL"], ["SWITCH_IN", "REVERSAL"]) }), ["4 left out: a purchase and a reversal that may undo it and a sale and a reversal that may undo it"]);
   assert.deepEqual(
     parts({ leftOut: pairs(["PURCHASE_SIP", "REVERSAL"], ["REDEMPTION", "REVERSAL"], ["REDEMPTION", "PURCHASE"], ["REDEMPTION", "REVERSAL"]) }),
-    ["8 left out: a reversed purchase and its reversal, 2 reversed sales and their reversals and a sale and a later row that may reverse it"],
+    ["8 left out: a purchase and a reversal that may undo it, 2 sales and reversals that may undo them and a sale and a later row that may reverse it"],
   );
   // What the answers did: one part each.
   assert.deepEqual(parts({ toImport: 12, importedDuplicates: 1, skippedDuplicates: 2, otherDuplicates: 1, skippedUnbalanced: 4 }), [
