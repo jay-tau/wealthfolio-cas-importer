@@ -1,0 +1,3 @@
+overrides:
+  '@stryker-mutator/core@10.1.1>minimatch': ~11.0.10
+  '@stryker-mutator/tap-runner@10.1.1>glob': ~14.0.6
