@@ -292,13 +292,18 @@ export function NotIncludedDetailed({
   );
 }
 
-/** "a reversed purchase and its reversal", for the transactions left out because of reversals. */
-function reversalWords(pairs: { sale: boolean }[]) {
-  const sales = pairs.filter((p) => p.sale).length;
-  const purchases = pairs.length - sales;
+/**
+ * "a reversed purchase and its reversal", for the transactions left out because of reversals. A sale
+ * is reversed by a row casparser types as a reversal, or maybe by a purchase with its units and amount.
+ */
+function reversalWords(pairs: { sale: boolean; sure: boolean }[]) {
+  const purchases = pairs.filter((p) => !p.sale).length;
+  const sales = pairs.filter((p) => p.sale && p.sure).length;
+  const maybe = pairs.filter((p) => p.sale && !p.sure).length;
   return [
     purchases === 1 ? "a reversed purchase and its reversal" : purchases ? `${purchases} reversed purchases and their reversals` : "",
-    sales === 1 ? "a sale and a later row that may reverse it" : sales ? `${sales} sales and later rows that may reverse them` : "",
+    sales === 1 ? "a reversed sale and its reversal" : sales ? `${sales} reversed sales and their reversals` : "",
+    maybe === 1 ? "a sale and a later row that may reverse it" : maybe ? `${maybe} sales and later rows that may reverse them` : "",
   ].filter(Boolean);
 }
 
@@ -308,7 +313,8 @@ function reversalWords(pairs: { sale: boolean }[]) {
  */
 export function breakdownParts(b: Breakdown) {
   const reversals = b.leftOut.filter((l) => l.kind === "reversal");
-  const pairs = reversals.filter((_, i) => i % 2 === 0).map((l) => ({ sale: l.row.row.type === "REDEMPTION" }));
+  // Each reversed row comes just before the row that reverses it.
+  const pairs = reversals.flatMap((l, i) => (i % 2 ? [] : [{ sale: l.row.row.type === "REDEMPTION", sure: reversals[i + 1]?.row.row.type === "REVERSAL" }]));
   const others = b.leftOut.length - reversals.length;
   const reversed = reversalWords(pairs);
   const leftOut = reversed.length

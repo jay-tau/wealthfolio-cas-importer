@@ -838,7 +838,8 @@ describe("reversals", () => {
         target: (folio, s) => ({ ...input().target(folio, s), bankAccountId }),
         alreadyImported: (activity) => (asked.push(activity.activityType), activity.activityType === "BUY"),
       });
-      assert.deepEqual(asked, ["BUY"]);
+      // First whether an earlier import added the reversal as a sale, with its cash, then the purchase.
+      assert.deepEqual(asked, ["SELL", bankAccountId ? "TRANSFER_OUT" : "WITHDRAWAL", "BUY"]);
       assert.deepEqual(mapping.transactions, []);
       assert.match(mapping.warnings[0].message, /^Wealthfolio has this purchase from an earlier import, but the statement reverses it\. Delete/);
       assert.match(mapping.warnings[0].message, /If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer\. Then delete the bank account's side too, unless it's a row from your bank statement\.$/);
@@ -864,10 +865,100 @@ describe("reversals", () => {
     }
   });
 
-  // Franklin Templeton's wound-up schemes print "Payment - Units Extinguished-Reversed", which casparser returns as a purchase.
+  // Franklin Templeton's wound-up schemes print "Payment - Units Extinguished-Reversed", which casparser 1.4.1
+  // returned as a purchase, and 1.5.0 as a reversal. A row with other words is still a purchase.
   const extinguished = tx("2021-03-30", "REDEMPTION", "-5126.75", "-171.447", "29.9028", { description: "Payment - Units Extinguished" });
   const restored = tx("2021-04-05", "PURCHASE", "5126.75", "171.447", "29.9028", { description: "Payment - Units Extinguished-Reversed" });
+  const putBack = { ...restored, type: "REVERSAL" };
   const repaid = { ...extinguished, date: "2021-04-20" };
+
+  test("a reversal that puts units back is left out with the redemption it reverses", () => {
+    const mapping = map(statement(scheme("A", [extinguished, charge("2021-03-30", "STT_TAX", "0.05"), putBack, repaid], { open: "171.447" })));
+    assert.deepEqual(mapping.transactions.map((t) => t.rows), [[repaid]]);
+    assert.deepEqual(
+      mapping.warnings.map((w) => [w.rows.map((row) => row.type), w.message]),
+      [[["REDEMPTION", "STT_TAX", "REVERSAL"], "The statement reverses this redemption, so neither row is imported."]],
+    );
+    assert.deepEqual(mapping.outcomes.filter((o) => o.leftOut).map((o) => [o.row.type, o.leftOut.kind]), [["REDEMPTION", "reversal"], ["REVERSAL", "reversal"]]);
+  });
+
+  test("a reversed redemption imported earlier needs correcting", () => {
+    for (const existing of ["SELL", "WITHDRAWAL", "TRANSFER_OUT"]) {
+      const asked = [];
+      const cashType = existing === "TRANSFER_OUT" ? "TRANSFER_OUT" : "WITHDRAWAL";
+      const mapping = map(statement(scheme("A", [extinguished, putBack], { open: "171.447" })), {
+        target: (folio, s) => ({ ...input().target(folio, s), bankAccountId: existing === "TRANSFER_OUT" ? "bank-1" : undefined }),
+        alreadyImported: (activity) => (asked.push(activity.activityType), activity.activityType === existing),
+      });
+      // First whether an earlier import added the reversal as a purchase, with its cash, then the sale.
+      const added = ["BUY", existing === "TRANSFER_OUT" ? "TRANSFER_IN" : "DEPOSIT"];
+      assert.deepEqual(asked, existing === "SELL" ? [...added, "SELL"] : [...added, "SELL", cashType]);
+      assert.deepEqual(mapping.transactions, []);
+      assert.equal(
+        mapping.warnings[0].message,
+        "Wealthfolio has this sale from an earlier import, but the statement reverses it. Delete that sale and its cash in the fund account; neither row is imported. If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.",
+      );
+    }
+    const mapping = map(statement(scheme("A", [{ ...extinguished, nav: null }, putBack], { open: "171.447" })));
+    assert.deepEqual(mapping.transactions, []);
+    assert.equal(
+      mapping.warnings[0].message,
+      "The statement reverses this redemption, so neither row is imported. If Wealthfolio has the sale from an earlier import, delete it and its cash in the fund account. If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.",
+    );
+  });
+
+  test("a reversal an earlier import added as a trade, as casparser 1.4.1 typed it, is to be deleted too", () => {
+    const NOTE = "If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.";
+    // casparser 1.4.1 typed a bounced SIP instalment worded "Trxn reversed" as a redemption, and add-on 3.4.0 imported both rows.
+    const bounced = { ...reversal, description: "Trxn reversed based on Inst. from your Bank" };
+    const asSale = (bought) => (activity) => activity.activityType === "SELL" || (bought && activity.activityType === "BUY");
+    const message = (rows, alreadyImported) => map(statement(scheme("A", rows)), { alreadyImported }).warnings.map((w) => w.message);
+    assert.deepEqual(message([purchase, bounced], asSale(true)), [
+      `Wealthfolio has this purchase from an earlier import, but the statement reverses it. Delete that purchase and its cash in the fund account; neither row is imported. An earlier import added the reversal to Wealthfolio as a sale: delete that sale and its cash in the fund account. ${NOTE}`,
+    ]);
+    assert.deepEqual(message([purchase, bounced], asSale(false)), [
+      `The statement reverses this purchase, so neither row is imported. An earlier import added the reversal to Wealthfolio as a sale: delete that sale and its cash in the fund account. ${NOTE}`,
+    ]);
+    // Its cash alone, under either type, counts too.
+    assert.equal(message([purchase, bounced], (activity) => activity.activityType === "WITHDRAWAL").length, 1);
+    assert.match(message([purchase, bounced], (activity) => activity.activityType === "WITHDRAWAL")[0], /as a sale: delete that sale/);
+    // Without its purchase.
+    assert.deepEqual(message([bounced], asSale(false)), [
+      `This reversal's purchase isn't in the statement, so the reversal isn't imported. If Wealthfolio has that purchase, delete it and its cash in the fund account. An earlier import added the reversal to Wealthfolio as a sale: delete that sale and its cash in the fund account. ${NOTE}`,
+    ]);
+    // A reversal that puts units back, imported as a purchase when casparser 1.4.1 couldn't pair it.
+    assert.deepEqual(message([putBack], (activity) => activity.activityType === "BUY"), [
+      `This reversal's redemption isn't in the statement, so the reversal isn't imported. If Wealthfolio has that redemption, delete it and its cash in the fund account. An earlier import added the reversal to Wealthfolio as a purchase: delete that purchase and its cash in the fund account. ${NOTE}`,
+    ]);
+    // A reversal casparser 1.4.1 couldn't have imported, with no NAV, isn't asked about.
+    const asked = [];
+    map(statement(scheme("A", [{ ...bounced, nav: null }])), { alreadyImported: (activity) => (asked.push(activity.activityType), true) });
+    assert.deepEqual(asked, []);
+  });
+
+  test("a reversal that puts units back without its redemption, or with more than one candidate, is a warning", () => {
+    assert.deepEqual(summary(map(statement(scheme("A", [putBack])))).warnings, [
+      "This reversal's redemption isn't in the statement, so the reversal isn't imported. If Wealthfolio has that redemption, delete it and its cash in the fund account. If that cash is a transfer, unlink it first: Wealthfolio deletes both sides of a linked transfer. Then delete the bank account's side too, unless it's a row from your bank statement.",
+    ]);
+    const twice = summary(map(statement(scheme("A", [extinguished, { ...extinguished, date: "2021-03-31" }, putBack], { open: "342.894" }))));
+    assert.equal(twice.rows.length, 2);
+    assert.match(twice.warnings[0], /^2 redemptions in the statement could be the one this reverses, so the reversal isn't imported\. Delete the reversed redemption and its cash in the fund account after importing\. If that cash is a transfer/);
+  });
+
+  test("a reversal undoes only a row the other way: fewer units a purchase, more units a redemption", () => {
+    const bought = { ...restored, type: "PURCHASE_SIP" };
+    const undone = { ...extinguished, type: "REVERSAL", date: "2021-04-20" };
+    // A reversal with fewer units passes over an earlier redemption, and one with more an earlier purchase.
+    for (const rows of [[extinguished, undone], [bought, { ...putBack, date: "2021-04-20" }]]) {
+      const mapping = map(statement(scheme("A", rows, { open: "171.447" })));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[rows[0]]]);
+      assert.match(mapping.warnings[0].message, /^This reversal's (purchase|redemption) isn't in the statement/);
+    }
+    // A reversal comes before the purchase that may put a redemption back.
+    const mapping = map(statement(scheme("A", [extinguished, putBack, { ...restored, date: "2021-04-20" }], { open: "171.447" })));
+    assert.deepEqual(mapping.transactions.map((t) => t.rows[0].date), ["2021-04-20"]);
+    assert.equal(mapping.warnings[0].message, "The statement reverses this redemption, so neither row is imported.");
+  });
 
   test("a later row with opposite units and amount is left out as a possible redemption reversal", () => {
     const mapping = map(statement(scheme("A", [extinguished, charge("2021-03-30", "STT_TAX", "0.05"), restored, repaid], { open: "171.447" })));

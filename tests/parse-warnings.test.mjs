@@ -1,4 +1,4 @@
-// casparser's warnings on the Review screen, in plain words: casparser 1.4.1's five kinds, read from
+// casparser's warnings on the Review screen, in plain words: casparser 1.5.0's six kinds, read from
 // its text as it writes them under the add-on's Pyodide, and any other kept to copy and report.
 // Made-up funds and numbers.
 import assert from "node:assert/strict";
@@ -15,6 +15,7 @@ const onPage = (page, text) =>
 const discarded = (where, text) =>
   `scheme header region discarded at ${where} without an 'Opening Unit Balance' anchor; its scheme and transactions were skipped: ${text}`;
 const inferred = (isin) => `MF holdings ${isin}: no closing nav/value pair; inferred from max tail`;
+const account = (type, name, read, printed) => `${type} (${name}): parsed holdings value ${read} does not match statement balance ${printed}`;
 
 const FLEXI = "'Fictiva Flexi Cap Fund - Direct Plan - Growth' [FFCDG]";
 const flexiGap = balance(FLEXI, "2023-10-10", "TransactionType.PURCHASE_SIP", "1831.591", "1925.629", "-94.038");
@@ -30,7 +31,7 @@ const listed = new Map([[fundKey(flexi), "Fictiva Flexi Cap Fund"], [fundKey(liq
 const nameOf = (key) => listed.get(key);
 const lines = (warnings, context = {}) => warningLines(warnings, { statement, nameOf, ...context }).map((l) => (l.message === undefined ? l.text : l));
 
-test("casparser 1.4.1's five warnings are read from its text", () => {
+test("casparser 1.5.0's six warnings are read from its text", () => {
   assert.deepEqual(readWarning(flexiGap), {
     kind: "balance",
     scheme: { name: "Fictiva Flexi Cap Fund - Direct Plan - Growth", code: "FFCDG" },
@@ -48,6 +49,9 @@ test("casparser 1.4.1's five warnings are read from its text", () => {
   assert.deepEqual(readWarning(onPage(3, "'FFXDG-Fictiva X Fund / Registrar : CAMS'")), { kind: "skipped", page: "3", text: "FFXDG-Fictiva X Fund / Registrar : CAMS" });
   assert.deepEqual(readWarning(discarded("folio boundary", "'FFXDG-Fictiva X Fund'")), { kind: "skipped", where: "folio boundary", text: "FFXDG-Fictiva X Fund" });
   assert.deepEqual(readWarning(inferred("INFZ90K01BA1")), { kind: "value", isin: "INFZ90K01BA1" });
+  assert.deepEqual(readWarning(account("CDSL Demat Account", "FICTIVA (INDIA) SECURITIES LIMITED", "0", "546150.95")), {
+    kind: "account", type: "CDSL Demat Account", name: "FICTIVA (INDIA) SECURITIES LIMITED", read: "0", printed: "546150.95",
+  });
   // casparser quotes names and printed text as Python's repr does: a control character is an escape,
   // and a name with a single quote is in double quotes, unless it has a double quote too.
   const quoted = [
@@ -107,6 +111,9 @@ test("a fund's rows that don't add up are worded as the Review screen words fund
     ["TransactionType.SEGREGATION", "the credit of segregated units"],
     ["TransactionType.GIFT_OUT", "the gift given"],
     ["TransactionType.REVERSAL", "the reversal"],
+    ["TransactionType.BONUS", "the bonus units"],
+    ["TRANSMISSION_IN", "the units received by transmission"],
+    ["TransactionType.TRANSMISSION_OUT", "the units passed on by transmission"],
     ["TransactionType.MISC", "the row"],
     ["TransactionType.UNKNOWN", "the row"],
     ["TransactionType.SOMETHING_NEW", "the row"],
@@ -157,6 +164,24 @@ test("a fund that wasn't read says its transactions aren't imported, and where t
       `A fund couldn't be read: “FFYDG-Fictiva Y Fund”. ${after}`,
     ],
   );
+});
+
+test("a CDSL account whose holdings don't add up is worded as the holdings Review screen's own check, which it doesn't repeat", () => {
+  const folios = account("Mutual Fund Folios", "Mutual Fund Folios", "319411.56", "367206.37");
+  const demat = account("CDSL Demat Account", "FICTIVA SECURITIES\u0002 LIMITED", "546150.950", "546150.9");
+  const unnamed = account("NSDL Demat Account", "", "0", "1250.00");
+  assert.deepEqual(lines([folios, demat, unnamed]), [
+    "Mutual fund folios: the statement's summary value was read as ₹3,67,206.37, but the holdings found add up to ₹3,19,411.56, ₹47,794.81 less. Check the PDF for missing or misread holdings, including types this add-on can't read.",
+    "FICTIVA SECURITIES LIMITED demat account: the statement's summary value was read as ₹5,46,150.90, but the holdings found add up to ₹5,46,150.95, ₹0.05 more. Check the PDF for missing or misread holdings, including types this add-on can't read.",
+    "NSDL Demat Account: the statement's summary value was read as ₹1,250, but the holdings found add up to ₹0, ₹1,250 less. Check the PDF for missing or misread holdings, including types this add-on can't read.",
+  ]);
+  // The holdings Review screen checks every account itself, allowing for rounding.
+  assert.deepEqual(lines([folios, demat, unnamed, flexiGap], { checksAccounts: true }), [lines([flexiGap])[0]]);
+  // Figures it can't read keep casparser's text to copy and report.
+  for (const text of [account("Mutual Fund Folios", "Mutual Fund Folios", "NaN", "1000"), account("Mutual Fund Folios", "Mutual Fund Folios", "1000", "x".repeat(65))]) {
+    assert.equal(readWarning(text).kind, "other", text);
+    assert.deepEqual(lines([text], { checksAccounts: true }), [{ text: "casparser found something it couldn't read cleanly. To report it, copy its message:", message: text }]);
+  }
 });
 
 test("a warning the add-on doesn't recognise keeps casparser's text to copy and report", () => {

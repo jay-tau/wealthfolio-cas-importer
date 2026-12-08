@@ -36,7 +36,7 @@ CAS Importer (India) is released under the GNU Affero General Public License, ve
 
 | Component | Version | Licence (SPDX) | Full text | Upstream source | Ships in |
 |---|---|---|---|---|---|
-| casparser | 1.4.1 | MIT | `casparser-1.4.1.dist-info/licenses/LICENSE` | https://github.com/codereverser/casparser/tree/v1.4.1 | wheel `casparser-1.4.1-py3-none-any.whl` |
+| casparser | 1.5.0 | MIT | `casparser-1.5.0.dist-info/licenses/LICENSE` | https://github.com/codereverser/casparser/tree/v1.5.0 | wheel `casparser-1.5.0-py3-none-any.whl` |
 | pypdfium2 | 5.15.2 | Apache-2.0 OR BSD-3-Clause | `pypdfium2-5.15.2.dist-info/licenses/LICENSES/` | https://github.com/pypdfium2-team/pypdfium2/tree/5.15.2 | wheel `pypdfium2-5.15.2-py3-none-pyemscripten_2026_0_wasm32.whl` |
 | PDFium and the libraries built into it (FreeType, OpenJPEG, ICU, Abseil and the others listed in `BUILD_LICENSES/`) | PDFium 159.0.8149.0 | BSD-3-Clause and others | `pypdfium2-5.15.2.dist-info/licenses/BUILD_LICENSES/` | https://pdfium.googlesource.com/pdfium | same wheel (`pypdfium2_raw/libpdfium.so`) |
 | pydantic | 2.12.5 | MIT | `pydantic-2.12.5.dist-info/licenses/LICENSE` | https://github.com/pydantic/pydantic/tree/v2.12.5 | wheel `pydantic-2.12.5-py3-none-any.whl` |

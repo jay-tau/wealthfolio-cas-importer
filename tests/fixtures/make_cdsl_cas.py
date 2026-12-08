@@ -1,12 +1,19 @@
 """Write a MADE-UP CDSL Consolidated Account Statement (CAS) PDF.
 
-Usage: python make_cdsl_cas.py out.pdf [--dropped]
+Usage: python make_cdsl_cas.py out.pdf [--dropped] [--unresolved]
 
 --dropped (made-up-cdsl-dropped.pdf) adds two funds to the mutual fund
-folios that casparser 1.4.1 leaves out without a warning (casparser#163),
-while the roster's value for the folios still counts them: one whose ISIN
-wraps across two lines at a U+0002 soft hyphen in the units table, and one
-printed there with no ISIN.
+folios that casparser 1.4.1 left out without a warning and 1.5.0 reads
+(casparser#163), and the roster's value for the folios counts them: one
+whose ISIN wraps across two lines at a U+0002 soft hyphen in the units
+table, and one printed there with no ISIN.
+
+--unresolved (made-up-cdsl-unresolved.pdf) adds a fund printed with no ISIN
+in the units table and left out of the folio details, which the roster's
+value for the folios counts. casparser 1.5.0 then looks its ISIN up in
+casparser-isin's database by its scheme code and name; with the add-on's
+stand-in, which has none, it leaves the fund out and warns that the folios
+don't add up to their value.
 
 Everything in the statement is invented: investor, PANs (ABCDE1234F, the
 PDF's user password, and a joint holder's ABCDE5678K; the fourth letter D is
@@ -16,10 +23,11 @@ companies, ISINs (well-formed INEZ9... / INFZ9... codes with valid check
 digits), folios, UCCs, the masked PRAN, the CRA code, the pension fund
 manager, prices, NAVs and values.
 
-The layout follows what casparser 1.4.1's CDSL parser reads (parsers/cdsl.py,
-pageobj.py, _investor.py, detect.py). cdsl.py works on Blocks: text-show ops
-whose tops are <= 9 pt apart join one block, and inside a block ops that
-share a left edge (within 3 pt) and are <= 9 pt apart stack into one cell.
+The layout follows what casparser 1.4.1's and 1.5.0's CDSL parsers read
+(parsers/cdsl.py, pageobj.py, _investor.py, detect.py). cdsl.py works on
+Blocks: text-show ops whose tops are <= 9 pt apart join one block, and inside
+a block ops that share a left edge (within 3 pt) and are <= 9 pt apart stack
+into one cell.
 Every line here is its own text-show op; lines meant as separate blocks are
 >= 12 pt apart, lines of one wrapped cell 7-8 pt apart.
 
@@ -247,6 +255,8 @@ class MFFolio:
     ret: Decimal = D(0)
     # How the units table prints the ISIN: "whole", "wrapped" over two lines at U+0002, or "blank".
     isin_cell: str = "whole"
+    # False leaves the fund out of the folio details, which give casparser each scheme code's ISIN.
+    details: bool = True
 
     @property
     def value(self) -> Decimal:
@@ -383,8 +393,8 @@ MF_FOLIOS = [
     ),
 ]
 
-# --dropped: two more funds that casparser 1.4.1 leaves out of the units table without a warning
-# (casparser#163). Their values stay in the account's summary total, so the funds read fall short.
+# --dropped: two more funds that casparser 1.4.1 left out of the units table without a warning, and
+# 1.5.0 reads (casparser#163). Their values are in the account's summary total.
 DROPPED_FOLIOS = [
     # A long name, and its ISIN wrapped across two lines at a soft hyphen that pdfium reads as U+0002.
     MFFolio(
@@ -397,6 +407,15 @@ DROPPED_FOLIOS = [
         "TSTDG", "Testbridge Mutual Fund", "Testbridge Short Term Fund - Direct Plan - Growth",
         isin("INFZ91T01SD"), "1040012345", "DIRECT", "KFINTECH", "UCCZ900006",
         D("812.400"), D("31.5520"), D("24000.00"), ter=D("0.39"), ret=D("6.80"), isin_cell="blank",
+    ),
+]
+
+# --unresolved: a fund with no ISIN in the units table and no folio details to give casparser one.
+UNRESOLVED_FOLIOS = [
+    MFFolio(
+        "TMMDG", "Testbridge Mutual Fund", "Testbridge Money Market Fund - Direct Plan - Growth",
+        isin("INFZ91T01MM"), "1040012345", "DIRECT", "KFINTECH", "UCCZ900007",
+        D("100.000"), D("50.0000"), D("4000.00"), ter=D("0.30"), ret=D("25.00"), isin_cell="blank", details=False,
     ),
 ]
 
@@ -534,6 +553,8 @@ def folio_details(L: Doc):
     L.text(36, L.y, "MUTUAL FUND FOLIOS", BOLD, 9)
     L.gap(20)
     for f in MF_FOLIOS:
+        if not f.details:
+            continue
         L.text(36, L.y, f"AMC Name : {f.amc}")
         L.gap(12)
         L.text(36, L.y, f"Scheme Name : {f.scheme}", max_w=330)
@@ -763,11 +784,13 @@ def render(L: Doc) -> bytes:
 def main(argv: List[str]) -> None:
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
-    if len(args) != 1 or flags - {"--dropped"}:
-        raise SystemExit("usage: python make_cdsl_cas.py out.pdf [--dropped]")
+    if len(args) != 1 or flags - {"--dropped", "--unresolved"}:
+        raise SystemExit("usage: python make_cdsl_cas.py out.pdf [--dropped] [--unresolved]")
     if "--dropped" in flags:
         # Between the folios' other funds, as a real statement lists them.
         MF_FOLIOS[1:1] = DROPPED_FOLIOS
+    if "--unresolved" in flags:
+        MF_FOLIOS[2:2] = UNRESOLVED_FOLIOS
     L = Doc()
     cover(L)
     roster(L)

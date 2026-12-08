@@ -51,6 +51,15 @@ finally:
 `);
 });
 
+test("a CDSL fund line without an ISIN that the statement's scheme list doesn't name is left out, as the stub has no ISIN database", async () => {
+  const py = await loadRuntime();
+  // casparser 1.5.0 then asks casparser-isin's database by the line's scheme code and name.
+  py.runPython(`
+from casparser.parsers._isin import resolve_isin_by_amc_code
+assert resolve_isin_by_amc_code("TSTDG", "Testbridge Short Term Fund - Direct Plan - Growth") is None
+`);
+});
+
 test("the bundled wheels meet each other's requirements", async () => {
   // A runtime of its own: packaging, loaded for this check, would hide a missing import above.
   const { py, check } = await loadChecks();

@@ -94,6 +94,13 @@ test("the transactions in a statement count each part only when it isn't zero, o
     "2 possible duplicates, waiting for your answer",
     "3 left out: a sale and a later row that may reverse it, and 1 more listed under “Not included”",
   ]);
+  // A sale casparser says a row reverses, and one a purchase with its units and amount may.
+  const pairs = (...types) => types.flatMap(([reversed, by]) => [reversal(reversed), reversal(by)]);
+  assert.deepEqual(parts({ leftOut: pairs(["REDEMPTION", "REVERSAL"]) }), ["2 left out: a reversed sale and its reversal"]);
+  assert.deepEqual(
+    parts({ leftOut: pairs(["PURCHASE_SIP", "REVERSAL"], ["REDEMPTION", "REVERSAL"], ["REDEMPTION", "PURCHASE"], ["REDEMPTION", "REVERSAL"]) }),
+    ["8 left out: a reversed purchase and its reversal, 2 reversed sales and their reversals and a sale and a later row that may reverse it"],
+  );
   // What the answers did: one part each.
   assert.deepEqual(parts({ toImport: 12, importedDuplicates: 1, skippedDuplicates: 2, otherDuplicates: 1, skippedUnbalanced: 4 }), [
     "12 to import",

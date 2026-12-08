@@ -2209,6 +2209,7 @@ export function HoldingsImport({
           ...warningLines(statement.parse_warnings, {
             statement: isDepository(statement) ? undefined : statement,
             nameOf: (key) => (itemOf.has(key) ? shownName(itemOf.get(key)!, fundOf(key)) : undefined),
+            checksAccounts: true,
           }),
           ...(holdings.gaps ?? []).map(gapLine),
         ]}

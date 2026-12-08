@@ -200,8 +200,8 @@ difference. Check its rows against the PDF and add or correct the missing ones i
 
 A purchase costs the statement's units × NAV plus stamp duty; a redemption pays units × NAV less
 STT and TDS. casparser says some older CAMS and KFintech layouts print no NAV column. casparser
-1.4.1 derives those NAVs as amount ÷ units, rounded to 4 places, without marking them; the add-on
-uses them as printed. The price can differ from the fund's NAV for that day; for a fund priced by
+1.5.0 derives those NAVs as amount ÷ units, rounded to 4 places, and marks them as derived, but the
+add-on doesn't read that mark yet and uses them as printed. The price can differ from the fund's NAV for that day; for a fund priced by
 hand, it also becomes the fund's price for that day. The add-on can't tell whether the amount used
 to derive a NAV includes that day's charges, and treats it as before them.
 
@@ -513,9 +513,10 @@ Review screen shows, in this order:
   this section also shows when the holdings read for a demat account or for mutual fund folios held
   outside demat don't add up to the value read from the summary page. It gives the summary value, the
   holdings total and the difference, even when no holdings were found. Check the PDF for missing or
-  misread holdings, including types the add-on can't read. For example, casparser 1.4.1 can leave
-  out a CDSL fund without a warning if its ISIN wraps onto a second line or isn't printed
-  ([casparser#163](https://github.com/codereverser/casparser/issues/163)).
+  misread holdings, including types the add-on can't read. For example, casparser 1.5.0 leaves out a
+  CDSL fund line printed without an ISIN when the statement's list of schemes doesn't give one for
+  its scheme code, since the add-on doesn't ship casparser's ISIN database. casparser warns about
+  such an account too; that warning isn't repeated.
 
   To allow for rounding, the check adds up half the last decimal place of each value, including the
   summary value, with a minimum of half a paisa each. A zero without decimal places gets half a
@@ -624,13 +625,13 @@ prices you enter, not from market data:
   this asset still comes back confirmed; choose Change to search for its replacement.
 - A bond is a `BOND` asset with its ISIN as the symbol. Its cost defaults to the face value times
   the number of bonds when the statement prints a face value (NSDL demat accounts do); CDSL demat
-  accounts on NSDL statements print a market price instead. casparser 1.4.1 returns no bonds for
+  accounts on NSDL statements print a market price instead. casparser 1.5.0 returns no bonds for
   CDSL statements.
 - An NPS scheme is one asset however many PRANs hold it; Tier I and Tier II are separate schemes.
   Statements print no scheme code, so its symbol comes from the printed name, without the words
   every scheme name repeats: "NPS TRUST- A/C SBI PENSION FUNDS PRIVATE LIMITED SCHEME E - TIER I" is
   `NPS-SBI-E-TIER-I`. Its name is the printed one, with control characters as spaces. casparser
-  1.4.1 returns NPS holdings for CDSL statements only. An NPS account goes by its PRAN as printed (masked), or by the investor when
+  1.5.0 returns NPS holdings for CDSL statements only. An NPS account goes by its PRAN as printed (masked), or by the investor when
   none is printed.
 - After saving, the add-on keeps the statement's details on the asset's metadata: as printed under
   `casStatement` (a fund's or share's name, ISIN, registrar and scheme code, as printed), and for a
@@ -641,16 +642,15 @@ prices you enter, not from market data:
   A bond's or NPS scheme's asset found by search gets these details too; a fund's or share's doesn't.
 
 Check each summary folio's funds against the PDF. On made-up CAMS and KFintech statements,
-casparser 1.4.1 merges identical printed folio numbers from different AMCs under the first AMC,
+casparser 1.5.0 merges identical printed folio numbers from different AMCs under the first AMC,
 without a warning. A folio whose funds' ISINs name more than one fund house, from such a merge or
 from fund houses merging, is still imported, but what its imports add isn't shared with the same
 folio's imports from depository statements.
 
 A summary statement's fund whose units × NAV don't give its value, to the paisa plus the units'
 and NAV's rounding, is left out as possibly misread, and so is one with units but no NAV, or a value but no
-units. casparser 1.4.1 reads a cell it can't read, such as "N.A.", as 0, and on made-up statements an
-amount of ₹1 crore or more without its leading digit, without a warning. Check such a line against the
-PDF. You still confirm its asset, so the import can leave that fund's holding in the folio's account
+units. casparser 1.5.0 reads a cell it can't read, such as "N.A.", as 0, without a warning. Check such
+a line against the PDF. You still confirm its asset, so the import can leave that fund's holding in the folio's account
 as it is: its units, cost and price, and what earlier imports added. Without such a holding, the
 fund isn't added, even from another folio's line. This holds in the account the line's folio goes to;
 another account gets the fund's units from the folios that go to it. Its units on the statement are

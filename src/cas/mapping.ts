@@ -164,9 +164,12 @@ const KINDS: Record<TransactionType, Kind | null> = {
   STAMP_DUTY_TAX: null,
   STT_TAX: null,
   TDS_TAX: null,
-  // Matched with the purchase it reverses.
+  // Matched with the purchase or redemption it reverses.
   REVERSAL: null,
   // Left out: see UNSUPPORTED.
+  BONUS: null,
+  TRANSMISSION_IN: null,
+  TRANSMISSION_OUT: null,
   MISC: null,
   UNKNOWN: null,
 };
@@ -194,6 +197,9 @@ const BANKED = new Set<TransactionType>(["PURCHASE", "PURCHASE_SIP", "REDEMPTION
 const UNSUPPORTED: Partial<Record<TransactionType, string>> = {
   UNKNOWN: "casparser couldn't tell what this row is, so it isn't imported.",
   MISC: "casparser couldn't tell what this row is, so it isn't imported.",
+  BONUS: "Bonus units aren't imported yet.",
+  TRANSMISSION_IN: "Units received by transmission aren't imported yet.",
+  TRANSMISSION_OUT: "Units passed on by transmission aren't imported yet.",
 };
 
 /** Wealthfolio deletes both sides of a linked transfer, and the bank's side may be the user's own row. */
@@ -227,6 +233,8 @@ interface Entry {
   problem?: string;
   reverses?: Entry;
   reversedBy?: Entry;
+  /** For a reversal: what an earlier import added for it, if anything. See `importedAs`. */
+  importedAs?: "sale" | "purchase";
   /** The other leg of a merger. */
   partner?: Entry;
   /** The other side of a gift between two folios of this statement. */
@@ -259,6 +267,12 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
     else {
       if (entry.kind === "sell" && segregated(entry.scheme)) rows.note = [rows.note, SEGREGATED_PAYOUT].filter(Boolean).join(" ");
       entry.rows = identify(rows, entry, ids.get(entry.scheme)![entry.index]);
+    }
+  }
+  for (const entry of schemes.flatMap((s) => s.entries)) {
+    const target = entry.scheme.target;
+    if (entry.row.type === "REVERSAL" && !entry.scheme.problem && target) {
+      entry.importedAs = importedAs(entry, target, ids.get(entry.scheme)![entry.index], input);
     }
   }
   const fails = (entry: Entry) => !!(entry.problem || entry.scheme.problem);
@@ -299,15 +313,16 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
       if (entry.attached) continue;
       if (entry.reverses) {
         const original = entry.reverses;
-        const message = reversalMessage(original, input);
+        const message = withEarlierReversal(reversalMessage(original, input), entry);
         warn([original.row, ...original.charges, ...rows], message);
         const leftOut = { kind: "reversal" as const, reason: message };
         counted.push({ entry: original, leftOut }, { entry, leftOut });
       } else if (entry.reversedBy) {
         continue;
       } else if (entry.problem) {
-        warn(rows, entry.problem);
-        counted.push({ entry, leftOut: { kind: "row", reason: entry.problem } });
+        const problem = withEarlierReversal(entry.problem, entry);
+        warn(rows, problem);
+        counted.push({ entry, leftOut: { kind: "row", reason: problem } });
       } else if (entry.rows && entry.partner) {
         counted.push({ entry });
         // The old fund's side carries both rows of the conversion.
@@ -502,10 +517,15 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
   for (const reversal of state.entries) {
     if (reversal.row.type !== "REVERSAL") continue;
     const units = reversal.row.units;
+    // casparser 1.5.0 types a reversal by its units: fewer undo a purchase, such as a bounced SIP
+    // instalment; more put back what a redemption took, such as KFintech's "Payment - Units
+    // Extinguished-Reversed" or "Unclaimed Redemption-Reversed".
+    const restores = units !== null && dec(units).n > 0n;
+    const what = restores ? "redemption" : "purchase";
     const candidates = state.entries.filter(
       (entry) =>
         entry.index < reversal.index &&
-        (entry.row.type === "PURCHASE" || entry.row.type === "PURCHASE_SIP") &&
+        (restores ? entry.row.type === "REDEMPTION" : entry.row.type === "PURCHASE" || entry.row.type === "PURCHASE_SIP") &&
         !entry.reversedBy &&
         units !== null &&
         entry.row.units !== null &&
@@ -520,14 +540,14 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     } else {
       reversal.problem =
         candidates.length === 0
-          ? `This reversal's purchase isn't in the statement, so the reversal isn't imported. If Wealthfolio has that purchase, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`
-          : `${candidates.length} purchases in the statement could be the one this reverses, so the reversal isn't imported. Delete the reversed purchase and its cash in the fund account after importing. ${REVERSAL_CASH_NOTE}`;
+          ? `This reversal's ${what} isn't in the statement, so the reversal isn't imported. If Wealthfolio has that ${what}, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`
+          : `${candidates.length} ${what}s in the statement could be the one this reverses, so the reversal isn't imported. Delete the reversed ${what} and its cash in the fund account after importing. ${REVERSAL_CASH_NOTE}`;
     }
   }
 
-  // casparser 1.4.1 has no type for a row that puts redeemed units back, such as Franklin
-  // Templeton's "Payment - Units Extinguished-Reversed", and returns it as a purchase.
-  // shortcut: equal units and amounts can also be a new purchase; use an explicit casparser signal when available.
+  // casparser 1.5.0 types a row that puts redeemed units back as a reversal when its description
+  // says so; with other words, it returns a purchase.
+  // shortcut: equal units and amounts can also be a new purchase, but such a row has no other signal.
   for (const restore of state.entries) {
     if ((restore.row.type !== "PURCHASE" && restore.row.type !== "PURCHASE_SIP") || restore.reversedBy) continue;
     const { units, amount } = restore.row;
@@ -772,20 +792,48 @@ function segregationRows(entry: Entry, target: SchemeTarget): NonNullable<Entry[
 
 function reversalMessage(original: Entry, input: MappingInput) {
   const { rows } = original;
-  if (original.kind === "sell") {
+  if (original.kind === "sell" && original.reversedBy?.row.type !== "REVERSAL") {
     const putBack = "A later row has the opposite units and amount to this redemption. This could be a reversal or a new purchase, so neither row is imported. Check the statement and handle these rows by hand.";
     if (rows && (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)))) {
       return `${putBack} Wealthfolio has the sale or its cash from an earlier import; delete the fund rows only if this is a reversal. ${REVERSAL_CASH_NOTE}`;
     }
     return rows ? putBack : `${putBack} If Wealthfolio has the sale or its cash from an earlier import, delete the fund rows only if this is a reversal. ${REVERSAL_CASH_NOTE}`;
   }
+  // As printed, and as Wealthfolio has it.
+  const [what, activity] = original.kind === "sell" ? ["redemption", "sale"] : ["purchase", "purchase"];
   if (!rows) {
-    return `The statement reverses this purchase, so neither row is imported. If Wealthfolio has the purchase from an earlier import, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`;
+    return `The statement reverses this ${what}, so neither row is imported. If Wealthfolio has the ${activity} from an earlier import, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`;
   }
   if (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash))) {
-    return `Wealthfolio has this purchase from an earlier import, but the statement reverses it. Delete that purchase and its cash in the fund account; neither row is imported. ${REVERSAL_CASH_NOTE}`;
+    return `Wealthfolio has this ${activity} from an earlier import, but the statement reverses it. Delete that ${activity} and its cash in the fund account; neither row is imported. ${REVERSAL_CASH_NOTE}`;
   }
-  return "The statement reverses this purchase, so neither row is imported.";
+  return `The statement reverses this ${what}, so neither row is imported.`;
+}
+
+/**
+ * What an earlier import added to Wealthfolio for this reversal, if anything. Up to version 3.4.0,
+ * the add-on bundled casparser 1.4.1, which typed a reversal worded "...reversed" as a redemption,
+ * and one that puts units back with other words than "reversal" as a purchase, so it could be
+ * imported as a sale or purchase. That trade has this row's ID: a reversal's ID counts the same
+ * earlier rows.
+ */
+function importedAs(entry: Entry, target: SchemeTarget, id: string, input: MappingInput): Entry["importedAs"] {
+  const { units } = entry.row;
+  if (units === null || isZero(dec(units))) return undefined;
+  const sale = dec(units).n < 0n;
+  const earlier: Entry = { ...entry, row: { ...entry.row, type: sale ? "REDEMPTION" : "PURCHASE" }, kind: sale ? "sell" : "buy", charges: [] };
+  const rows = buildRows(earlier, target);
+  if (typeof rows === "string") return undefined;
+  const { activity, cash } = identify(rows, earlier, id);
+  return input.alreadyImported(activity) || (cash && input.alreadyImported(cash)) ? (sale ? "sale" : "purchase") : undefined;
+}
+
+/** A reversal's warning, with what to delete when an earlier import added the reversal as a trade; the cash note last. */
+function withEarlierReversal(message: string, reversal: Entry) {
+  const as = reversal.importedAs;
+  if (!as) return message;
+  const base = message.endsWith(REVERSAL_CASH_NOTE) ? message.slice(0, -REVERSAL_CASH_NOTE.length).trimEnd() : message;
+  return `${base} An earlier import added the reversal to Wealthfolio as a ${as}: delete that ${as} and its cash in the fund account. ${REVERSAL_CASH_NOTE}`;
 }
 
 function unitsHeldBefore(scheme: CasScheme, index: number) {
@@ -941,7 +989,8 @@ function rowsFor(entry: Entry, kind: Kind, target: SchemeTarget): NonNullable<En
 function buildRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"]> | string {
   const { row, kind } = entry;
   const sign = kind === "sell" ? -1n : 1n;
-  // casparser 1.4.1 returns bonus units, and units passed on by transmission, as purchases or redemptions.
+  // casparser 1.5.0 returns bonus units, and units passed on by transmission, as purchases or
+  // redemptions when their descriptions don't say so.
   const plain = row.type === "PURCHASE" || row.type === "PURCHASE_SIP" || row.type === "REDEMPTION";
   if (plain && (row.amount === null || isZero(dec(row.amount))) && row.units !== null && dec(row.units).n * sign > 0n) {
     return kind === "buy"
@@ -1007,8 +1056,9 @@ function buildRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"
   if (row.nav === null || dec(row.nav).n <= 0n) return "This row has no NAV.";
   // The printed units and NAV are authoritative. Wealthfolio keeps an amount equal to
   // quantity × unit price ± charges, and flags any other for review.
-  // shortcut: casparser 1.4.1 doesn't mark NAVs derived from amount ÷ units; until it does,
-  // they are used as printed NAVs, treating the amount as before charges (#90).
+  // shortcut: casparser 1.5.0 marks NAVs derived from amount ÷ units with nav_derived, which the
+  // add-on doesn't read yet (#96); they are used as printed NAVs, treating the amount as before
+  // charges (#90).
   const quantity = row.units.replace(/^-/, "");
   const units = dec(quantity);
   const nav = dec(row.nav);

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { before, test } from "node:test";
 import { abs, cmp, dec, mul, sub } from "../src/cas/decimal.ts";
+import { readWarning } from "../src/lib/parse-warnings.ts";
 import { loadRuntime } from "./runtime.mjs";
 
 const PASSWORD = "ABCDE1234F";
@@ -38,15 +39,18 @@ test("gives each trade amount ÷ units as its NAV when the statement has no Pric
   const data = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
-  // The made-up statement without its Price column: only the trades' NAVs differ, and nothing marks them (#90).
+  // The made-up statement without its Price column: only the trades' NAVs differ (#90), and casparser
+  // 1.5.0 marks each with nav_derived, which the add-on doesn't read yet (#96).
   const printed = (await fixture("made-up-cas")).expected;
   const rows = (statement) => statement.folios.flatMap((f) => f.schemes.flatMap((s) => s.transactions));
   const restored = structuredClone(data);
   const printedRows = rows(printed);
+  assert.ok(printedRows.every((row) => row.nav_derived === false));
   let trades = 0;
   let differ = 0;
   rows(restored).forEach((row, i) => {
     const { amount, units, nav } = row;
+    assert.equal(row.nav_derived, printedRows[i].nav !== null, row.description);
     if (printedRows[i].nav === null) return;
     // The 4-place NAV nearest amount ÷ units.
     assert.equal(dec(nav).scale, 4, nav);
@@ -54,6 +58,7 @@ test("gives each trade amount ÷ units as its NAV when the statement has no Pric
     trades++;
     if (nav !== printedRows[i].nav) differ++;
     row.nav = printedRows[i].nav;
+    row.nav_derived = false;
   });
   assert.deepEqual(restored, printed);
   assert.deepEqual([trades, differ], [36, 26]);
@@ -89,18 +94,36 @@ for (const name of ["made-up-summary-cams", "made-up-summary-kfintech", "made-up
   });
 }
 
-// casparser#163. Once casparser reads these funds, update the expected parser output and the Review
-// tests that use it for the account-total warning (#338).
-test("drops a CDSL fund whose ISIN wraps at U+0002, and one printed without an ISIN, without a warning", async () => {
+// casparser#163: 1.4.1 left out both funds without a warning, and 1.5.0 reads them. The Review tests
+// of the account-total warning (#338) take them out of this output.
+test("reads a CDSL fund whose ISIN wraps at U+0002, and one printed without an ISIN", async () => {
   const { pdf, expected } = await fixture("made-up-cdsl-dropped");
   const data = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
-  // The units table's six funds read as made-up-cdsl's four, but the summary still counts all six.
+  // The units table's six funds: made-up-cdsl's four and the two, which the summary's value counts.
+  const folios = (statement) => statement.accounts.find((a) => a.type === "Mutual Fund Folios");
+  const control = (await fixture("made-up-cdsl")).expected;
+  const added = folios(data).mutual_funds.filter((f) => !folios(control).mutual_funds.some((c) => c.isin === f.isin));
+  assert.deepEqual(folios(data).mutual_funds.filter((f) => !added.includes(f)), folios(control).mutual_funds);
+  assert.deepEqual(added.map((f) => [f.isin, f.value]), [["INFZ90K01LD4", "22161.97"], ["INFZ91T01SD8", "25632.84"]]);
+  assert.deepEqual([folios(control).balance, folios(data).balance], ["319411.56", "367206.37"]);
+});
+
+// casparser 1.5.0 looks a CDSL fund line printed without an ISIN up by its scheme code in the folio
+// details, then in casparser-isin's database, which the add-on's stand-in doesn't have.
+test("leaves out a CDSL fund line without an ISIN that the folio details don't name, and warns that its account doesn't add up", async () => {
+  const { pdf, expected } = await fixture("made-up-cdsl-unresolved");
+  const data = JSON.parse(parse(pdf, PASSWORD));
+  assert.deepEqual(data, expected);
   const folios = (statement) => statement.accounts.find((a) => a.type === "Mutual Fund Folios");
   const control = (await fixture("made-up-cdsl")).expected;
   assert.deepEqual(folios(data).mutual_funds, folios(control).mutual_funds);
-  assert.deepEqual([folios(control).balance, folios(data).balance], ["319411.56", "367206.37"]);
+  // The summary counts the fund's 100 units at NAV 50.
+  assert.deepEqual(data.parse_warnings, [
+    "Mutual Fund Folios (Mutual Fund Folios): parsed holdings value 319411.56 does not match statement balance 324411.56",
+  ]);
+  assert.deepEqual(data.parse_warnings.map((text) => readWarning(text).kind), ["account"]);
 });
 
 test("rejects a wrong password", async () => {

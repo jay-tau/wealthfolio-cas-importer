@@ -1,4 +1,5 @@
 import { abs, add, boundedDecimal, cmp, dec, format, sub } from "../cas/decimal.ts";
+import { gapLine } from "../cas/holdings.ts";
 import { rowsMissClosing, UNIT_TOLERANCE } from "../cas/mapping.ts";
 import type { CasData, CasScheme } from "../cas/types.ts";
 import { fundKey, holdingKey } from "./choices.ts";
@@ -6,7 +7,7 @@ import { fundName, readableName } from "./fund-name.ts";
 import { longDate, STATEMENT_WORDS, units } from "./review-format.ts";
 
 // casparser's `parse_warnings`, read from their text and said in the Review screen's words. casparser
-// 1.4.1 words five kinds; any other, such as a new one in a later casparser, keeps its own text so it
+// 1.5.0 words six kinds; any other, such as a new one in a later casparser, keeps its own text so it
 // can be reported.
 
 /** A scheme as a warning names it: its name as printed, and its registrar's scheme code. */
@@ -25,6 +26,11 @@ export type ParseWarning =
   | { kind: "skipped"; page?: string; where?: string; text: string }
   /** A depository statement's fund line whose NAV and value were worked out from its largest amount. */
   | { kind: "value"; isin: string }
+  /**
+   * A CDSL statement's account whose holdings, as read, don't add up to the value its summary prints:
+   * its type ("CDSL Demat Account", "Mutual Fund Folios") and broker as casparser names it.
+   */
+  | { kind: "account"; type: string; name: string; read: string; printed: string }
   | { kind: "other"; text: string };
 
 // A Python string's repr, as casparser quotes names and printed text: in single quotes, or in double
@@ -48,6 +54,7 @@ const UNREAD_AT = new RegExp(
   "u",
 );
 const VALUE = /^MF holdings (.*?): no closing nav\/value pair; inferred from max tail(?![\s\S])/;
+const ACCOUNT = /^(.+?) \((.*)\): parsed holdings value (\S+) does not match statement balance (\S+)(?![\s\S])/;
 
 const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
 
@@ -70,6 +77,9 @@ export function readWarning(text: string): ParseWarning {
   if ((m = UNREAD_ON_PAGE.exec(text))) return { kind: "skipped", page: m[1], text: unrepr(m[2]) };
   if ((m = UNREAD_AT.exec(text))) return { kind: "skipped", where: m[1], text: unrepr(m[2]) };
   if ((m = VALUE.exec(text))) return { kind: "value", isin: m[1].trim() };
+  if ((m = ACCOUNT.exec(text)) && boundedDecimal(m[3]) && boundedDecimal(m[4])) {
+    return { kind: "account", type: m[1], name: m[2], read: m[3], printed: m[4] };
+  }
   return { kind: "other", text };
 }
 
@@ -82,6 +92,9 @@ const ROW_WORDS: Record<string, string> = {
   SEGREGATION: "credit of segregated units",
   GIFT_IN: "gift received",
   GIFT_OUT: "gift given",
+  TRANSMISSION_IN: "units received by transmission",
+  TRANSMISSION_OUT: "units passed on by transmission",
+  BONUS: "bonus units",
   REVERSAL: "reversal",
 };
 const rowWord = (type: string) => ROW_WORDS[type.replace(/^TransactionType\./, "")];
@@ -111,6 +124,12 @@ export interface WarningContext {
    * about, as Wealthfolio has all their transactions: their closing balances are warned about, once.
    */
   unasked?: readonly CasScheme[];
+  /**
+   * The holdings Review screen checks each NSDL or CDSL account's holdings against its summary value
+   * itself, allowing for each amount's rounding (`gapLine`): casparser's warning about an account isn't
+   * repeated.
+   */
+  checksAccounts?: boolean;
 }
 
 /** The statement's schemes a warning names, by their readable name and scheme code. */
@@ -173,6 +192,12 @@ export function warningLine(warning: ParseWarning, context: WarningContext): War
       return {
         text: `${isinName(warning.isin, context)}: its NAV and value couldn't be read from its line, so the largest amount on that line was taken as its value. Check its NAV, value and cost against the PDF.`,
       };
+    case "account": {
+      // Named as the holdings Review screen names the account.
+      const broker = readableName(warning.name);
+      const account = warning.type === "Mutual Fund Folios" ? "Mutual fund folios" : broker ? `${broker} demat account` : warning.type;
+      return gapLine({ account, printed: format(dec(warning.printed)), read: format(dec(warning.read)), empty: false });
+    }
     case "other":
       return { text: "casparser found something it couldn't read cleanly. To report it, copy its message:", message: readableName(warning.text) };
   }
@@ -209,6 +234,7 @@ export function warningLines(warnings: readonly string[], context: WarningContex
   const told = new Set<CasScheme>();
   for (const text of warnings) {
     const warning = readWarning(text);
+    if (warning.kind === "account" && context.checksAccounts) continue;
     if (warning.kind === "closing" && context.asksUnbalanced) {
       const schemes = schemesOf(context.statement, warning.scheme);
       const sameClosing = boundedDecimal(warning.printed) && boundedDecimal(warning.computed)

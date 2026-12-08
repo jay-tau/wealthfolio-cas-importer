@@ -7,8 +7,8 @@ PDF's user password), address, email, phone, folios, AMCs ("Fictiva Mutual
 Fund", "Testbridge Mutual Fund"), scheme names, ISINs (well-formed INFZ9...
 codes with valid check digits), NAVs and amounts.
 
-The layout follows what casparser 1.4.1's CAMS/KFin SUMMARY parser reads
-(parsers/cams_summary.py, _investor.py, detect.py):
+The layout follows what casparser 1.4.1's and 1.5.0's CAMS/KFin SUMMARY
+parsers read (parsers/cams_summary.py, _investor.py, detect.py):
 
   * vertical "CAMSCASWS..." (or, with --kfintech, "KFINCASWS...") watermark
     on every page for issuer detection; the parsers drop vertical text. A
@@ -41,9 +41,10 @@ The layout follows what casparser 1.4.1's CAMS/KFin SUMMARY parser reads
     Registrar are left-aligned at their label's left edge; Cost, Balance,
     NAV and Market Value are right-aligned on their label's right edge, and
     every glyph midpoint must fall within 42 pt of that edge. At 7 pt
-    Helvetica that holds 99,99,999.99; an amount of a crore or more silently
-    loses its leading digit (in the Cost column that digit is appended to
-    the scheme name instead). A scheme name must end before Cost.right - 42.
+    Helvetica that holds 99,99,999.99. casparser 1.4.1 dropped the leading
+    digit of an amount of a crore or more (in the Cost column appending it
+    to the scheme name); 1.5.0 places a number by its last glyph and reads
+    it whole (casparser#160). A scheme name must end before Cost.right - 42.
     A folio whose "/N" crosses into the ISIN zone (ISIN.left - 3) comes back
     without its "/N";
   * a scheme name too wide for its column wraps onto the line below, which
