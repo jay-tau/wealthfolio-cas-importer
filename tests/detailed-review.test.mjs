@@ -2060,6 +2060,8 @@ test("blocked reversals with the same Review name have distinct scheme labels an
   const notes = nodes(warnings.type(warnings.props)).filter((node) => node.type === "li");
   assert.equal(notes.length, sections.length);
   assert.equal(new Set(notes.map((note) => note.key)).size, sections.length);
+  // Each line is keyed by its statement row, not its text.
+  assert.ok(notes.every((note) => note.key.startsWith("row:")), notes.map((note) => note.key).join(", "));
   const texts = notes.map(textOf);
   assert.equal(new Set(texts).size, sections.length);
   assert.ok(texts[0].startsWith(direct));

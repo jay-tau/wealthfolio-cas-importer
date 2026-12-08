@@ -256,6 +256,8 @@ interface Entry {
   problem?: string;
   reverses?: Entry;
   reversedBy?: Entry;
+  /** The reversal names a merger, even when an older parser saw an ordinary trade. */
+  mergerReversal?: boolean;
   /** The other leg of a merger. */
   partner?: Entry;
   /** The other side of a gift between two folios of this statement. */
@@ -323,7 +325,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           const original = entry.reverses;
           // The original's rows aren't built for a fund left out whole, and the warning needs them
           // to tell whether Wealthfolio has them.
-          const built = original?.kind && rowsFor(original, original.kind, target);
+          const built = original?.kind && !original.problem && rowsFor(original, original.kind, target);
           const checked = original && typeof built === "object" ? { ...original, rows: identify(built, original, ids.get(state)![original.index]) } : original;
           const message = checked
             ? withEarlierReversal(reversalMessage(checked, input), entry, target, id, input)
@@ -552,22 +554,28 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     // Use the description when it names the trade. A switch and a bank trade can have the same
     // units and amount, including when the real original is on an earlier statement.
     const restores = units !== null && dec(units).n > 0n;
-    const switched = SWITCH_WORDS.test(description);
-    const switchDirection = /\b(?:switch|s\s*t\s*p|systematic\s+transfer(?:\s+plan)?)[\s-]+(in|out)\b/i.exec(description)?.[1].toLowerCase();
-    const merger = switched && /merger/i.test(description);
+    const namesSwitch = SWITCH_WORDS.test(description);
     const namesSale = /redemption|units extinguished|systematic\s+withdrawal|\bswp\b/i.test(description);
     const namesPurchase = !namesSale && /purchase|\bsip\b|\bsys(?:tematic|\.)?\s+invest|\binstal+ment\b|from your bank/i.test(description);
+    const namesTrade = namesSale || namesPurchase;
+    const merger = namesSwitch ? /merger/i.test(description) : !namesTrade && /\bmerger\b/i.test(description);
+    const switched = namesSwitch || merger;
+    const directionWords = namesSwitch
+      ? /\b(?:switch|s\s*t\s*p|systematic\s+transfer(?:\s+plan)?)[\s-]+(in|out)\b/i
+      : /\bmerger[\s-]+(in|out)\b/i;
+    const switchDirection = directionWords.exec(description)?.[1].toLowerCase();
+    reversal.mergerReversal = merger;
     // Bonus and segregation can appear in the description of a sale or switch.
     if (/transmission/i.test(description) || (!switched && (!restores || !namesSale) && /bonus|segregat/i.test(description))) {
       reversal.problem = "This reversal of a unit movement isn't imported. Check both rows against the PDF.";
       continue;
     }
-    if (switchDirection === (restores ? "in" : "out") || (!switched && (restores ? namesPurchase : namesSale))) {
+    const sameDirection = switched ? switchDirection === (restores ? "in" : "out") : (restores ? namesPurchase : namesSale);
+    if (sameDirection) {
       const cleanup = merger ? MERGER_REVERSAL_NOTE : "Reconcile the affected trades and cash in Wealthfolio using the PDF.";
       reversal.problem = `The units on this row move in the same direction as the named trade, so the reversal isn't imported. Check whether it undoes an earlier reversal. ${cleanup}`;
       continue;
     }
-    const namesTrade = namesSale || namesPurchase;
     const trade: TransactionType[] = restores ? ["REDEMPTION"] : ["PURCHASE", "PURCHASE_SIP"];
     const direction = merger ? (restores ? "SWITCH_OUT_MERGER" : "SWITCH_IN_MERGER") : restores ? "SWITCH_OUT" : "SWITCH_IN";
     const undoes = switched ? [direction] : namesTrade ? trade : [...trade, direction];
@@ -860,27 +868,31 @@ const REVERSED_WORDS: Partial<Record<TransactionType, string>> = {
 };
 
 function reversalMessage(original: Entry, input: MappingInput) {
+  // As printed, and as Wealthfolio has it.
+  const what = REVERSED_WORDS[original.row.type] ?? "purchase";
+  // A lookalike switch on this statement is paired when the one reversed is on an earlier one.
+  const switched = original.row.type === "SWITCH_IN" || original.row.type === "SWITCH_OUT";
+  const check = switched ? ` Check in the PDF that the reversal undoes this ${what}, as the one it undoes can be on an earlier statement.` : "";
+  const omitted = `The statement reverses this ${what}, so neither row is imported.${check}`;
+  if (original.row.type === "SWITCH_IN_MERGER" || original.row.type === "SWITCH_OUT_MERGER") {
+    return `${omitted} ${MERGER_REVERSAL_NOTE}`;
+  }
   const { rows } = original;
+  const saved = (row?: ActivityImport) => row?.sourceRecordId && input.hasRecord?.(row.accountId, row.sourceRecordId);
+  const hasMatch = rows && (saved(rows.activity) || saved(rows.cash) || saved(rows.bank) ||
+    input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)));
   if (original.kind === "sell" && original.reversedBy?.row.type !== "REVERSAL") {
     const putBack = "A later row has the opposite units and amount to this redemption. This could be a reversal or a new purchase, so neither row is imported. Check the statement and handle these rows by hand.";
-    if (!rows || input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash))) {
+    if (!rows || hasMatch) {
       return `${putBack} Delete saved sale and cash rows only after confirming this is a reversal and checking that those rows belong to the sale and fund it reverses. ${REVERSAL_CASH_NOTE}`;
     }
     return putBack;
-  }
-  // As printed, and as Wealthfolio has it.
-  const what = REVERSED_WORDS[original.row.type] ?? "purchase";
-  const omitted = `The statement reverses this ${what}, so neither row is imported.`;
-  if (original.row.type === "SWITCH_IN_MERGER" || original.row.type === "SWITCH_OUT_MERGER") {
-    return `${omitted} ${MERGER_REVERSAL_NOTE}`;
   }
   const activity = original.kind === "sell" ? "sale" : "purchase";
   if (!rows) {
     return `${omitted} If Wealthfolio has the ${activity} from an earlier import, delete it and its cash in the fund account. ${REVERSAL_CASH_NOTE}`;
   }
-  const saved = (row?: ActivityImport) => row?.sourceRecordId && input.hasRecord?.(row.accountId, row.sourceRecordId);
-  if (saved(rows.activity) || saved(rows.cash) || saved(rows.bank) ||
-    input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash))) {
+  if (hasMatch) {
     return `${omitted} Wealthfolio has a possible match for the ${activity} or its cash. Delete saved rows only after confirming the fund and checking that those rows came from an earlier import of this trade. ${REVERSAL_CASH_NOTE}`;
   }
   return omitted;
@@ -894,20 +906,19 @@ function earlierReversalNote(entry: Entry, target: SchemeTarget, id: string, inp
   if (!kind) return undefined;
   const { accountId, bankAccountId } = target;
   const hasRecord = input.hasRecord ?? (() => false);
-  const trade = hasRecord(accountId, id);
-  if (trade && (type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER")) {
-    return "A saved row may be an earlier import of this reversal as a merger. Verify the fund and both sides of the conversion in Wealthfolio.";
-  }
+  const mergerNote = entry.mergerReversal
+    ? "A saved Wealthfolio row may be an earlier import of this merger reversal. Verify the fund and both sides of the conversion or any earlier trades and cash in Wealthfolio."
+    : undefined;
   const as = kind === "sell" ? "sale" : "purchase";
   const bank = BANKED.has(type) && bankAccountId && hasRecord(bankAccountId, `${id}:bank`);
-  if (trade || hasRecord(accountId, `${id}:cash`) || bank) {
-    return `A saved Wealthfolio row may be the ${as} or cash from an earlier import of this reversal. Delete the ${as} and cash only after confirming the fund and checking that those rows came from this reversal. ${REVERSAL_CASH_NOTE}`;
+  if (hasRecord(accountId, id) || hasRecord(accountId, `${id}:cash`) || bank) {
+    return mergerNote ?? `A saved Wealthfolio row may be the ${as} or cash from an earlier import of this reversal. Delete the ${as} and cash only after confirming the fund and checking that those rows came from this reversal. ${REVERSAL_CASH_NOTE}`;
   }
   // Older imports had no row IDs. The same trade or cash amount can come from another source.
   const earlier = { ...entry, row: { ...entry.row, type }, kind };
   const rows = rowsFor(earlier, kind, target);
   if (typeof rows !== "string" && (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)))) {
-    return `Wealthfolio has a ${as} or cash matching this reversal. Delete those rows only after confirming the fund and checking that they came from an earlier import of this reversal. ${REVERSAL_CASH_NOTE}`;
+    return mergerNote ?? `Wealthfolio has a ${as} or cash matching this reversal. Delete those rows only after confirming the fund and checking that they came from an earlier import of this reversal. ${REVERSAL_CASH_NOTE}`;
   }
   return undefined;
 }
