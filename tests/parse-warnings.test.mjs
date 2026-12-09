@@ -77,6 +77,22 @@ test("casparser 1.5.0's warning formats are read from its text", () => {
   }
 });
 
+test("cas_parse.py's warning about an amount read from numbers printed separately is read from its text", () => {
+  const named = "summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01LQ6, folio 91234567 / 12, scheme code FLQDG";
+  const unnamed = "summary amount 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN none, folio 91234567, scheme code 117 IOD1G";
+  assert.deepEqual(readWarning(named), { kind: "joined", amount: "11,00,000.00", parts: ["1", "1,00,000.00"], isin: "INFZ90K01LQ6", folio: "91234567 / 12", code: "FLQDG" });
+  assert.deepEqual(readWarning(unnamed), { kind: "joined", amount: "12,34,56,789.01", parts: ["1", "2,34,56,789.01"], isin: "", folio: "91234567", code: "117 IOD1G" });
+  for (const text of [`${named}\n`, named.replace(" + ", " "), named.replace("INFZ90K01LQ6", "X")]) {
+    assert.deepEqual(readWarning(text), { kind: "other", text });
+  }
+  const read = (amount, parts) =>
+    `the amount ${amount} was read from numbers printed separately, ${parts}. They may be two numbers, such as the end of a fund's name and its cost: check the line against the PDF.`;
+  assert.deepEqual(lines([named, unnamed]), [
+    `Fictiva Liquid Fund (folio 91234567 / 12): ${read("11,00,000.00", "1 and 1,00,000.00")}`,
+    `On a line of folio 91234567 (scheme code 117 IOD1G), ${read("12,34,56,789.01", "1 and 2,34,56,789.01")}`,
+  ]);
+});
+
 test("malformed repr names and snippets keep the warning's message instead of changing its details", () => {
   for (const repr of [
     String.raw`'Fictiva\q Fund'`,

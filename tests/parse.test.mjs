@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { before, test } from "node:test";
 import { abs, cmp, dec, mul, sub } from "../src/cas/decimal.ts";
+import { readHoldings } from "../src/cas/holdings.ts";
 import { readWarning } from "../src/lib/parse-warnings.ts";
 import { loadRuntime } from "./runtime.mjs";
 
@@ -102,6 +103,20 @@ test("summary costs exclude nearby scheme-name digits and retain wide amounts sp
     ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 13", "1000000.00", "1000000.00"],
     ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 4", "10000000.00", "10000000.00"],
     ["Fictiva Bluechip Fund - Direct Plan - Growth", "123456789.01", "125000000.00"],
+    // casparser#170's other side: "Series 1" printed right before a cost of 1,00,000.00 reads as a
+    // cost of 11,00,000.00, which can't be told from the wide cost above, so both are warned about.
+    ["Fictiva Fixed Maturity Plan - Series", "1100000.00", "100000.00"],
+    // A name drawn whole, whose "2" lands in the cost's column right before 1,00,000.00, reads as
+    // 21,00,000.00 in one cell, so it's warned about too.
+    ["Fictiva Fixed Maturity Plan - Series", "2100000.00", "100000.00"],
+  ]);
+  assert.deepEqual(data.parse_warnings, [
+    "summary amount 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN INFZ90K01BA1, folio 91234567, scheme code FBCDG",
+    "summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FM7, folio 91234567, scheme code FFMP1",
+    "summary amount 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FN5, folio 91234567, scheme code FFMP2",
+  ]);
+  assert.deepEqual(readHoldings(data).leftOut.map((line) => line.name), [
+    "Fictiva Bluechip Fund - Direct Plan - Growth", "Fictiva Fixed Maturity Plan - Series", "Fictiva Fixed Maturity Plan - Series",
   ]);
 });
 

@@ -4,7 +4,9 @@ Usage: python make_summary_cas.py out.pdf [--kfintech] [--wide]
 
 --wide puts three numbered scheme names close to their costs, one with its
 final digits in a separate text-show op, and adds a holding with figures
-wider than the parser's numeric zones and a cost split across two ops.
+wider than the parser's numeric zones and a cost split across two ops, and
+one whose name's final "1" is drawn separately, right before its cost, and
+one whose whole name, ending in "2", is drawn right before its cost.
 
 Everything in the statement is invented: investor, PAN (ABCDE1234F, the
 PDF's user password), address, email, phone, folios, AMCs ("Fictiva Mutual
@@ -345,6 +347,14 @@ def render(folios: List[Folio], kfin: bool, wide: bool = False) -> bytes:
                     label, number = s.rsplit(" ", 1)
                     c.drawString(x, y, label)
                     c.drawString(x + width(label + " "), y, number)
+                elif wide and what == "scheme" and h.code == "FFMP1":
+                    # "1" then "1,00,000.00" also reads as the amount 11,00,000.00.
+                    label, number = s.rsplit(" ", 1)
+                    c.drawString(x, y, label)
+                    c.drawString(COST_R - width(inr(h.cost)) - width(number), y, number)
+                elif wide and what == "scheme" and h.code == "FFMP2":
+                    # One text object whose "2" lands in the cost's zone: 21,00,000.00 in one cell.
+                    c.drawString(COST_R - width(inr(h.cost)) - width(s), y, s)
                 else:
                     c.drawString(x, y, s)
             for x, s, what in cells_r:
@@ -411,6 +421,10 @@ def main(argv: List[str]) -> None:
                     isin("INFZ90K01BC"), D("100000"), D("100"), D("10000000"), "CAMS"),
             Holding("FBCDG", "Fictiva Bluechip Fund - Direct Plan - Growth",
                     isin("INFZ90K01BA"), D("500000"), D("250"), D("123456789.01"), "CAMS"),
+            Holding("FFMP1", "Fictiva Fixed Maturity Plan - Series 1",
+                    isin("INFZ90K01FM"), D("1000"), D("100"), D("100000"), "CAMS"),
+            Holding("FFMP2", "Fictiva Fixed Maturity Plan - Series 2",
+                    isin("INFZ90K01FN"), D("1000"), D("100"), D("100000"), "CAMS"),
         ])]
     plain = render(folios, "--kfintech" in flags, wide)
     with pikepdf.open(io.BytesIO(plain)) as pdf:

@@ -61,6 +61,7 @@ for module, name, patch in [
     (cdsl, "_resolve_missing_mf_isin", cas_parse._resolve_from_matching_folio),
     (extract, "_cluster_into_lines", cas_parse._mark_number_glyphs),
     (cams_summary, "_glyph_runs", cas_parse._separate_number_runs),
+    (cams_summary, "assign_summary_cells", cas_parse._assign_and_note),
 ]:
     assert getattr(module, name) is patch, (module.__name__, name)
 # The originals still take what the patches pass them, and the helpers they use still exist.
@@ -69,6 +70,7 @@ for original, parameters in [
     (cas_parse._resolve_missing_isin, ["name", "folio", "scheme_meta"]),
     (cas_parse._cluster_into_lines, ["atoms", "page_num"]),
     (cas_parse._glyph_runs, ["chars"]),
+    (cas_parse._assign_summary_cells, ["line", "columns"]),
 ]:
     assert list(inspect.signature(original).parameters) == parameters, (original.__name__, inspect.signature(original))
 assert callable(cdsl._split_scheme_code) and set("0123456789,.") <= set(cams_summary.NUMBER_GLYPHS)
@@ -79,6 +81,41 @@ atom = extract._Atom(x_left=0, x_right=1, y_top=1, y_bot=0, font="", chars=[glyp
 lines = extract._cluster_into_lines(iter([atom]), 1)
 assert len(lines) == 1 and lines[0].chars == [glyph] and glyph._numeric_atom
 `);
+});
+
+test("cas_parse.py warns when a holding's amount could be two numbers", async () => {
+  const py = await loadRuntime();
+  const warnings = py.runPython(`
+import cas_parse
+from casparser.parsers import cams_summary, extract
+
+def glyphs(x, *atoms):
+    chars = []
+    for index, text in enumerate(atoms):
+        for glyph in text:
+            char = extract.Char(glyph, x0=x, y0=0, x1=x + 3, y1=7)
+            char._text_atom = index
+            char._numeric_atom = all(c in cams_summary.NUMBER_GLYPHS for c in text)
+            chars.append(char)
+            x += 3
+    return chars
+
+for parts in [("1", ".50"), ("12.", "34"), ("12,34,56,789", ".01"), ("12", "1,00,000.00")]:
+    assert cas_parse._two_numbers(parts), parts
+for parts in [("1,00,000.00",), ("1,", "00,000.00")]:
+    assert not cas_parse._two_numbers(parts), parts
+
+columns = [
+    cams_summary.Column(label, x, x, align)
+    for label, x, align in [("Folio", 0, "left"), ("ISIN", 30, "left"), ("Scheme", 75, "left"), ("Cost", 180, "right")]
+]
+cost = glyphs(145, "1", "1,00,000.00")
+row = glyphs(0, "91234567") + glyphs(75, "FF-Fund INFZ90K01BA1") + cost
+for chars in [row, row, glyphs(0, "Total") + cost]:
+    assert cams_summary.assign_summary_cells(extract.Line(1, 0, chars), columns)["Cost"] == "11,00,000.00"
+list(cas_parse._joined_amounts)
+`).toJs();
+  assert.deepEqual(warnings, ["summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF"]);
 });
 
 test("the bundled wheels meet each other's requirements", async () => {

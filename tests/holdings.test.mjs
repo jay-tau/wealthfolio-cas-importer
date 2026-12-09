@@ -3054,6 +3054,42 @@ async function misreadSummary() {
 }
 const MISREAD = ["INFZ90K01LQ6", "INFZ90K01BA1", "INFZ91T01CB6"];
 
+test("a summary line with a figure cas_parse.py read from numbers printed separately is left out as possibly misread", async () => {
+  const data = await fixture("made-up-summary-cams");
+  const [, liquid] = data.folios[0].schemes;
+  // A name's last "1" printed right before a cost of 1,00,000.00 reads as a cost of 11,00,000.00.
+  data.folios[0].schemes[1] = { ...liquid, valuation: { ...liquid.valuation, cost: "1100000.00" } };
+  const warning = (isin, amount = "11,00,000.00", parts = "1 + 1,00,000.00") =>
+    `summary amount ${amount} (printed as ${parts}) may be two numbers; line ISIN ${isin}, folio ${data.folios[0].folio}, scheme code ${liquid.rta_code}`;
+  const read = (warnings) => readHoldings({ ...data, parse_warnings: warnings });
+  assert.ok(read([]).sources[0].holdings.some((h) => h.isin === liquid.isin));
+  data.folios.push({ ...data.folios[0], folio: "12345678", schemes: [data.folios[0].schemes[1]] });
+  const tail = "which may be two numbers, so the line may have been misread. Check it against the PDF.";
+  const source = "Fictiva Mutual Fund, folio 91234567 / 12";
+  for (const isin of [liquid.isin, "none"]) {
+    const holdings = read([warning(isin)]);
+    assert.deepEqual(holdings.leftOut, [
+      { source, name: "Fictiva Liquid Fund - Direct Plan - Growth", reason: `Its cost, 11,00,000.00, was read from numbers printed separately, 1 and 1,00,000.00, ${tail}` },
+    ], isin);
+    assert.deepEqual(holdings.sources[0].misread.map((h) => h.isin), [liquid.isin], isin);
+    assert.ok(holdings.sources[0].holdings.every((h) => h.isin !== liquid.isin), isin);
+    assert.ok(holdings.sources.at(-1).holdings.some((h) => h.isin === liquid.isin), isin);
+    assert.ok(snapshotOf(plan(holdings)[0], noChoices).holdings.every((h) => h.symbol !== liquid.isin), isin);
+  }
+  // Any of the line's figures counts.
+  assert.equal(read([warning(liquid.isin, "35,799.22", "3 + 5,799.22")]).leftOut[0]?.reason, `Its value, 35,799.22, was read from numbers printed separately, 3 and 5,799.22, ${tail}`);
+  // A warning naming another line's ISIN, or an amount that isn't one of the line's figures, leaves the line alone.
+  for (const text of [warning("INFZ90K01FC8"), warning(liquid.isin, "21,00,000.00", "2 + 1,00,000.00")]) {
+    assert.deepEqual(read([text]).leftOut, [], text);
+  }
+  const missingIsin = { ...liquid, isin: null, valuation: { ...liquid.valuation, cost: "0.120" } };
+  data.folios[0].schemes[1] = missingIsin;
+  data.folios[0].schemes.push({ ...missingIsin, rta_code: "FLQALT" });
+  const [folio] = read([warning("none", ".120", ".1 + 20")]).sources;
+  assert.deepEqual(folio.misread.map((h) => [h.rtaCode, h.cost]), [[liquid.rta_code, "0.12"]]);
+  assert.ok(folio.holdings.some((h) => h.rtaCode === "FLQALT"));
+});
+
 test("a summary line whose units × NAV don't give its value is left out as possibly misread", async () => {
   const holdings = readHoldings(await misreadSummary());
   const tail = ", so the line may have been misread. Check it against the PDF.";

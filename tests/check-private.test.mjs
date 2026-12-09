@@ -25,6 +25,18 @@ test("counts the made-up statements", async () => {
   }
 });
 
+test("counts a summary ambiguity separately and counts its holding as left out", async () => {
+  const data = JSON.parse(await fixture("made-up-summary-cams"));
+  const [folio] = data.folios;
+  const scheme = folio.schemes[1];
+  scheme.valuation.cost = "1100000.00";
+  data.parse_warnings = [
+    `summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN ${scheme.isin}, folio ${folio.folio}, scheme code ${scheme.rta_code}`,
+  ];
+  const { counts } = countJson(JSON.stringify(data));
+  assert.deepEqual([counts?.["warnings.joined"], counts?.["holdings.fund"], counts?.holdingsLeftOut], [1, 5, 1]);
+});
+
 test("refuses what the add-on doesn't read, with a fixed code", async () => {
   const detailed = JSON.parse(await fixture("made-up-cas"));
   const depository = JSON.parse(await fixture("made-up-cdsl"));

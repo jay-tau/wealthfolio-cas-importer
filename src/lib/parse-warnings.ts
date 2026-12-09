@@ -6,8 +6,8 @@ import { fundName, readableName } from "./fund-name.ts";
 import { longDate, STATEMENT_WORDS, units } from "./review-format.ts";
 
 // casparser's `parse_warnings`, read from their text and said in the Review screen's words. casparser
-// 1.5.0 uses six message formats. Any other, such as a new one in a later casparser, keeps its text so it
-// can be reported.
+// 1.5.0 uses six message formats, and the add-on's cas_parse.py adds one. Any other, such as a new one in a
+// later casparser, keeps its text so it can be reported.
 
 /** A scheme as a warning names it: its name as printed, and its registrar's scheme code. */
 export interface SchemeRef {
@@ -27,6 +27,11 @@ export type ParseWarning =
   | { kind: "value"; isin: string }
   /** A CDSL account whose holdings don't add up to its printed value. */
   | { kind: "account"; text: string }
+  /**
+   * cas_parse.py's: a summary line's amount read whole from numbers printed separately, which may be two
+   * numbers, such as a fund name's last digit and its cost. Its line's ISIN, or "" for a line without one.
+   */
+  | { kind: "joined"; amount: string; parts: string[]; isin: string; folio: string; code: string }
   | { kind: "other"; text: string };
 
 // A Python string's repr, as casparser quotes names and printed text: in single quotes, or in double
@@ -51,6 +56,7 @@ const UNREAD_AT = new RegExp(
 );
 const VALUE = /^MF holdings (.*?): no closing nav\/value pair; inferred from max tail(?![\s\S])/;
 const ACCOUNT = /^.+? \(.*\): parsed holdings value (\S+) does not match statement balance (\S+)(?![\s\S])/;
+const JOINED = /^summary amount ([\d,.]+) \(printed as ([\d,.]+(?: \+ [\d,.]+)+)\) may be two numbers; line ISIN (INF[A-Z0-9]{8}\p{Nd}|none), folio (.+), scheme code (.*)(?![\s\S])/u;
 
 const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
 
@@ -76,6 +82,7 @@ export function readWarning(text: string): ParseWarning {
   if ((m = ACCOUNT.exec(text)) && boundedDecimal(m[1]) && boundedDecimal(m[2])) {
     return { kind: "account", text };
   }
+  if ((m = JOINED.exec(text))) return { kind: "joined", amount: m[1], parts: m[2].split(" + "), isin: m[3] === "none" ? "" : m[3], folio: m[4], code: m[5] };
   return { kind: "other", text };
 }
 
@@ -186,6 +193,11 @@ export function warningLine(warning: ParseWarning, context: WarningContext): War
       return {
         text: `${isinName(warning.isin, context)}: its NAV and value couldn't be read from its line, so the largest amount on that line was taken as its value. Check its NAV, value and cost against the PDF.`,
       };
+    case "joined": {
+      const read = `the amount ${warning.amount} was read from numbers printed separately, ${warning.parts.join(" and ")}. They may be two numbers, such as the end of a fund's name and its cost: check the line against the PDF.`;
+      const code = warning.code ? ` (scheme code ${warning.code})` : "";
+      return { text: warning.isin ? `${isinName(warning.isin, context)} (folio ${warning.folio}): ${read}` : `On a line of folio ${warning.folio}${code}, ${read}` };
+    }
     case "account":
     case "other":
       return { text: "casparser found something it couldn't read cleanly. To report it, copy its message:", message: readableName(warning.text) };

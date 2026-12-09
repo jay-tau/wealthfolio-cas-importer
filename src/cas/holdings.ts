@@ -1,7 +1,7 @@
 import type { ActivityDetails, MonetaryValue, SnapshotHoldingInput, SymbolSearchResult } from "@wealthfolio/addon-sdk";
 import { Explained } from "../lib/explained.ts";
 import { mayBeCut, readableName } from "../lib/fund-name.ts";
-import type { WarningLine } from "../lib/parse-warnings.ts";
+import { type ParseWarning, readWarning, type WarningLine } from "../lib/parse-warnings.ts";
 import { type Counted, counts, exchangeOf, figure, grouped, longDate, quantity, rupees } from "../lib/review-format.ts";
 import { abs, add, boundedDecimal, cmp, dec, type Dec, div, format, isZero, mul, step, sub } from "./decimal.ts";
 import type { FundAsset } from "./mapping.ts";
@@ -134,6 +134,28 @@ function misread(h: StatementHolding) {
   const tolerance = add(add(mul(nav, halfUnit), mul(add(units, halfUnit), halfNav)), PAISA);
   if (cmp(abs(sub(mul(units, nav), dec(h.value || "0"))), tolerance) <= 0) return undefined;
   return `Its value of ${rupees(h.value || "0")} differs from ${quantity("unit", h.units)} × NAV ${h.price} by more than the units' and NAV's rounding`;
+}
+
+type Joined = Extract<ParseWarning, { kind: "joined" }>;
+
+/**
+ * Why a summary statement's line may have been misread when one of its figures is an amount cas_parse.py
+ * read whole from numbers printed separately, which may be two numbers: a fund name ending in "1" printed
+ * beside a cost of 1,00,000.00 looks like a cost of 11,00,000.00 printed in two pieces.
+ */
+function joinedFigure(h: StatementHolding, folio: string, joined: readonly Joined[]) {
+  for (const warning of joined) {
+    if (warning.folio !== folio || (warning.isin && warning.isin !== h.isin) || (warning.code && warning.code !== h.rtaCode)) continue;
+    const amount = warning.amount.replace(/,/g, "").replace(/^\./, "0.").replace(/\.$/, "");
+    const comparable = boundedDecimal(amount);
+    const figures = [["cost", h.cost], ["value", h.value], ["NAV", h.price], ["units", h.units]] as const;
+    const figure = comparable ? figures.find(([, value]) => boundedDecimal(value) && cmp(dec(value), dec(amount)) === 0) : undefined;
+    // An amount that can't be compared still holds matching identifiers.
+    if (figure || !comparable) {
+      return `${figure ? `Its ${figure[0]}` : "An amount on its line"}, ${warning.amount}, was read from numbers printed separately, ${warning.parts.join(" and ")}, which may be two numbers`;
+    }
+  }
+  return undefined;
 }
 
 function accountAmount(value: string): Dec {
@@ -307,6 +329,7 @@ export function readHoldings(statement: Statement): Holdings {
 
 function readSummary(data: CasData): Holdings {
   const leftOut: LeftOutLine[] = [];
+  const joined = data.parse_warnings.map(readWarning).filter((w): w is Joined => w.kind === "joined");
   const sources = new Map<string, Source>();
   for (const folio of data.folios) {
     const label = `${folio.amc}, folio ${folio.folio}`;
@@ -331,7 +354,7 @@ function readSummary(data: CasData): Holdings {
         cost: printedCost(scheme.valuation.cost),
         details: printed({ name: scheme.scheme, isin: scheme.isin, registrar: scheme.rta, schemeCode: scheme.rta_code }),
       };
-      const why = misread(holding);
+      const why = misread(holding) ?? joinedFigure(holding, folio.folio, joined);
       if (why) {
         leftOut.push({ source: label, name: holding.name, reason: `${why}, so the line may have been misread. Check it against the PDF.` });
         (source.misread ??= []).push(holding);
