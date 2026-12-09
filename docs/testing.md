@@ -5,7 +5,8 @@
 The [parser fuzz check](#parser-fuzz-check) reads damaged PDFs with the add-on's parser. CI runs it
 in its Chromium job.
 
-Use Node 24.23.0 or a newer 24.x release and pnpm 10. Run `pnpm install` first.
+Use Node 24.23.0 or a newer 24.x release and pnpm 10.5.1 or a newer 10.x release. Run
+`pnpm install` first.
 
 ## Coverage
 
@@ -56,11 +57,12 @@ a mutant, such as turning `<` into `<=`. It uses an initial run to find which te
 for each mutant. The settings are in `stryker.config.mjs`.
 
 Stryker 10.1.1's dependency ranges can resolve vulnerable versions of glob, minimatch and qs. The
-`pnpm.overrides` in `package.json` raise glob and minimatch for Stryker 10.1.1 only. The lockfile
-selects typed-rest-client 2.3.0, which allows qs 6.16.1. Version 2.3.1 pins the vulnerable qs 6.15.1.
-When upgrading Stryker, remove each override if the new parent resolves a patched version on its
-own. If the parent still needs the override, update its version in the selector. Check the resolved
-versions with `pnpm why glob minimatch qs --depth Infinity`.
+`overrides` in `pnpm-workspace.yaml` raise glob and minimatch for Stryker 10.1.1 only. pnpm 10
+applies them starting with 10.5.1. The lockfile selects typed-rest-client 2.3.0, which allows qs
+6.16.1. Version 2.3.1 pins the vulnerable qs 6.15.1. When upgrading Stryker, remove each override if
+the new parent resolves a patched version on its own. If the parent still needs the override,
+update its version in the selector. Check the resolved versions with
+`pnpm why glob minimatch qs --depth Infinity`.
 
 The targets are the `.ts` files under `src/cas/` and `src/lib/`, except `src/cas/parser.ts`,
 `src/cas/validate.ts`, `src/lib/focus.ts` and `src/lib/instrument-type.ts`, which none of the

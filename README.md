@@ -1027,13 +1027,15 @@ attestation: `gh attestation verify wealthfolio-cas-importer-<version>.zip
 --repo jay-tau/wealthfolio-cas-importer`
 checks that the zip was built from this repository. v2.1.0, v2.2.0, v3.0.0, v3.1.0 and v3.2.0 were
 built and published without GitHub Actions, so they have none. The build is reproducible: in a fresh
-git clone checked out at the release's tag, use Node 24 and pnpm 10 as in CI, then run
-`pnpm install --frozen-lockfile` and `pnpm bundle`. Leave `SOURCE_DATE_EPOCH` unset or set it to
-`git log -1 --format=%ct`, the commit's time used for the zip's file dates. The bundle fetches the
-runtime files pinned by `pnpm-lock.yaml`, `runtime.json` and `runtime-requirements.txt`, and builds
-the same `dist/wealthfolio-cas-importer-<version>.zip`, with the same SHA-256.
+git clone checked out at the release's tag, use Node 24 and pnpm 10.5.1 or a newer 10.x release as
+in CI, then run `pnpm install --frozen-lockfile` and `pnpm bundle`. Leave `SOURCE_DATE_EPOCH` unset
+or set it to `git log -1 --format=%ct`, the commit's time used for the zip's file dates. The bundle
+fetches the runtime files pinned by `pnpm-lock.yaml`, `runtime.json` and `runtime-requirements.txt`,
+and builds the same `dist/wealthfolio-cas-importer-<version>.zip`, with the same SHA-256.
 
 ## Development
+
+Use pnpm 10.5.1 or a newer 10.x release.
 
 ```bash
 pnpm install
