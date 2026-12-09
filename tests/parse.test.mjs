@@ -109,14 +109,22 @@ test("summary costs exclude nearby scheme-name digits and retain wide amounts sp
     // A name drawn whole, whose "2" lands in the cost's column right before 1,00,000.00, reads as
     // 21,00,000.00 in one cell, so it's warned about too.
     ["Fictiva Fixed Maturity Plan - Series", "2100000.00", "100000.00"],
+    // A name ending "/1," whose suffix is drawn on its own: "/" stays with the name, and "1," before
+    // 2,50,000.00 reads as 12,50,000.00. "1," isn't a number, but it's drawn with name text.
+    ["Fictiva Fixed Maturity Plan - Series 2026 /", "1250000.00", "250000.00"],
+    // The same with "-1,": the "-" stays with the name, so the "1," is still the name's.
+    ["Fictiva Fixed Maturity Plan - Series 2026 -", "1250000.00", "250000.00"],
   ]);
   assert.deepEqual(data.parse_warnings, [
     "summary amount 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN INFZ90K01BA1, folio 91234567, scheme code FBCDG",
     "summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FM7, folio 91234567, scheme code FFMP1",
     "summary amount 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FN5, folio 91234567, scheme code FFMP2",
+    "summary amount 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN INFZ90K01FP0, folio 91234567, scheme code FFMP3",
+    "summary amount 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN INFZ90K01FQ8, folio 91234567, scheme code FFMP4",
   ]);
   assert.deepEqual(readHoldings(data).leftOut.map((line) => line.name), [
     "Fictiva Bluechip Fund - Direct Plan - Growth", "Fictiva Fixed Maturity Plan - Series", "Fictiva Fixed Maturity Plan - Series",
+    "Fictiva Fixed Maturity Plan - Series 2026 /", "Fictiva Fixed Maturity Plan - Series 2026 -",
   ]);
 });
 

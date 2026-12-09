@@ -668,7 +668,8 @@ A summary statement's fund whose units × NAV don't give its value, to the paisa
 and NAV's rounding, is left out as possibly misread. So is a fund with units and no NAV or a value
 and no units. casparser 1.5.0 can still read an unreadable units, NAV or value cell, such as "N.A.",
 as 0 without a warning. A fund whose cost, value, NAV or units was read whole from numbers printed
-separately that could also be two numbers is left out the same way: a scheme name ending in "1"
+separately that could also be two numbers, or that takes digits from the scheme name, is left out
+the same way: a scheme name ending in "1"
 printed right before a cost of 1,00,000.00 reads as a cost of 11,00,000.00, just as a wide cost
 printed in two pieces does, and **Check these against the PDF before saving** names the amount.
 Check the line against the PDF. You still confirm its asset so the import can preserve the fund's
@@ -1211,8 +1212,10 @@ ISIN from the folio details. The patches to `extract._cluster_into_lines` and
 separately. Number fragments drawn separately can still join when together they make a valid
 number, so the patches preserve wide amounts. A separately drawn name suffix can still join a
 cost if the combined digits form a valid number. The patch to `cams_summary.assign_summary_cells`
-warns with the folio, scheme code and ISIN of a holding whose amount could also be two numbers. The add-on
-leaves that line out as possibly misread.
+warns with the folio, scheme code and ISIN of a holding whose amount joins pieces printed
+separately that could also be two numbers, or joins digits from the scheme name to a printed
+amount. The add-on leaves that line out as possibly misread. A lone name digit in an otherwise
+blank cell isn't caught.
 
 `tests/runtime.test.mjs` fails if casparser renames or removes one of these functions. Check each
 patch when updating casparser. The parse tests on `made-up-cdsl-unresolved` and
