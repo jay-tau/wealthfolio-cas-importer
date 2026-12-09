@@ -1,7 +1,7 @@
 import type { ActivityDetails, MonetaryValue, SnapshotHoldingInput, SymbolSearchResult } from "@wealthfolio/addon-sdk";
 import { Explained } from "../lib/explained.ts";
 import { mayBeCut, readableName } from "../lib/fund-name.ts";
-import { type ParseWarning, readWarning, type WarningLine } from "../lib/parse-warnings.ts";
+import { FIELD_WORDS, type ParseWarning, readWarning, type SummaryField, type WarningLine } from "../lib/parse-warnings.ts";
 import { type Counted, counts, exchangeOf, figure, grouped, longDate, quantity, rupees } from "../lib/review-format.ts";
 import { abs, add, boundedDecimal, cmp, dec, type Dec, div, format, isZero, mul, step, sub } from "./decimal.ts";
 import type { FundAsset } from "./mapping.ts";
@@ -138,21 +138,32 @@ function misread(h: StatementHolding) {
 
 type Joined = Extract<ParseWarning, { kind: "joined" }>;
 
+/** A summary line's figure in each amount column. */
+const FIGURES: Record<SummaryField, (h: StatementHolding) => string | null> = {
+  Cost: (h) => h.cost,
+  MarketValue: (h) => h.value,
+  NAV: (h) => h.price,
+  Balance: (h) => h.units,
+};
+
 /**
  * Why a summary statement's line may have been misread when one of its figures is an amount cas_parse.py
- * read whole from numbers printed separately, which may be two numbers: a fund name ending in "1" printed
- * beside a cost of 1,00,000.00 looks like a cost of 11,00,000.00 printed in two pieces.
+ * warned may be part of the fund's name: read whole from numbers printed separately, which may be two
+ * numbers, as a fund name ending in "1" printed beside a cost of 1,00,000.00 looks like a cost of
+ * 11,00,000.00 printed in two pieces, or a cost drawn in the same text as the name.
  */
 function joinedFigure(h: StatementHolding, folio: string, joined: readonly Joined[]) {
   for (const warning of joined) {
     if (warning.folio !== folio || (warning.isin && warning.isin !== h.isin) || (warning.code && warning.code !== h.rtaCode)) continue;
     const amount = warning.amount.replace(/,/g, "").replace(/^\./, "0.").replace(/\.$/, "");
     const comparable = boundedDecimal(amount);
-    const figures = [["cost", h.cost], ["value", h.value], ["NAV", h.price], ["units", h.units]] as const;
-    const figure = comparable ? figures.find(([, value]) => boundedDecimal(value) && cmp(dec(value), dec(amount)) === 0) : undefined;
+    const value = FIGURES[warning.field](h);
     // An amount that can't be compared still holds matching identifiers.
-    if (figure || !comparable) {
-      return `${figure ? `Its ${figure[0]}` : "An amount on its line"}, ${warning.amount}, was read from numbers printed separately, ${warning.parts.join(" and ")}, which may be two numbers`;
+    if (!comparable || (value != null && boundedDecimal(value) && cmp(dec(value), dec(amount)) === 0)) {
+      const figure = `Its ${FIELD_WORDS[warning.field]}, ${warning.amount},`;
+      return warning.parts.length
+        ? `${figure} was read from numbers printed separately, ${warning.parts.join(" and ")}, which may be two numbers`
+        : `${figure} was drawn in the same text as the fund's name and may be the end of the name`;
     }
   }
   return undefined;

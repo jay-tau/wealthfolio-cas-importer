@@ -77,19 +77,27 @@ test("casparser 1.5.0's warning formats are read from its text", () => {
   }
 });
 
-test("cas_parse.py's warning about an amount read from numbers printed separately is read from its text", () => {
-  const named = "summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01LQ6, folio 91234567 / 12, scheme code FLQDG";
-  const unnamed = "summary amount 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN none, folio 91234567, scheme code 117 IOD1G";
-  assert.deepEqual(readWarning(named), { kind: "joined", amount: "11,00,000.00", parts: ["1", "1,00,000.00"], isin: "INFZ90K01LQ6", folio: "91234567 / 12", code: "FLQDG" });
-  assert.deepEqual(readWarning(unnamed), { kind: "joined", amount: "12,34,56,789.01", parts: ["1", "2,34,56,789.01"], isin: "", folio: "91234567", code: "117 IOD1G" });
-  for (const text of [`${named}\n`, named.replace(" + ", " "), named.replace("INFZ90K01LQ6", "X")]) {
+test("cas_parse.py's warnings about an amount that may be part of a fund's name are read from their text", () => {
+  const named = "summary Cost 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01LQ6, folio 91234567 / 12, scheme code FLQDG";
+  const unnamed = "summary MarketValue 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN none, folio 91234567, scheme code 117 IOD1G";
+  const whole = "summary Cost 1 (drawn in the scheme name's text) may be part of the name; line ISIN none, folio 91234567, scheme code FFMP1";
+  assert.deepEqual(readWarning(named), { kind: "joined", field: "Cost", amount: "11,00,000.00", parts: ["1", "1,00,000.00"], isin: "INFZ90K01LQ6", folio: "91234567 / 12", code: "FLQDG" });
+  assert.deepEqual(readWarning(unnamed), { kind: "joined", field: "MarketValue", amount: "12,34,56,789.01", parts: ["1", "2,34,56,789.01"], isin: "", folio: "91234567", code: "117 IOD1G" });
+  assert.deepEqual(readWarning(whole), { kind: "joined", field: "Cost", amount: "1", parts: [], isin: "", folio: "91234567", code: "FFMP1" });
+  for (const field of ["NAV", "Balance"]) assert.equal(readWarning(named.replace("Cost", field)).field, field);
+  for (const text of [
+    `${named}\n`, named.replace(" + ", " "), named.replace("INFZ90K01LQ6", "X"), named.replace("Cost", "amount"), named.replace("Cost", "cost"),
+    whole.replace("may be part of the name", "may be two numbers"), whole.replace(" (drawn in the scheme name's text)", ""),
+  ]) {
     assert.deepEqual(readWarning(text), { kind: "other", text });
   }
-  const read = (amount, parts) =>
-    `the amount ${amount} was read from numbers printed separately, ${parts}. They may be two numbers, such as the end of a fund's name and its cost: check the line against the PDF.`;
-  assert.deepEqual(lines([named, unnamed]), [
-    `Fictiva Liquid Fund (folio 91234567 / 12): ${read("11,00,000.00", "1 and 1,00,000.00")}`,
-    `On a line of folio 91234567 (scheme code 117 IOD1G), ${read("12,34,56,789.01", "1 and 2,34,56,789.01")}`,
+  const read = (figure, amount, parts) =>
+    `the ${figure} ${amount} was read from numbers printed separately, ${parts}. They may be two numbers, such as the end of a fund's name and its cost: check the line against the PDF.`;
+  assert.deepEqual(lines([named, unnamed, whole, named.replace("Cost", "Balance").replace("FLQDG", "FLQ")]), [
+    `Fictiva Liquid Fund (folio 91234567 / 12): ${read("cost", "11,00,000.00", "1 and 1,00,000.00")}`,
+    `On a line of folio 91234567 (scheme code 117 IOD1G), ${read("value", "12,34,56,789.01", "1 and 2,34,56,789.01")}`,
+    "On a line of folio 91234567 (scheme code FFMP1), the cost 1 was drawn in the same text as the fund's name. It may be the end of the name rather than a cost: check the line against the PDF.",
+    `Fictiva Liquid Fund (folio 91234567 / 12): ${read("unit balance", "11,00,000.00", "1 and 1,00,000.00")}`,
   ]);
 });
 

@@ -871,6 +871,39 @@ describe("reversals", () => {
     assert.match(twice.warnings[0], /Find in the PDF which purchase it reverses\. After importing, delete saved trade and cash rows only after checking that they belong to that trade and fund\. If that cash is a transfer/);
   });
 
+  test("a later reversal of a purchase that an earlier reversal is matched with names both, and the pair names it", () => {
+    const cleanup = "Find in the PDF which purchase it reverses. Delete saved trade and cash rows only after checking that they belong to that trade and fund. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.";
+    const again = { ...reversal, date: "2024-01-20" };
+    const third = { ...reversal, date: "2024-01-25" };
+    const label = (date) => `on ${date} 2024 (“Purchase SIP Cheque Dishonoured”)`;
+    const opening = { target: (folio, s) => ({ ...input().target(folio, s), openingCovered: false }) };
+    for (const overrides of [undefined, opening]) {
+      // Units from before the statement leave the fund out whole unless Wealthfolio has them.
+      const mapping = map(statement(scheme("A", [purchase, reversal, again], { open: "100" })), overrides);
+      const warnings = overrides ? mapping.warnings.slice(1) : mapping.warnings;
+      assert.deepEqual(mapping.transactions, []);
+      assert.deepEqual(warnings.map((w) => w.rows), [[purchase, reversal], [again]]);
+      assert.equal(warnings[0].message, `${verifyPair("purchase")} The later reversal ${label("20 Jan")} also matches this purchase and isn't imported.`);
+      assert.equal(
+        warnings[1].message,
+        `The purchase on 10 Jan 2024 (“PURCHASE_SIP”) has opposite units and amount, but the earlier reversal ${label("15 Jan")} is matched with it, so this reversal isn't imported. ${cleanup}`,
+      );
+      assert.deepEqual(mapping.outcomes.map((o) => o.leftOut.kind), overrides ? ["opening", "opening", "opening"] : ["reversal", "reversal", "row"]);
+    }
+    const thrice = map(statement(scheme("A", [purchase, reversal, again, third])));
+    assert.equal(
+      thrice.warnings[0].message,
+      `${verifyPair("purchase")} The later reversals ${label("20 Jan")} and ${label("25 Jan")} also match this purchase and aren't imported.`,
+    );
+    assert.deepEqual(thrice.warnings.slice(1).map((w) => w.message), [1, 2].map(() => thrice.warnings[1].message));
+    // Two purchases, each matched with a reversal, and a third reversal.
+    const second = { ...purchase, date: "2024-01-16" };
+    const both = map(statement(scheme("A", [purchase, reversal, second, again, third])));
+    assert.deepEqual(both.warnings.map((w) => w.rows), [[purchase, reversal], [second, again], [third]]);
+    for (const pair of both.warnings.slice(0, 2)) assert.match(pair.message, /The later reversal on 25 Jan 2024 \(“Purchase SIP Cheque Dishonoured”\) also matches this purchase and isn't imported\.$/);
+    assert.equal(both.warnings[2].message, `2 purchases in the statement have opposite units and amount, but earlier reversals are matched with them, so this reversal isn't imported. ${cleanup}`);
+  });
+
   test("a reversal with contradictory or missing amounts does not cancel a purchase", () => {
     for (const amount of ["-2000.00", null]) {
       const mapping = map(statement(scheme("A", [purchase, { ...reversal, amount }])));
@@ -1477,6 +1510,28 @@ describe("reversals", () => {
     assert.deepEqual(paired.transactions, []);
     assert.deepEqual(paired.warnings.map((w) => w.rows), [[bought, undone], [extinguished, again]]);
     assert.equal(paired.warnings[1].message, alone.warnings[0].message);
+  });
+
+  test("a fund left out for its opening units still names a redemption a claimed purchase may put back", () => {
+    const bought = { ...restored, description: "Purchase" };
+    const undone = { ...repaid, type: "REVERSAL", description: "Purchase Reversal" };
+    const rows = [extinguished, bought, undone];
+    const imported = map(statement(scheme("A", rows, { open: "171.447" })));
+    const held = map(statement(scheme("A", rows, { open: "171.447" })), {
+      target: (folio, s) => ({ ...input().target(folio, s), openingCovered: false }),
+    });
+    assert.deepEqual(held.transactions, []);
+    assert.deepEqual(held.warnings.map((w) => w.rows), [[], [extinguished], [bought, undone]]);
+    assert.match(held.warnings[0].message, /^The statement starts with 171\.447 units bought before/);
+    assert.deepEqual(held.warnings.slice(1).map((w) => w.message), imported.warnings.map((w) => w.message));
+    assert.deepEqual(held.outcomes.map((o) => o.leftOut.kind), ["opening", "opening", "opening"]);
+    // Only the note: the redemption's own problems are the fund's to report.
+    const other = tx("2021-03-30", "REDEMPTION", "-1495.14", "-50.000", "29.9028", { description: "Redemption" });
+    const charged = map(statement(scheme("A", [extinguished, other, charge("2021-03-30", "STT_TAX", "0.10"), bought, undone], { open: "221.447" })), {
+      target: (folio, s) => ({ ...input().target(folio, s), openingCovered: false }),
+    });
+    assert.deepEqual(charged.warnings.map((w) => w.rows), [[], [extinguished, charge("2021-03-30", "STT_TAX", "0.10")], [bought, undone]]);
+    assert.equal(charged.warnings[1].message, imported.warnings[0].message);
   });
 
   test("a redemption can be paired only once", () => {

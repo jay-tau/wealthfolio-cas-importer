@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- When two reversals match one trade by units and amount, Review names all three rows. The later reversal's warning names the trade and the earlier reversal matched with it, instead of saying no matching trade was found. The warning for the earlier pair names the later reversal. None of the three rows is imported
+- Leave out a summary statement's line whose cost is a whole number drawn in the same text as its scheme name, such as a name's last "1" beside a blank Cost Value, and name it under **Check these against the PDF before saving**. Before, the number was saved as the cost. A statement that draws each row as one piece of text and prints costs without paise would have each such line left out
 
 ### Security
 

@@ -6,7 +6,7 @@ import { fundName, readableName } from "./fund-name.ts";
 import { longDate, STATEMENT_WORDS, units } from "./review-format.ts";
 
 // casparser's `parse_warnings`, read from their text and said in the Review screen's words. casparser
-// 1.5.0 uses six message formats, and the add-on's cas_parse.py adds one. Any other, such as a new one in a
+// 1.5.0 uses six message formats, and the add-on's cas_parse.py adds two. Any other, such as a new one in a
 // later casparser, keeps its text so it can be reported.
 
 /** A scheme as a warning names it: its name as printed, and its registrar's scheme code. */
@@ -14,6 +14,12 @@ export interface SchemeRef {
   name: string;
   code: string;
 }
+
+/** A summary statement's amount columns, as casparser labels them. */
+export type SummaryField = "Cost" | "MarketValue" | "NAV" | "Balance";
+
+/** A summary amount column, as a warning names the line's figure. */
+export const FIELD_WORDS: Record<SummaryField, string> = { Cost: "cost", MarketValue: "value", NAV: "NAV", Balance: "unit balance" };
 
 /** A warning's kind and the details it gives. */
 export type ParseWarning =
@@ -28,10 +34,12 @@ export type ParseWarning =
   /** A CDSL account whose holdings don't add up to its printed value. */
   | { kind: "account"; text: string }
   /**
-   * cas_parse.py's: a summary line's amount read whole from numbers printed separately, which may be two
-   * numbers, such as a fund name's last digit and its cost. Its line's ISIN, or "" for a line without one.
+   * cas_parse.py's: a summary line's amount that may be part of the fund's name. Either it was read whole
+   * from numbers printed separately (`parts`), which may be two numbers, such as a fund name's last digit
+   * and its cost, or it's a cost drawn in the same text as the name with no `parts`, which may be the
+   * name's last number. `field` is the amount's column. Its line's ISIN, or "" for a line without one.
    */
-  | { kind: "joined"; amount: string; parts: string[]; isin: string; folio: string; code: string }
+  | { kind: "joined"; field: SummaryField; amount: string; parts: string[]; isin: string; folio: string; code: string }
   | { kind: "other"; text: string };
 
 // A Python string's repr, as casparser quotes names and printed text: in single quotes, or in double
@@ -56,7 +64,8 @@ const UNREAD_AT = new RegExp(
 );
 const VALUE = /^MF holdings (.*?): no closing nav\/value pair; inferred from max tail(?![\s\S])/;
 const ACCOUNT = /^.+? \(.*\): parsed holdings value (\S+) does not match statement balance (\S+)(?![\s\S])/;
-const JOINED = /^summary amount ([\d,.]+) \(printed as ([\d,.]+(?: \+ [\d,.]+)+)\) may be two numbers; line ISIN (INF[A-Z0-9]{8}\p{Nd}|none), folio (.+), scheme code (.*)(?![\s\S])/u;
+const JOINED =
+  /^summary (Cost|MarketValue|NAV|Balance) ([\d,.]+) \((?:printed as ([\d,.]+(?: \+ [\d,.]+)+)\) may be two numbers|drawn in the scheme name's text\) may be part of the name); line ISIN (INF[A-Z0-9]{8}\p{Nd}|none), folio (.+), scheme code (.*)(?![\s\S])/u;
 
 const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
 
@@ -82,7 +91,10 @@ export function readWarning(text: string): ParseWarning {
   if ((m = ACCOUNT.exec(text)) && boundedDecimal(m[1]) && boundedDecimal(m[2])) {
     return { kind: "account", text };
   }
-  if ((m = JOINED.exec(text))) return { kind: "joined", amount: m[1], parts: m[2].split(" + "), isin: m[3] === "none" ? "" : m[3], folio: m[4], code: m[5] };
+  if ((m = JOINED.exec(text))) {
+    const field = m[1] as SummaryField;
+    return { kind: "joined", field, amount: m[2], parts: m[3]?.split(" + ") ?? [], isin: m[4] === "none" ? "" : m[4], folio: m[5], code: m[6] };
+  }
   return { kind: "other", text };
 }
 
@@ -194,7 +206,10 @@ export function warningLine(warning: ParseWarning, context: WarningContext): War
         text: `${isinName(warning.isin, context)}: its NAV and value couldn't be read from its line, so the largest amount on that line was taken as its value. Check its NAV, value and cost against the PDF.`,
       };
     case "joined": {
-      const read = `the amount ${warning.amount} was read from numbers printed separately, ${warning.parts.join(" and ")}. They may be two numbers, such as the end of a fund's name and its cost: check the line against the PDF.`;
+      const figure = `the ${FIELD_WORDS[warning.field]} ${warning.amount}`;
+      const read = warning.parts.length
+        ? `${figure} was read from numbers printed separately, ${warning.parts.join(" and ")}. They may be two numbers, such as the end of a fund's name and its cost: check the line against the PDF.`
+        : `${figure} was drawn in the same text as the fund's name. It may be the end of the name rather than a cost: check the line against the PDF.`;
       const code = warning.code ? ` (scheme code ${warning.code})` : "";
       return { text: warning.isin ? `${isinName(warning.isin, context)} (folio ${warning.folio}): ${read}` : `On a line of folio ${warning.folio}${code}, ${read}` };
     }

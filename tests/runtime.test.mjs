@@ -171,14 +171,28 @@ line = (put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(1
         + put(159, 2, "74.3120", 3, False, True) + put(200, 2, "+2,", 3, False, True) + put(209, 3, "14,918.03", 3, True))
 cells = cams_summary.assign_summary_cells(extract.Line(1, 0, line), dated)
 assert (cells["NAVDate"], cells["NAV"], cells["MarketValue"]) == ("31-03-2025", "74.3120", "+2,14,918.03"), cells
+# A blank cost beside a name ending "1" drawn in the same text: the "1" alone is read as the cost.
+line = put(0, 0, "91234567", 3, True) + put(93, 1, "FF-Fund Series 1", 3, False)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "1"
+# A whole number drawn on its own needs no warning, and nor does a cost with paise drawn in the
+# same text as the name, as when a whole row is one piece of text.
+line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(171, 2, "500", 3, True)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "500"
+line = put(0, 0, "91234567", 3, False) + put(75, 0, "FF-Fund", 3, False) + put(147, 0, "1,00,000.00", 3, False)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "1,00,000.00"
+# Such a row with a cost printed without paise can't be told from a name's number, so it's warned about.
+line = put(0, 0, "91234567", 3, False) + put(75, 0, "FF-Fund", 3, False) + put(171, 0, "500", 3, False)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "500"
 list(cas_parse._joined_amounts)
 `).toJs();
   assert.deepEqual(warnings, [
-    "summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
-    "summary amount 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
-    "summary amount 1,10,000.00 (printed as 1, + 10,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
-    "summary amount 1,250.00 (printed as 1, + 250.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
-    "summary amount 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 1,10,000.00 (printed as 1, + 10,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 1,250.00 (printed as 1, + 250.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 1 (drawn in the scheme name's text) may be part of the name; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 500 (drawn in the scheme name's text) may be part of the name; line ISIN none, folio 91234567, scheme code FF",
   ]);
 });
 

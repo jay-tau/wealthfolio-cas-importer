@@ -6,9 +6,10 @@ Usage: python make_summary_cas.py out.pdf [--kfintech] [--wide]
 final digits in a separate text-show op, and adds a holding with figures
 wider than the parser's numeric zones and a cost split across two ops, and
 one whose name's final "1" is drawn separately, right before its cost,
-one whose whole name, ending in "2", is drawn right before its cost, and
+one whose whole name, ending in "2", is drawn right before its cost,
 two whose names' final "/1," and "-1," are drawn separately, the "1," right
-before the cost.
+before the cost, and one with a blank cost whose name, ending in "5", is
+drawn as one text object with the "5" in the cost's zone.
 
 Everything in the statement is invented: investor, PAN (ABCDE1234F, the
 PDF's user password), address, email, phone, folios, AMCs ("Fictiva Mutual
@@ -357,6 +358,9 @@ def render(folios: List[Folio], kfin: bool, wide: bool = False) -> bytes:
                 elif wide and what == "scheme" and h.code == "FFMP2":
                     # One text object whose "2" lands in the cost's zone: 21,00,000.00 in one cell.
                     c.drawString(COST_R - width(inr(h.cost)) - width(s), y, s)
+                elif wide and what == "scheme" and h.code == "FFMP5":
+                    # One text object beside a blank cost: its "5" alone lands in the cost's zone.
+                    c.drawString(COST_R - NUMERIC_WIDTH + 0.5 - width(s[:-1]), y, s)
                 elif wide and what == "scheme" and h.code in ("FFMP3", "FFMP4"):
                     # A suffix drawn on its own with no letters: "/" or "-" stays in the scheme's
                     # zone and "1," joins the cost as 1,2,50,000.00.
@@ -437,6 +441,8 @@ def main(argv: List[str]) -> None:
                     isin("INFZ90K01FP"), D("2500"), D("100"), D("250000"), "CAMS"),
             Holding("FFMP4", "Fictiva Fixed Maturity Plan - Series 2026-1,",
                     isin("INFZ90K01FQ"), D("2500"), D("100"), D("250000"), "CAMS"),
+            Holding("FFMP5", "Fictiva Fixed Maturity Plan - Series 5",
+                    isin("INFZ90K01FR"), D("1000"), D("100"), None, "CAMS"),
         ])]
     plain = render(folios, "--kfintech" in flags, wide)
     with pikepdf.open(io.BytesIO(plain)) as pdf:

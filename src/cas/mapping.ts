@@ -260,6 +260,10 @@ interface Entry {
   problem?: string;
   reverses?: Entry;
   reversedBy?: Entry;
+  /** Later reversals that also match this trade after `reversedBy` was matched with it. They aren't imported. */
+  alsoMatchedBy?: Entry[];
+  /** Why a purchase an explicit reversal matched may have put this redemption's units back. */
+  putBackNotes?: string[];
   /** The reversal names a merger, even when an older parser saw an ordinary trade. */
   mergerReversal?: boolean;
   /** A bounced purchase casparser still types as a redemption: "Account Closed OR Transferred". */
@@ -335,12 +339,13 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           // to tell whether Wealthfolio has them.
           const built = original?.kind && !original.problem && rowsFor(original, original.kind, target);
           const checked = original && typeof built === "object" ? { ...original, rows: identify(built, original, ids.get(state)![original.index]) } : original;
-          // An unmatched reversal keeps its own warning too, as the fund's problem doesn't say to check it.
+          // An unmatched reversal keeps its own warning too, as the fund's problem doesn't say to check it,
+          // and so does a redemption that a purchase a reversal undoes may have put back.
           const message = checked
             ? withEarlierReversal(reversalMessage(checked, input), entry, target, id, input)
             : (entry.row.type === "REVERSAL" || entry.bounce) && entry.problem
               ? withEarlierReversal(entry.problem, entry, target, id, input)
-              : earlierReversalNote(entry, target, id, input);
+              : (entry.putBackNotes?.join(" ") ?? earlierReversalNote(entry, target, id, input));
           if (message) warn([...(original ? [original.row, ...original.charges] : []), entry.row, ...entry.charges], message);
         }
         counted.push({ entry, leftOut: { kind: state.problemKind ?? "scheme", reason: problem } });
@@ -634,11 +639,24 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
       candidates[0].reversedBy = reversal;
     } else {
       const unmatched = candidates.length === 0;
-      const reason = unmatched
-        ? `No matching ${what} was found in the statement`
-        : `${plural(candidates.length, what, movements(what))} in the statement could be the one this reverses`;
+      // Trades an earlier reversal is already matched with.
+      const claimed = unmatched
+        ? state.entries.filter((entry) => entry.kind && undoes.includes(entry.row.type) && entry.reversedBy && matches(entry))
+        : [];
+      for (const trade of claimed) (trade.alsoMatchedBy ??= []).push(reversal);
+      const [first] = claimed;
+      let reason: string;
+      if (claimed.length === 1) {
+        reason = `The ${REVERSED_WORDS[first.row.type] ?? "purchase"} ${reversalLabel(first.row)} has opposite units and amount, but the earlier reversal ${reversalLabel(first.reversedBy!.row)} is matched with it, so this reversal isn't imported`;
+      } else if (claimed.length) {
+        reason = `${plural(claimed.length, what, movements(what))} in the statement have opposite units and amount, but earlier reversals are matched with them, so this reversal isn't imported`;
+      } else if (unmatched) {
+        reason = `No matching ${what} was found in the statement, so the reversal isn't imported`;
+      } else {
+        reason = `${plural(candidates.length, what, movements(what))} in the statement could be the one this reverses, so the reversal isn't imported`;
+      }
       const cleanup = `Find in the PDF which ${what} it reverses. ${unmatched ? "Delete" : "After importing, delete"} saved trade and cash rows only after checking that they belong to that trade and fund.`;
-      reversal.problem = `${reason}, so the reversal isn't imported. ${merger ? MERGER_REVERSAL_NOTE : `${cleanup} ${REVERSAL_CASH_NOTE}`}`;
+      reversal.problem = `${reason}. ${merger ? MERGER_REVERSAL_NOTE : `${cleanup} ${REVERSAL_CASH_NOTE}`}`;
     }
   }
 
@@ -678,6 +696,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     for (const sale of putBack(purchase)) {
       const note = `The purchase ${reversalLabel(purchase.row)} has opposite units and amount and may put this redemption's units back, and the reversal ${reversalLabel(reversal.row)} may undo that purchase, so this redemption isn't imported. Check all three rows against the PDF.`;
       sale.problem = sale.problem ? `${sale.problem} ${note}` : note;
+      (sale.putBackNotes ??= []).push(note);
     }
   }
 
@@ -763,6 +782,9 @@ function matchMergers(schemes: Scheme[]) {
 }
 
 const reversalLabel = (row: CasTransaction) => `on ${longDate(row.date)} (“${readableName(row.description)}”)`;
+
+/** "A", "A and B", "A, B and C". */
+const listed = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
 
 /** The fund as the statement names it, by ISIN or else by registrar code. */
 const statementFund = ({ scheme }: Scheme) => scheme.isin ?? `${scheme.rta}|${scheme.rta_code}`;
@@ -963,8 +985,12 @@ const REVERSED_WORDS: Partial<Record<TransactionType, string>> = {
 function reversalMessage(original: Entry, input: MappingInput) {
   // As printed, and as Wealthfolio has it.
   const what = REVERSED_WORDS[original.row.type] ?? "purchase";
+  const later = original.alsoMatchedBy ?? [];
+  const others = later.length
+    ? ` ${later.length === 1 ? "The later reversal" : "The later reversals"} ${listed(later.map((entry) => reversalLabel(entry.row)))} also ${later.length === 1 ? "matches" : "match"} this ${what} and ${later.length === 1 ? "isn't" : "aren't"} imported.`
+    : "";
   // A single match by figures can be a lookalike for a trade on an earlier statement.
-  const omitted = `This ${what} matches the reversal by units and amount, so neither row is imported. Check in the PDF that the reversal undoes this ${what}. It may undo a trade on an earlier statement.`;
+  const omitted = `This ${what} matches the reversal by units and amount, so neither row is imported. Check in the PDF that the reversal undoes this ${what}. It may undo a trade on an earlier statement.${others}`;
   if (original.row.type === "SWITCH_IN_MERGER" || original.row.type === "SWITCH_OUT_MERGER") {
     return `${omitted} ${MERGER_REVERSAL_NOTE}`;
   }
