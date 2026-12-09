@@ -1981,6 +1981,198 @@ async function earlierWith(activities, { edit = () => {}, ...options } = {}) {
   return { ...setUp, earlier: find(setUp.run, "NotIncludedDetailed").earlier };
 }
 
+test("Review identifies earlier cash or trades for each reversal while the opening units are missing", async () => {
+  const date = "2023-10-10";
+  const description = "Trxn reversed based on Inst. from your Bank";
+  const quantities = [10, 20, 10];
+  const activities = quantities.map((n, i) => flexiCap(`sale-${i}`, "SELL", String(n), { date: `${date}T00:00:00Z` }));
+  const { run, earlier } = await earlierWith(activities, { change(data) {
+    const folio = data.folios[0];
+    const fund = folio.schemes.find((s) => s.isin === "INFZ90K01FC8");
+    folio.schemes = [fund];
+    data.folios = [folio];
+    fund.transactions = quantities.map((n) => ({
+      date, description, type: "REVERSAL", amount: String(-n * 50), units: String(-n), nav: "50", balance: null,
+      dividend_rate: null, gift_folio: null,
+    }));
+    fund.close = fund.close_calculated = "1210";
+    return data;
+  } });
+  assert.deepEqual(earlier.map((fund) => fund.waiting), [3]);
+  const notes = find(run, "StatementWarnings").lines.map((line) => line.text);
+  assert.equal(notes.length, 3);
+  for (const [i, row] of [`${description} (1 of 2) · ₹500`, `${description} · ₹1,000`, `${description} (2 of 2) · ₹500`].entries()) {
+    assert.ok(notes[i].includes(`10 Oct 2023 · ${row}. No matching purchase was found in the statement`), notes[i]);
+    assert.ok(notes[i].includes("Wealthfolio has a sale or cash matching this reversal."), notes[i]);
+  }
+});
+
+test("Review finds a reversal an earlier import saved, by its row ID alone", async () => {
+  const { sha256 } = await server.ssrLoadModule("/src/lib/sha256.ts");
+  const { RECORD_PREFIX } = await server.ssrLoadModule("/src/cas/plan.ts");
+  const date = "2023-10-10";
+  let folioNumber;
+  // Saved by add-on 3.4.0 as the sale casparser 1.4.1 typed it, then edited, so its values don't match.
+  const saved = () => flexiCap("sale", "SELL", "10", {
+    date: `${date}T00:00:00Z`, amount: "1",
+    sourceRecordId: `${RECORD_PREFIX}${sha256(`cas-importer row ${folioNumber}|${date}|-10|-500|0`)}`,
+  });
+  const activities = [];
+  const { run } = await earlierWith(activities, { change(data) {
+    const folio = data.folios[0];
+    folioNumber = folio.folio.replace(/\s+/g, "");
+    const fund = folio.schemes.find((s) => s.isin === "INFZ90K01FC8");
+    folio.schemes = [fund];
+    data.folios = [folio];
+    fund.transactions = [{
+      date, description: "Trxn reversed based on Inst. from your Bank", type: "REVERSAL", amount: "-500", units: "-10", nav: "50",
+      balance: null, dividend_rate: null, gift_folio: null,
+    }];
+    fund.close = fund.close_calculated = "1240";
+    activities.push(saved());
+    return data;
+  } });
+  const notes = find(run, "StatementWarnings").lines.map((line) => line.text);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /A saved Wealthfolio row may be the sale or cash from an earlier import of this reversal\./);
+});
+
+test("Review identifies both transactions in a reversal pair while the opening units are missing", async () => {
+  const purchase = {
+    date: "2023-10-10", description: "SIP Purchase", type: "PURCHASE_SIP", amount: "500", units: "10",
+    nav: "50", balance: null, dividend_rate: null, gift_folio: null,
+  };
+  const charge = { ...purchase, type: "STAMP_DUTY_TAX", description: "Stamp duty", amount: "0.05", units: null, nav: null };
+  const reversal = { ...purchase, date: "2023-10-13", type: "REVERSAL", description: "SIP Purchase Reversed", amount: "-500", units: "-10" };
+  const { run, earlier } = await earlierWith([], { change(data) {
+    const folio = data.folios[0];
+    const fund = folio.schemes.find((s) => s.isin === "INFZ90K01FC8");
+    folio.schemes = [fund];
+    data.folios = [folio];
+    fund.transactions = [purchase, charge, reversal];
+    fund.close = fund.close_calculated = fund.open;
+    return data;
+  } });
+  assert.deepEqual(earlier.map((fund) => fund.waiting), [2]);
+  const [{ text }] = find(run, "StatementWarnings").lines;
+  assert.match(text, /10 Oct 2023 · SIP Purchase · ₹500 and 13 Oct 2023 · SIP Purchase Reversed · ₹500/);
+});
+
+test("Review shows each matched switch reversal with its own switch, amounts and folio when needed", async () => {
+  const { run, data } = setup({ entries: [], change(data) {
+    const [folio] = data.folios;
+    const fund = folio.schemes.find((s) => s.scheme.includes("Liquid"));
+    const row = (date, type, amount, units, description) => ({
+      ...fund.transactions[0], date, type, amount, units, description, nav: "100", balance: null,
+    });
+    const section = { ...fund, open: "0", close: "10", close_calculated: "10", transactions: [
+      row("2024-01-31", "PURCHASE", "1000", "10", "Purchase"),
+      row("2024-02-01", "SWITCH_OUT", "-200", "-2", "Switch Out"),
+      row("2024-02-01", "SWITCH_OUT", "-300", "-3", "Switch Out"),
+      row("2024-02-03", "REVERSAL", "200", "2", "Switch Out Reversed"),
+      row("2024-02-03", "REVERSAL", "300", "3", "Switch Out Reversed"),
+    ] };
+    const [opening, switchOut, , reversal] = section.transactions;
+    folio.schemes = [section];
+    const other = structuredClone({ ...section, transactions: [opening, switchOut, reversal] });
+    data.folios = [folio, { ...folio, folio: "22222222", schemes: [other] }];
+    return data;
+  } });
+  await run.flush();
+  const [fund] = find(run, "NotIncludedDetailed").leftOut;
+  const [first, second] = data.folios.map((folio) => folio.folio);
+  assert.deepEqual(fund.lines.map((line) => line.when), [
+    `1 Feb 2024 · Switch Out · ₹200 · folio ${first} and 3 Feb 2024 · Switch Out Reversed · ₹200 · folio ${first}`,
+    "1 Feb 2024 · Switch Out · ₹300 and 3 Feb 2024 · Switch Out Reversed · ₹300",
+    `1 Feb 2024 · Switch Out · ₹200 · folio ${second} and 3 Feb 2024 · Switch Out Reversed · ₹200 · folio ${second}`,
+  ]);
+  assert.ok(fund.lines.every((line) => line.reason.includes("Check in the PDF that the reversal undoes this switch out")));
+});
+
+test("Review shows each unmatched reversal on its own line, with its amount and folio when needed", async () => {
+  const { run, data } = setup({ entries: [], change(data) {
+    const [folio] = data.folios;
+    const fund = folio.schemes.find((s) => s.scheme.includes("Liquid"));
+    const row = (date, type, amount, units, description) => ({
+      ...fund.transactions[0], date, type, amount, units, description, nav: "100", balance: null,
+    });
+    const bounce = (amount, units) => row("2024-02-04", "REDEMPTION", amount, units, "Account Closed OR Transferred");
+    const section = { ...fund, open: "0", close: "8", close_calculated: "8", transactions: [
+      row("2024-01-31", "PURCHASE", "1000", "10", "Purchase"),
+      row("2024-02-03", "REVERSAL", "200", "2", "Redemption Reversed"),
+      bounce("-400", "-4"),
+    ] };
+    folio.schemes = [section];
+    const other = structuredClone({ ...section, transactions: [
+      section.transactions[0], row("2024-02-03", "REVERSAL", "300", "3", "Redemption Reversed"), bounce("-500", "-5"),
+    ] });
+    const third = structuredClone(section);
+    data.folios = [folio, { ...folio, folio: "22222222", schemes: [other] }, { ...folio, folio: "33333333", schemes: [third] }];
+    return data;
+  } });
+  await run.flush();
+  const [fund] = find(run, "NotIncludedDetailed").leftOut;
+  const [first, , third] = data.folios.map((folio) => folio.folio);
+  assert.deepEqual(fund.lines.map((line) => line.when), [
+    `3 Feb 2024 · Redemption Reversed · ₹200 · folio ${first}`,
+    `4 Feb 2024 · Account Closed OR Transferred · ₹400 · folio ${first}`,
+    "3 Feb 2024 · Redemption Reversed · ₹300",
+    "4 Feb 2024 · Account Closed OR Transferred · ₹500",
+    `3 Feb 2024 · Redemption Reversed · ₹200 · folio ${third}`,
+    `4 Feb 2024 · Account Closed OR Transferred · ₹400 · folio ${third}`,
+  ]);
+  assert.ok(fund.lines.every(({ reason }, i) => reason.startsWith(i % 2 ? "This row may record a failed purchase" : "No matching redemption was found")));
+});
+
+test("blocked reversals with the same Review name have distinct scheme labels and React keys", async () => {
+  const date = "2023-10-10";
+  const direct = "Fictiva Flexi Cap Fund - Direct Plan - Growth";
+  const regular = "Fictiva Flexi Cap Fund - Regular Plan - Growth";
+  const sections = [
+    { scheme: direct, isin: "INFZ90K01FC8", rta: "CAMS", rta_code: "FDG" },
+    { scheme: regular, isin: null, rta: "CAMS", rta_code: "FRG" },
+    { scheme: regular, isin: null, rta: "KFINTECH", rta_code: "FRG" },
+  ];
+  const { run, data, profiles, activities } = setup({ entries: [], change(data) {
+    const folio = data.folios[0];
+    const fund = folio.schemes.find((s) => s.isin === "INFZ90K01FC8");
+    folio.schemes = sections.map((section) => ({
+      ...fund, ...section,
+      close: "1240", close_calculated: "1240",
+      transactions: [{
+        date, description: "Trxn reversed based on Inst. from your Bank", type: "REVERSAL",
+        amount: "-500", units: "-10", nav: "50", balance: null, dividend_rate: null, gift_folio: null,
+      }],
+    }));
+    data.folios = [folio];
+    return data;
+  } });
+  for (const [i, { isin, rta_code }] of data.folios[0].schemes.entries()) {
+    const symbol = isin ?? rta_code;
+    profiles[symbol] = { instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", instrumentType: "MUTUALFUND" };
+    activities.push(flexiCap(`sale-${i}`, "SELL", "10", { date: `${date}T00:00:00Z`, assetId: symbol, assetSymbol: symbol }));
+  }
+  await run.flush();
+  const warnings = nodes(run.tree).find((node) => node.type?.name === "StatementWarnings");
+  const notes = nodes(warnings.type(warnings.props)).filter((node) => node.type === "li");
+  assert.equal(notes.length, sections.length);
+  assert.equal(new Set(notes.map((note) => note.key)).size, sections.length);
+  // Each line is keyed by its statement row, not its text.
+  assert.ok(notes.every((note) => note.key.startsWith("row:")), notes.map((note) => note.key).join(", "));
+  const texts = notes.map(textOf);
+  assert.equal(new Set(texts).size, sections.length);
+  assert.ok(texts[0].startsWith(direct));
+  assert.ok(texts[1].startsWith(regular) && texts[1].includes("CAMS FRG"));
+  assert.ok(texts[2].startsWith(regular) && texts[2].includes("KFINTECH FRG"));
+});
+
+test("warning lines tied to statement rows are keyed by their rows, even when their texts match", async () => {
+  const { StatementWarnings } = await server.ssrLoadModule("/src/components/review/statement-warnings.tsx");
+  const lines = [{ id: "a:0", text: "Same" }, { id: "b:0", text: "Same" }, { text: "Other" }];
+  const items = nodes(StatementWarnings({ lines, before: "importing" })).filter((node) => node.type === "li");
+  assert.deepEqual(items.map((item) => item.key), ["row:a:0", "row:b:0", "Other\n"]);
+});
+
 test("a fund waiting for earlier purchases says what its account already has of them", async () => {
   const shape = (earlier) => earlier.map(({ units, waiting, accounts }) => ({ units, waiting, accounts }));
   const mf = (held) => [{ units: "1,250.000", account: "Mutual funds", folios: ["91234567 / 12"], ...(held && { held }) }];

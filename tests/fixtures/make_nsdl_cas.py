@@ -22,7 +22,7 @@ The statement holds:
     1 printing "--" for those;
   * a transactions section for the NSDL account, which casparser skips.
 
-The layout follows what casparser 1.4.1's NSDL parser reads
+The layout follows what casparser 1.4.1's and 1.5.0's NSDL parsers read
 (parsers/nsdl.py, pageobj.py, _investor.py, detect.py):
 
   * Detection: "NSDL Consolidated Account Statement" on page 1 or 2.

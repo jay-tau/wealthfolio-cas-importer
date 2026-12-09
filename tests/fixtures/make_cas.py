@@ -7,8 +7,8 @@ PDF's user password), address, email, phone, folios, AMCs ("Fictiva Mutual
 Fund", "Testbridge Mutual Fund"), scheme names, ISINs (well-formed INFZ9...
 codes with valid check digits), NAVs and amounts.
 
-The layout follows what casparser 1.4.1's CAMS DETAILED parser reads
-(parsers/cams_detailed.py, _investor.py, detect.py):
+The layout follows what casparser 1.4.1's and 1.5.0's CAMS DETAILED parsers
+read (parsers/cams_detailed.py, _investor.py, detect.py):
 
   * vertical "CAMSCASWS..." watermark on every page (issuer detection; the
     parsers drop vertical text);

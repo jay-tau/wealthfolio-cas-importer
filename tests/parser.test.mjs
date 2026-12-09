@@ -231,15 +231,17 @@ const UNREADABLE = { kind: "parse", message: "Couldn't parse this PDF. Check tha
 const row = (d) => d.folios[0].schemes[0].transactions[0];
 const bond = (d) => d.accounts[0].bonds[0];
 
-test("accepts leap days, an UNKNOWN row, inclusive decimal bounds and printed bond maturity text", { timeout: 1000 }, async () => {
+test("accepts leap days, an UNKNOWN row, casparser 1.5.0's new row types, inclusive decimal bounds and printed bond maturity text", { timeout: 1000 }, async () => {
   const detailed = edited("made-up-cas", (d) => {
     d.statement_period.from = "29-Feb-2024";
     Object.assign(row(d), { date: "2024-02-29", type: "UNKNOWN" });
   });
+  // casparser 1.5.0's new row types.
+  const added = ["BONUS", "TRANSMISSION_IN", "TRANSMISSION_OUT"].map((type) => edited("made-up-cas", (d) => (row(d).type = type)));
   const depository = edited("made-up-nsdl", (d) => {
     Object.assign(bond(d), { maturity_date: "Perpetual", face_value: "1e+64", coupon_rate: "1e-64", value: "200".padStart(64, "0") });
   });
-  for (const json of [detailed, depository]) assert.deepEqual(plain(await replyWith(json)), JSON.parse(json));
+  for (const json of [detailed, ...added, depository]) assert.deepEqual(plain(await replyWith(json)), JSON.parse(json));
 });
 
 for (const [name, json] of [
@@ -316,7 +318,7 @@ test("says a statement that is neither detailed nor a summary is unsupported, be
   });
 });
 
-// casparser 1.4.1 returns an empty period when it can't find the statement's.
+// casparser 1.5.0 returns an empty period when it can't find the statement's.
 for (const [name, data, period] of [
   ["a detailed", { file_type: "CAMS", cas_type: "DETAILED", folios: [] }, { from: "", to: "" }],
   ["a detailed", { file_type: "KFINTECH", cas_type: "DETAILED", folios: [] }, { from: "01-Apr-2023", to: "" }],

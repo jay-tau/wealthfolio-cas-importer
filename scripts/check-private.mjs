@@ -60,7 +60,7 @@ export const RULE_KEYS = ["unheldUnbalancedSchemes", "duplicateRowIds", "heldTra
  * by kind, holdings left out and accounts whose holdings don't add up to their printed values.
  */
 export const COUNT_KEYS = [
-  ...["balance", "closing", "skipped", "value", "other"].map((kind) => `warnings.${kind}`),
+  ...["balance", "closing", "skipped", "value", "account", "joined", "other"].map((kind) => `warnings.${kind}`),
   "folios",
   "schemes",
   "transactionRows",

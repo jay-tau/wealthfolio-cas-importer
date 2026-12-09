@@ -18,6 +18,11 @@ const DESELECT = {
   "tests/test_demat_units.py::TestBatchEquitySymbols::test_resolves_symbols": "casparser-isin's ISINDb",
   "tests/test_demat_units.py::TestEnrichDematEquities::test_enriches_equity_symbol": "casparser-isin's ISINDb",
   "tests/test_helpers.py::TestISINSearch::test_kfintech_lookup": "casparser-isin's database",
+  "tests/test_demat_units.py::TestMissingISINMFHoldings::test_resolves_unique_amc_code_from_db": "casparser-isin's database",
+  "tests/test_demat_units.py::TestMissingISINMFHoldings::test_disambiguates_shared_amc_code_by_name": "casparser-isin's database",
+  "tests/test_demat_units.py::TestMissingISINMFHoldings::test_wrapped_name_and_wrapped_folio_without_isin": "casparser-isin's database",
+  "tests/test_demat_units.py::TestMissingISINMFHoldings::test_uses_scheme_meta_and_ignores_invalid_meta_isin": "casparser-isin's database, after the folio details",
+  "tests/test_schema_docs.py::test_schema_files_match_models": "pydantic 2.14's schemas: Pyodide's pydantic 2.12.5 adds a pattern to each decimal",
 };
 
 const version = runtime.wheels.find((wheel) => wheel.startsWith("casparser-")).split("-")[1];

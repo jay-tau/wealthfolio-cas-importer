@@ -87,11 +87,11 @@ test("creates a baseline of every statement's counts, then passes against it", a
 });
 
 test("fails on changed counts, with each one's old and new count", async () => {
-  const changed = { ...BASELINE, S1: { ...BASELINE.S1, "rows.BUY": 6, heldTransactions: 24 }, S3: { ...BASELINE.S3, accountGaps: 0 } };
+  const changed = { ...BASELINE, S1: { ...BASELINE.S1, "rows.BUY": 6, heldTransactions: 24 }, S3: { ...BASELINE.S3, "holdings.fund": 8 } };
   const dir = await privateDir({ ...STATEMENTS, [BASELINE_FILE]: JSON.stringify(changed) }, MANIFEST);
   assert.deepEqual(await check(dir), {
     status: 1,
-    stdout: "S1 fail\n  rows.BUY 6 -> 5\n  heldTransactions 24 -> 25\nS2 pass\nS3 fail\n  accountGaps 0 -> 1\nS4 pass\n",
+    stdout: "S1 fail\n  rows.BUY 6 -> 5\n  heldTransactions 24 -> 25\nS2 pass\nS3 fail\n  holdings.fund 8 -> 10\nS4 pass\n",
     stderr: "",
   });
 });

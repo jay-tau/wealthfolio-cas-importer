@@ -4,7 +4,7 @@ import { Alert, AlertDescription, AlertTitle, Badge, Button, Spinner } from "@we
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type EntryFacts, readEntryFacts, recheckEntries, recheckLink, reuseBankEntry, type StaleEntry } from "../cas/bank-entries";
 import { abs, add, cmp, dec, type Dec, format, isZero, mul, neg, sub } from "../cas/decimal";
-import { type Mapping, mapStatement } from "../cas/mapping";
+import { isBouncedPurchase, type Mapping, mapStatement, type RowOutcome } from "../cas/mapping";
 import { type Approved, checkBankEntries, checkParts, checkRows, createdId, PLAN_BUG, PlanBug } from "../cas/plan-checks";
 import {
   bankCandidates,
@@ -34,7 +34,9 @@ import {
 import {
   bankMovements,
   bankPairs,
+  blockedRowWarnings,
   breakdown,
+  distinctNotes,
   type DuplicateState,
   fundGroups,
   MOVEMENT,
@@ -712,12 +714,14 @@ export function DetailedImport({
     const opening = openingUnits(data, target, existing, funds, timeZone);
     const covered = new Set(opening.filter(sameUnits).flatMap((f) => f.schemes));
     const entered = giftEntries(existing, funds, timeZone);
+    const activities = indexActivities(existing, funds);
     const mapping = mapStatement(data, {
       target: (folio, scheme) => {
         const t = target(folio, scheme);
         return t && { ...t, openingCovered: covered.has(scheme), importUnbalanced: importsUnbalanced(schemeKey(scheme)) };
       },
-      alreadyImported: indexActivities(existing, funds).has,
+      alreadyImported: activities.has,
+      hasRecord: activities.hasRecord,
       entered: (row) => entered(row).length > 0,
     });
     const rows = rowsOf(mapping);
@@ -1180,6 +1184,19 @@ export function DetailedImport({
   const placeOf = (row: CasTransaction) => places.get(row);
   /** " (1 of 2)" after a movement, for a row with a place. */
   const marker = (place: ReturnType<typeof placeOf>) => (place ? ` (${place.n} of ${place.of})` : "");
+  const rowWhen = (row: CasTransaction) => `${longDate(row.date)} · ${readableName(row.description).trim() || row.type}${marker(placeOf(row))}`;
+  const rowDetails = (row: CasTransaction) => [rowWhen(row), amountOf(row)].filter(Boolean).join(" · ");
+  const blockedWarnings = blockedRowWarnings(shownWarnings);
+  const blockedNotes = distinctNotes(blockedWarnings, (w, detail) => {
+    const details = list(w.rows.filter((row) => !row.type.endsWith("_TAX")).map(rowDetails));
+    const name = detail === "scheme" ? w.scheme : fundNameOf(fundKey(w.section));
+    const code = detail === "scheme" ? w.section.isin || `${w.section.rta} ${w.section.rta_code}` : undefined;
+    const label = detail ? ` (${[w.amc, code].filter(Boolean).join(" · ")})` : "";
+    return `${name}${label}, folio ${w.folio}. ${details}. ${w.message}`;
+  }).map((text, i) => {
+    const { section, rows } = blockedWarnings[i];
+    return { id: `${schemeKey(section)}:${section.transactions.indexOf(rows[0])}`, text };
+  });
   // Group by today's screen names once, so rendering each table row needs only a lookup.
   const equalFolios = useMemo(() => {
     const names = new Map(items.map(({ key }) => [key, fundNameOf(key)]));
@@ -1194,16 +1211,18 @@ export function DetailedImport({
     }
     return folios;
   }, [equals, items, answers, matched, fundChoices]);
+  /** Whether another folio has the same fund and a row with this movement, day and amount. */
+  const inTwoFolios = (row: CasTransaction) => (equalFolios.get(row)?.size ?? 0) > 1;
   /**
-   * Each fund's transactions left out for a reason of their own, a line for each reason, with each
-   * row's place among equal ones. Those left out because Wealthfolio has the same activities, perhaps
-   * entered by hand, share a line by kind, statement day and activity IDs. A gift's two sides count
-   * once.
+   * Each fund's transactions left out for a reason of their own, with each reversal pair on its own
+   * line and each row's place among equal ones. Those left out because Wealthfolio has the same
+   * activities, perhaps entered by hand, share a line by kind, day and activity IDs. A gift's two
+   * sides count once.
    */
   const leftOutFunds: LeftOutFund[] = (() => {
     if (!counts) return [];
     type Line = { whens: string[]; reason: string; entered?: HandEntry; transactions: Set<PlannedTransaction> };
-    const byFund = new Map<string, Omit<LeftOutFund, "label" | "lines"> & { reasons: Map<string, Line> }>();
+    const byFund = new Map<string, Omit<LeftOutFund, "label" | "lines"> & { reasons: Map<string | NonNullable<RowOutcome["leftOut"]> | CasTransaction, Line> }>();
     for (const { row, reason } of counts.leftOut) {
       const key = fundKey(row.scheme);
       const fund = byFund.get(key) ?? {
@@ -1214,9 +1233,14 @@ export function DetailedImport({
       };
       const t = row.transaction && planned.get(row.transaction);
       const entered = t?.handEntry;
-      const by = JSON.stringify(entered ? [entered.kind, row.row.date, [...entered.ids].sort()] : [reason]);
+      // The mapper gives both rows in a reversal pair the same reason object.
+      const pair = row.leftOut?.kind === "reversal" ? row.leftOut : undefined;
+      // An unmatched reversal is a line of its own too: its advice is about that row.
+      const single = !pair && (row.row.type === "REVERSAL" || isBouncedPurchase(row.row)) ? row.row : undefined;
+      const by = pair ?? single ?? JSON.stringify(entered ? [entered.kind, row.row.date, [...entered.ids].sort()] : [reason]);
       const line = fund.reasons.get(by) ?? { whens: [], reason, entered, transactions: new Set() };
-      line.whens.push(`${longDate(row.row.date)} · ${readableName(row.row.description).trim() || row.row.type}${marker(placeOf(row.row))}`);
+      const folio = (pair || single) && inTwoFolios(row.row) ? ` · folio ${row.folio.folio}` : "";
+      line.whens.push(pair || single ? `${rowDetails(row.row)}${folio}` : rowWhen(row.row));
       if (t?.handEntry) line.transactions.add(t);
       fund.reasons.set(by, line);
       byFund.set(key, fund);
@@ -1231,11 +1255,6 @@ export function DetailedImport({
       })),
     }));
   })();
-  /**
-   * Whether a statement row's fund, as the screen names it, has a row with its movement, day and
-   * amount in another folio, whatever the answers: then the row needs its folio named too.
-   */
-  const inTwoFolios = (row: CasTransaction) => (equalFolios.get(row)?.size ?? 0) > 1;
   /** How a statement row is told from equal ones: its place, and whether to name its folio. */
   const whichRow = (row: CasTransaction) => ({ place: marker(placeOf(row)), folio: inTwoFolios(row) });
   /** A transaction's fund as the screen names it, with its folio when that fund has an equal row in another. */
@@ -2619,12 +2638,15 @@ export function DetailedImport({
         )}
       </div>
       <StatementWarnings
-        lines={warningLines(statement.parse_warnings, {
-          statement,
-          nameOf: (key) => (itemOf.has(key) ? fundNameOf(key) : undefined),
-          asksUnbalanced: true,
-          unasked,
-        })}
+        lines={[
+          ...warningLines(statement.parse_warnings, {
+            statement,
+            nameOf: (key) => (itemOf.has(key) ? fundNameOf(key) : undefined),
+            asksUnbalanced: true,
+            unasked,
+          }),
+          ...blockedNotes,
+        ]}
         before="importing"
       />
       <SaveToDetailed

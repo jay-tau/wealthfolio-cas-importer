@@ -875,13 +875,19 @@ const goingTo = (account) => `a line going to ${account} may have been misread, 
 
 /**
  * The made-up CDSL statement's mutual fund folios, all going to A: `name` is made-up-cdsl, or
- * made-up-cdsl-dropped, two of whose funds casparser doesn't read. A's snapshot of 28 Feb 2026 holds
- * one of those, from an earlier import of its folio. Without `gaps`, the screen gets no account gaps.
+ * made-up-cdsl-dropped as if casparser hadn't read two of its funds, as 1.4.1 didn't (casparser#163),
+ * with the warning 1.5.0 gives for such an account. A's snapshot of 28 Feb 2026 holds one of those,
+ * from an earlier import of its folio. Without `gaps`, the screen gets no account gaps.
  */
 async function cdslFolios(name, { gaps = true } = {}) {
   const data = JSON.parse(await readFile(`tests/fixtures/${name}.json`, "utf8"));
   data.accounts = data.accounts.filter((a) => a.type === "Mutual Fund Folios");
   data.nps = null;
+  if (name === "made-up-cdsl-dropped") {
+    const [folios] = data.accounts;
+    folios.mutual_funds = folios.mutual_funds.filter((f) => !["INFZ90K01LD4", "INFZ91T01SD8"].includes(f.isin));
+    data.parse_warnings = [`Mutual Fund Folios (Mutual Fund Folios): parsed holdings value 319411.56 does not match statement balance ${folios.balance}`];
+  }
   const { readHoldings } = await server.ssrLoadModule("/src/cas/holdings.ts");
   const holdings = readHoldings(data);
   if (!gaps) holdings.gaps = [];
@@ -949,6 +955,20 @@ test("leaving funds or a folio out of the save neither adds an account's gap nor
     assert.equal(find(run, "SaveTo").values[sourceKey(second)], LEFT_OUT);
     assert.deepEqual(statementWarnings(run), expected, name);
   }
+});
+
+test("holdings Review allows rounding on an account that casparser warns about", async () => {
+  const statement = JSON.parse(await readFile("tests/fixtures/made-up-cdsl.json", "utf8"));
+  const folios = statement.accounts.find((a) => a.type === "Mutual Fund Folios");
+  // Five two-place values (the four holdings and the balance) could differ by up to ₹0.025.
+  folios.balance = "319411.58";
+  statement.parse_warnings = ["Mutual Fund Folios (Mutual Fund Folios): parsed holdings value 319411.56 does not match statement balance 319411.58"];
+  const { readHoldings } = await server.ssrLoadModule("/src/cas/holdings.ts");
+  const holdings = readHoldings(statement);
+  const { run, props } = setup(holdings.sources, false);
+  Object.assign(props, { statement, holdings });
+  await run.flush();
+  assert.deepEqual(statementWarnings(run), []);
 });
 
 test("a misread line's warning on a holding's question names the accounts that line goes to, if the holding's other saved places go elsewhere", async () => {

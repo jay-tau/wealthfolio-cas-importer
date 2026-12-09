@@ -1,8 +1,8 @@
 # The PyPI wheels the add-on bundles (scripts/fetch-runtime.mjs), pinned with the hash of every
 # file in each release. Renovate bumps them and refreshes the hashes with hashin.
-casparser==1.4.1 \
-    --hash=sha256:786346d494810f8809d614889b23d1a743f5f0e5621a9c9d64814ecc76c924b0 \
-    --hash=sha256:fd4e1759cd889e79f4da39fa3e78e2199f392b3d45ff5e05347fcea9aecece68
+casparser==1.5.0 \
+    --hash=sha256:2ec96f40bc0ab7a93bf7beeacdf38b0aaeab16d069e4bfd1a225cb585940ebcd \
+    --hash=sha256:37c385889422d76b69ecf2d73a0ba0a090a9faf71a32a91f08abd6ab75dc3059
 pypdfium2==5.15.2 \
     --hash=sha256:0185193bbdf0cc39f0bf31954c25f12edb81048bcb628ea4fc3dccf8d2ce2aef \
     --hash=sha256:2dd2ef2e966181b199870e109ae3c17af4415fc012ba12b7f8d7e08d521bd480 \

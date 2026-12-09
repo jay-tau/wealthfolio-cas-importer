@@ -80,11 +80,14 @@ const profiles = new Map();
 /** Which fund each stored asset is. `target` confirms funds without asset IDs, so they go by profile. */
 const fundsOf = (data) => fundRefs(data.folios.flatMap((f) => f.schemes.map((s) => target(f, s).asset)), profiles);
 
-const map = (data, existing = [], bankAccountId = undefined, funds = fundsOf(data)) =>
-  mapStatement(data, {
+const map = (data, existing = [], bankAccountId = undefined, funds = fundsOf(data)) => {
+  const activities = indexActivities(existing, funds);
+  return mapStatement(data, {
     target: (folio, s) => ({ ...target(folio, s), openingCovered: true, bankAccountId }),
-    alreadyImported: indexActivities(existing, funds).has,
+    alreadyImported: activities.has,
+    hasRecord: activities.hasRecord,
   });
+};
 
 /** Wealthfolio's checkImport, without its duplicate check: every row valid unless `errors` names its line. */
 const check = (rows, errors = {}) =>
@@ -339,7 +342,7 @@ describe("duplicates", () => {
     const earlier = importRows(plan(statement(scheme("A", purchase))), () => false).map(stored);
     const mapping = map(statement(scheme("A", [...purchase, tx("2024-01-15", "REVERSAL", "-999.95", "-99.995", "10.0000")])), earlier);
     assert.deepEqual(mapping.transactions, []);
-    assert.match(mapping.warnings[0].message, /^Wealthfolio has this purchase from an earlier import/);
+    assert.match(mapping.warnings[0].message, /Wealthfolio has a possible match for the purchase or its cash/);
   });
 });
 
@@ -439,7 +442,7 @@ describe("row IDs", () => {
       .map((a) => ({ ...a, comment: "Edited" }));
     const reversed = statement(scheme("A", [purchase, tx("2023-04-20", "REVERSAL", "-5000.00", "-103.093", "48.5000")]));
     const mapping = map(reversed, existing);
-    assert.match(mapping.warnings[0].message, /^Wealthfolio has this purchase from an earlier import, but the statement reverses it\./);
+    assert.match(mapping.warnings[0].message, /possible match for the purchase or its cash\. Delete saved rows only after confirming the fund/);
   });
 });
 
@@ -1546,7 +1549,7 @@ describe("display codes", () => {
       const [trade] = renamed(importRows(plan(statement(scheme("A", purchase))), () => false).map(stored));
       const data = statement(scheme("A", [...purchase, tx("2024-01-15", "REVERSAL", "-999.95", "-99.995", "10.0000")]));
       const mapping = map(data, [trade], undefined, fundsFor(data));
-      assert.match(mapping.warnings[0].message, /^Wealthfolio has this purchase from an earlier import/);
+      assert.match(mapping.warnings[0].message, /Wealthfolio has a possible match for the purchase or its cash/);
     });
   }
 

@@ -1,12 +1,17 @@
 """Write a MADE-UP CDSL Consolidated Account Statement (CAS) PDF.
 
-Usage: python make_cdsl_cas.py out.pdf [--dropped]
+Usage: python make_cdsl_cas.py out.pdf [--dropped] [--unresolved]
 
 --dropped (made-up-cdsl-dropped.pdf) adds two funds to the mutual fund
-folios that casparser 1.4.1 leaves out without a warning (casparser#163),
-while the roster's value for the folios still counts them: one whose ISIN
-wraps across two lines at a U+0002 soft hyphen in the units table, and one
-printed there with no ISIN.
+folios that casparser 1.4.1 left out without a warning and 1.5.0 reads
+(casparser#163), and the roster's value for the folios counts them: one
+whose ISIN wraps across two lines at a U+0002 soft hyphen in the units
+table, and one printed there with no ISIN.
+
+--unresolved (made-up-cdsl-unresolved.pdf) adds two holdings printed without
+ISINs or folio details of their own. One shares a scheme code and folio
+with a different IDCW option. The other shares the name and code but has
+a different folio. The roster includes both values.
 
 Everything in the statement is invented: investor, PANs (ABCDE1234F, the
 PDF's user password, and a joint holder's ABCDE5678K; the fourth letter D is
@@ -16,10 +21,11 @@ companies, ISINs (well-formed INEZ9... / INFZ9... codes with valid check
 digits), folios, UCCs, the masked PRAN, the CRA code, the pension fund
 manager, prices, NAVs and values.
 
-The layout follows what casparser 1.4.1's CDSL parser reads (parsers/cdsl.py,
-pageobj.py, _investor.py, detect.py). cdsl.py works on Blocks: text-show ops
-whose tops are <= 9 pt apart join one block, and inside a block ops that
-share a left edge (within 3 pt) and are <= 9 pt apart stack into one cell.
+The layout follows what casparser 1.4.1's and 1.5.0's CDSL parsers read
+(parsers/cdsl.py, pageobj.py, _investor.py, detect.py). cdsl.py works on
+Blocks: text-show ops whose tops are <= 9 pt apart join one block, and inside
+a block ops that share a left edge (within 3 pt) and are <= 9 pt apart stack
+into one cell.
 Every line here is its own text-show op; lines meant as separate blocks are
 >= 12 pt apart, lines of one wrapped cell 7-8 pt apart.
 
@@ -33,13 +39,14 @@ Every line here is its own text-show op; lines meant as separate blocks are
         lines, "PINCODE: ..." (the PINCODE line ends the block and is kept as
         the last address line; without it the rest of the page's left
         column would become address);
-      - account roster, one block per row with exactly 4 cells:
+      - account roster, one block per row, drawn with 4 cells here:
         "CDSL|NSDL Demat Account" | "<DP name>" over "DP Id: <dp> Client Id :
         <client>" | ISIN count | value, and "Mutual Fund Folios" | "Folios :
         <n>" | ISIN count | value. The roster alone creates the accounts (in
         roster order) and their balance and folios (= the printed ISIN
-        count). The DP name and DP Id lines must stack into one cell: shifted
-        10 pt apart they make 5 cells and the whole account disappears;
+        count). This fixture stacks the DP name and DP Id into one cell to
+        work with 1.4.1 too. Version 1.5.0 also reads a five-cell row with
+        the DP name and DP Id in separate cells (casparser#151);
       - owners: an "Accounts in the single|joint name of" line resets them,
         then each "<NAME> (PAN : <PAN>)" line (its own block, no "Mutual" in
         it) adds one; each roster row takes the owners collected so far.
@@ -55,8 +62,8 @@ Every line here is its own text-show op; lines meant as separate blocks are
       - NSDL: "NSDL Demat Account" stacked over "DP Name : <DP> ... DP ID :
         IN...  CLIENT ID : ..." (this header form is typed NSDL only when the
         same block says NSDL and not CDSL; with the label 16 pt above, the
-        NSDL holdings silently go nowhere and the account keeps only its
-        roster balance). "DP Name : <DP> ... DPID : IN<dp><client>" (16
+        NSDL holdings are left out and the account keeps its roster
+        balance). "DP Name : <DP> ... DPID : IN<dp><client>" (16
         chars) also works, typed by its IN prefix;
       - "STATEMENT OF TRANSACTIONS ..." switches holdings parsing off, so the
         transaction ledger is skipped;
@@ -78,8 +85,9 @@ Every line here is its own text-show op; lines meant as separate blocks are
     account. Row: "<CODE> - <scheme>" (wraps) | ISIN | Folio | ARN code or
     DIRECT | Units | NAV | Invested | Valuation | TER % | Commission |
     Profit/(Loss) | Return %. The code prefix links the row to its
-    descriptive group's UCC (the only thing the descriptive groups feed).
-    Tried and silently wrong, with no parse_warnings:
+    descriptive group's UCC. In casparser 1.5.0 the group can also supply
+    the ISIN when the holdings row prints none.
+    Known misreads in these columns:
       - a loss in brackets: pnl null and return = TER (brackets are not
         numbers), so losses print with a minus sign;
       - blank Invested with TER etc. still printed: invested = valuation,
@@ -247,6 +255,8 @@ class MFFolio:
     ret: Decimal = D(0)
     # How the units table prints the ISIN: "whole", "wrapped" over two lines at U+0002, or "blank".
     isin_cell: str = "whole"
+    # False leaves the fund out of the folio details, which give casparser each scheme code's ISIN.
+    details: bool = True
 
     @property
     def value(self) -> Decimal:
@@ -383,8 +393,8 @@ MF_FOLIOS = [
     ),
 ]
 
-# --dropped: two more funds that casparser 1.4.1 leaves out of the units table without a warning
-# (casparser#163). Their values stay in the account's summary total, so the funds read fall short.
+# --dropped: two more funds that casparser 1.4.1 left out of the units table without a warning, and
+# 1.5.0 reads (casparser#163). Their values are in the account's summary total.
 DROPPED_FOLIOS = [
     # A long name, and its ISIN wrapped across two lines at a soft hyphen that pdfium reads as U+0002.
     MFFolio(
@@ -397,6 +407,20 @@ DROPPED_FOLIOS = [
         "TSTDG", "Testbridge Mutual Fund", "Testbridge Short Term Fund - Direct Plan - Growth",
         isin("INFZ91T01SD"), "1040012345", "DIRECT", "KFINTECH", "UCCZ900006",
         D("812.400"), D("31.5520"), D("24000.00"), ter=D("0.39"), ret=D("6.80"), isin_cell="blank",
+    ),
+]
+
+# --unresolved: two rows with no printed ISIN and no exact match in the folio details.
+UNRESOLVED_FOLIOS = [
+    MFFolio(
+        "TCBRP", "Testbridge Mutual Fund", "Testbridge Corporate Bond Fund - Regular Plan - IDCW Reinvestment",
+        isin("INFZ91T01MM"), "1040012345", "ARN-000000", "KFINTECH", "UCCZ900007",
+        D("40.000"), D("50.0000"), D("1600.00"), ter=D("0.30"), ret=D("25.00"), isin_cell="blank", details=False,
+    ),
+    MFFolio(
+        "TCBRP", "Testbridge Mutual Fund", "Testbridge Corporate Bond Fund - Regular Plan - IDCW Payout",
+        isin("INFZ91T01ZZ"), "1040098765", "ARN-000000", "KFINTECH", "UCCZ900008",
+        D("60.000"), D("50.0000"), D("2400.00"), ter=D("0.30"), ret=D("25.00"), isin_cell="blank", details=False,
     ),
 ]
 
@@ -534,6 +558,8 @@ def folio_details(L: Doc):
     L.text(36, L.y, "MUTUAL FUND FOLIOS", BOLD, 9)
     L.gap(20)
     for f in MF_FOLIOS:
+        if not f.details:
+            continue
         L.text(36, L.y, f"AMC Name : {f.amc}")
         L.gap(12)
         L.text(36, L.y, f"Scheme Name : {f.scheme}", max_w=330)
@@ -763,11 +789,13 @@ def render(L: Doc) -> bytes:
 def main(argv: List[str]) -> None:
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
-    if len(args) != 1 or flags - {"--dropped"}:
-        raise SystemExit("usage: python make_cdsl_cas.py out.pdf [--dropped]")
+    if len(args) != 1 or flags - {"--dropped", "--unresolved"}:
+        raise SystemExit("usage: python make_cdsl_cas.py out.pdf [--dropped] [--unresolved]")
     if "--dropped" in flags:
         # Between the folios' other funds, as a real statement lists them.
         MF_FOLIOS[1:1] = DROPPED_FOLIOS
+    if "--unresolved" in flags:
+        MF_FOLIOS[2:2] = UNRESOLVED_FOLIOS
     L = Doc()
     cover(L)
     roster(L)

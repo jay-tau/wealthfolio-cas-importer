@@ -1,7 +1,7 @@
 import type { ActivityDetails, MonetaryValue, SnapshotHoldingInput, SymbolSearchResult } from "@wealthfolio/addon-sdk";
 import { Explained } from "../lib/explained.ts";
 import { mayBeCut, readableName } from "../lib/fund-name.ts";
-import type { WarningLine } from "../lib/parse-warnings.ts";
+import { type ParseWarning, readWarning, type WarningLine } from "../lib/parse-warnings.ts";
 import { type Counted, counts, exchangeOf, figure, grouped, longDate, quantity, rupees } from "../lib/review-format.ts";
 import { abs, add, boundedDecimal, cmp, dec, type Dec, div, format, isZero, mul, step, sub } from "./decimal.ts";
 import type { FundAsset } from "./mapping.ts";
@@ -122,8 +122,7 @@ const HALF = dec("0.5");
 /**
  * Why a summary statement's line may have been misread, or undefined when its units × NAV give its
  * value to the paisa plus the units' and NAV's rounding, or it has neither units nor value. casparser
- * reads a cell it can't read as 0, and a number too wide for its column without its leading
- * digits, without a warning.
+ * can read an unreadable units, NAV or value cell as 0 without a warning.
  */
 function misread(h: StatementHolding) {
   if (!positive(h.units)) return positive(h.value) ? `It has no units but a value of ${rupees(h.value)}` : undefined;
@@ -135,6 +134,28 @@ function misread(h: StatementHolding) {
   const tolerance = add(add(mul(nav, halfUnit), mul(add(units, halfUnit), halfNav)), PAISA);
   if (cmp(abs(sub(mul(units, nav), dec(h.value || "0"))), tolerance) <= 0) return undefined;
   return `Its value of ${rupees(h.value || "0")} differs from ${quantity("unit", h.units)} × NAV ${h.price} by more than the units' and NAV's rounding`;
+}
+
+type Joined = Extract<ParseWarning, { kind: "joined" }>;
+
+/**
+ * Why a summary statement's line may have been misread when one of its figures is an amount cas_parse.py
+ * read whole from numbers printed separately, which may be two numbers: a fund name ending in "1" printed
+ * beside a cost of 1,00,000.00 looks like a cost of 11,00,000.00 printed in two pieces.
+ */
+function joinedFigure(h: StatementHolding, folio: string, joined: readonly Joined[]) {
+  for (const warning of joined) {
+    if (warning.folio !== folio || (warning.isin && warning.isin !== h.isin) || (warning.code && warning.code !== h.rtaCode)) continue;
+    const amount = warning.amount.replace(/,/g, "").replace(/^\./, "0.").replace(/\.$/, "");
+    const comparable = boundedDecimal(amount);
+    const figures = [["cost", h.cost], ["value", h.value], ["NAV", h.price], ["units", h.units]] as const;
+    const figure = comparable ? figures.find(([, value]) => boundedDecimal(value) && cmp(dec(value), dec(amount)) === 0) : undefined;
+    // An amount that can't be compared still holds matching identifiers.
+    if (figure || !comparable) {
+      return `${figure ? `Its ${figure[0]}` : "An amount on its line"}, ${warning.amount}, was read from numbers printed separately, ${warning.parts.join(" and ")}, which may be two numbers`;
+    }
+  }
+  return undefined;
 }
 
 function accountAmount(value: string): Dec {
@@ -242,11 +263,10 @@ const printed = (details: Record<string, string | null | undefined>) =>
   Object.fromEntries(Object.entries(details).filter((e): e is [string, string] => typeof e[1] === "string" && e[1].trim() !== ""));
 
 /**
- * A CDSL statement prints a folio's fund as "<scheme code> - <scheme name>", and casparser keeps
- * the code, which it finds with the same pattern. "FMCDG - Fictiva Midcap Fund - Direct Plan -
- * Growth" → "Fictiva Midcap Fund - Direct Plan - Growth".
+ * casparser keeps the printed scheme code. It allows hyphens inside the code when spaces mark
+ * the separator before the scheme name, as in "FMCDG-1 - Fictiva Midcap Fund".
  */
-const withoutSchemeCode = (name: string) => name.replace(/^\s*[A-Z0-9]+\s*-\s*/, "") || name;
+const withoutSchemeCode = (name: string) => name.replace(/^\s*(?:[A-Z0-9]+(?:-[A-Z0-9]+)*\s+-\s+|[A-Z0-9]+\s*-\s*)/, "") || name;
 
 /** A fund house's short name ending in "MF", and the separator after it: U+0002 or "-", with any spaces around it. */
 const SHORT_NAME = /^\s*[^\s#\x02-][^#\x02-]*?MF\s*[\x02-]\s*/;
@@ -309,6 +329,7 @@ export function readHoldings(statement: Statement): Holdings {
 
 function readSummary(data: CasData): Holdings {
   const leftOut: LeftOutLine[] = [];
+  const joined = data.parse_warnings.map(readWarning).filter((w): w is Joined => w.kind === "joined");
   const sources = new Map<string, Source>();
   for (const folio of data.folios) {
     const label = `${folio.amc}, folio ${folio.folio}`;
@@ -333,7 +354,7 @@ function readSummary(data: CasData): Holdings {
         cost: printedCost(scheme.valuation.cost),
         details: printed({ name: scheme.scheme, isin: scheme.isin, registrar: scheme.rta, schemeCode: scheme.rta_code }),
       };
-      const why = misread(holding);
+      const why = misread(holding) ?? joinedFigure(holding, folio.folio, joined);
       if (why) {
         leftOut.push({ source: label, name: holding.name, reason: `${why}, so the line may have been misread. Check it against the PDF.` });
         (source.misread ??= []).push(holding);

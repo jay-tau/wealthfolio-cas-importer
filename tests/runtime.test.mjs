@@ -51,6 +51,137 @@ finally:
 `);
 });
 
+test("the casparser functions cas_parse.py patches still exist, and are patched", async () => {
+  const py = await loadRuntime();
+  // Importing cas_parse applies the patches; a casparser that renamed one fails here.
+  py.runPython(`
+import cas_parse
+from casparser.parsers import cams_summary, cdsl, extract
+for module, name, patch in [
+    (cdsl, "_resolve_missing_mf_isin", cas_parse._resolve_from_matching_folio),
+    (extract, "_cluster_into_lines", cas_parse._mark_number_glyphs),
+    (cams_summary, "_glyph_runs", cas_parse._separate_number_runs),
+    (cams_summary, "assign_summary_cells", cas_parse._assign_and_note),
+]:
+    assert getattr(module, name) is patch, (module.__name__, name)
+# The originals still take what the patches pass them, and the helpers they use still exist.
+import inspect
+for original, parameters in [
+    (cas_parse._resolve_missing_isin, ["name", "folio", "scheme_meta"]),
+    (cas_parse._cluster_into_lines, ["atoms", "page_num"]),
+    (cas_parse._glyph_runs, ["chars"]),
+    (cas_parse._assign_summary_cells, ["line", "columns"]),
+]:
+    assert list(inspect.signature(original).parameters) == parameters, (original.__name__, inspect.signature(original))
+assert callable(cdsl._split_scheme_code) and set("0123456789,.") <= set(cams_summary.NUMBER_GLYPHS)
+assert isinstance(cams_summary._glyph_runs([]), list)
+# A single-pass atom iterator still reaches the clusterer after glyphs are tagged.
+glyph = extract.Char("1", x0=0, y0=0, x1=1, y1=1)
+atom = extract._Atom(x_left=0, x_right=1, y_top=1, y_bot=0, font="", chars=[glyph])
+lines = extract._cluster_into_lines(iter([atom]), 1)
+assert len(lines) == 1 and lines[0].chars == [glyph] and glyph._numeric_atom
+`);
+});
+
+test("cas_parse.py warns when a holding's amount could be two numbers", async () => {
+  const py = await loadRuntime();
+  const warnings = py.runPython(`
+import cas_parse
+from casparser.parsers import cams_summary, extract
+
+def glyphs(x, *atoms):
+    chars = []
+    for index, text in enumerate(atoms):
+        for glyph in text:
+            char = extract.Char(glyph, x0=x, y0=0, x1=x + 3, y1=7)
+            char._text_atom = index
+            char._numeric_atom = all(c in cams_summary.NUMBER_GLYPHS for c in text)
+            char._signed_atom = cas_parse._signed_number_text(text)
+            chars.append(char)
+            x += 3
+    return chars
+
+for parts in [("1", ".50"), ("12.", "34"), ("12,34,56,789", ".01"), ("12", "1,00,000.00")]:
+    assert cas_parse._two_numbers(parts), parts
+for parts in [("1,00,000.00",), ("1,", "00,000.00")]:
+    assert not cas_parse._two_numbers(parts), parts
+for text in ["1,00,000.00", "+1,", "-12.50", "(1,000.00)", " 1,00,000.00 ", "74.3120+2,", "2026-1,"]:
+    assert cas_parse._signed_number_text(text), text
+for text in ["FF-Fund Series 1,", "/1,", "1/", "%"]:
+    assert not cas_parse._signed_number_text(text), text
+
+columns = [
+    cams_summary.Column(label, x, x, align)
+    for label, x, align in [("Folio", 0, "left"), ("ISIN", 30, "left"), ("Scheme", 75, "left"), ("Cost", 180, "right")]
+]
+cost = glyphs(145, "1", "1,00,000.00")
+row = glyphs(0, "91234567") + glyphs(75, "FF-Fund INFZ90K01BA1") + cost
+for chars in [row, row, glyphs(0, "Total") + cost]:
+    assert cams_summary.assign_summary_cells(extract.Line(1, 0, chars), columns)["Cost"] == "11,00,000.00"
+
+def put(x, atom, text, width, numeric, signed=None):
+    chars = []
+    signed = cas_parse._signed_number_text(text) if signed is None else signed
+    for glyph in text:
+        # Digits stand taller than small letters, so a line of letters has a narrower word gap.
+        char = extract.Char(glyph, x0=x, y0=0, x1=x + width, y1=7 if glyph in cams_summary.NUMBER_GLYPHS else 4)
+        char._text_atom = atom
+        char._numeric_atom = numeric
+        char._signed_atom = signed
+        chars.append(char)
+        x += width
+    return chars
+
+# A name's "2" and a cost 3 pts apart: separate runs at the line's word gap, one amount at the cell's.
+named = put(75, 1, "FF-Fictiva Fixed Maturity Plan Series ", 1.5, False) + put(138.5, 1, "2", 3, False, False)
+line = put(0, 0, "91234567", 3, True) + named + put(144.5, 2, "1,00,000.00", 3, True)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "21,00,000.00"
+# A name ending "1," swept into the cost beside it: "1," isn't a printed number, but it's from the name.
+line = put(0, 0, "91234567", 3, True) + put(90, 1, "FF-Fund Series 1,", 3, False) + put(141, 2, "10,000.00", 3, True)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "1,10,000.00"
+# One amount printed in pieces that aren't two numbers needs no warning.
+line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(145, 2, "1,", 3, True) + put(151, 3, "00,000.00", 3, True)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "1,00,000.00"
+# Nor does one with a sign drawn in its first piece.
+line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(142, 2, "+1,", 3, False) + put(151, 3, "00,000.00", 3, True)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "+1,00,000.00"
+# A name suffix drawn on its own, with no letters, is still not part of the cost.
+line = put(0, 0, "91234567", 3, True) + put(78, 1, "FF-Fund Series 2026", 3, False) + put(135, 2, "/1,", 3, False) + put(147, 3, "250.00", 3, True)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "1,250.00"
+# Nor is a suffix with a hyphen, whose other glyphs stay in the scheme's cell.
+line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund Series ", 3, False) + put(123, 2, "2026-1,", 3, False) + put(144, 3, "2,50,000.00", 3, True)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "1,2,50,000.00"
+# One atom drawing a NAV and the start of a value split across atoms needs no warning.
+priced = [
+    cams_summary.Column(label, x, x, align)
+    for label, x, align in [("Folio", 0, "left"), ("ISIN", 30, "left"), ("Scheme", 75, "left"), ("NAV", 180, "right"), ("MarketValue", 240, "right")]
+]
+line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(159, 2, "74.3120", 3, False, True) + put(200, 2, "+2,", 3, False, True) + put(209, 3, "14,918.03", 3, True)
+cells = cams_summary.assign_summary_cells(extract.Line(1, 0, line), priced)
+assert (cells["NAV"], cells["MarketValue"]) == ("74.3120", "+2,14,918.03"), cells
+# Nor does a sign in the gap before the value, or a date drawn in the same atom as the NAV.
+dated = [
+    cams_summary.Column(label, x, x, align)
+    for label, x, align in [("Folio", 0, "left"), ("ISIN", 30, "left"), ("Scheme", 75, "left"), ("NAVDate", 110, "left"), ("NAV", 180, "right"), ("MarketValue", 240, "right")]
+]
+line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(192, 2, "+11,", 3, False) + put(204, 3, "00,000.00", 3, True)
+cells = cams_summary.assign_summary_cells(extract.Line(1, 0, line), dated)
+assert cells["MarketValue"] == "11,00,000.00", cells
+line = (put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(108, 2, "31-03-2025", 3, False, True)
+        + put(159, 2, "74.3120", 3, False, True) + put(200, 2, "+2,", 3, False, True) + put(209, 3, "14,918.03", 3, True))
+cells = cams_summary.assign_summary_cells(extract.Line(1, 0, line), dated)
+assert (cells["NAVDate"], cells["NAV"], cells["MarketValue"]) == ("31-03-2025", "74.3120", "+2,14,918.03"), cells
+list(cas_parse._joined_amounts)
+`).toJs();
+  assert.deepEqual(warnings, [
+    "summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary amount 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary amount 1,10,000.00 (printed as 1, + 10,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary amount 1,250.00 (printed as 1, + 250.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary amount 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+  ]);
+});
+
 test("the bundled wheels meet each other's requirements", async () => {
   // A runtime of its own: packaging, loaded for this check, would hide a missing import above.
   const { py, check } = await loadChecks();

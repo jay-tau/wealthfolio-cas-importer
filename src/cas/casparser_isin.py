@@ -18,6 +18,10 @@ class _Db:
     def batch_isin_lookup(self, isins):
         return {}
 
+    # With no ISIN database, the CDSL lookup by scheme code has no matches.
+    def run_query(self, sql, params=None):
+        return []
+
     # Only casparser's capital gains report asks for this; the add-on doesn't use it.
     def nav_lookup(self, isin):
         return None

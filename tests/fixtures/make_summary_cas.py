@@ -1,14 +1,22 @@
 """Write a MADE-UP CAMS or KFintech summary Consolidated Account Statement PDF.
 
-Usage: python make_summary_cas.py out.pdf [--kfintech]
+Usage: python make_summary_cas.py out.pdf [--kfintech] [--wide]
+
+--wide puts three numbered scheme names close to their costs, one with its
+final digits in a separate text-show op, and adds a holding with figures
+wider than the parser's numeric zones and a cost split across two ops, and
+one whose name's final "1" is drawn separately, right before its cost,
+one whose whole name, ending in "2", is drawn right before its cost, and
+two whose names' final "/1," and "-1," are drawn separately, the "1," right
+before the cost.
 
 Everything in the statement is invented: investor, PAN (ABCDE1234F, the
 PDF's user password), address, email, phone, folios, AMCs ("Fictiva Mutual
 Fund", "Testbridge Mutual Fund"), scheme names, ISINs (well-formed INFZ9...
 codes with valid check digits), NAVs and amounts.
 
-The layout follows what casparser 1.4.1's CAMS/KFin SUMMARY parser reads
-(parsers/cams_summary.py, _investor.py, detect.py):
+The layout follows what casparser 1.4.1's and 1.5.0's CAMS/KFin SUMMARY
+parsers read (parsers/cams_summary.py, _investor.py, detect.py):
 
   * vertical "CAMSCASWS..." (or, with --kfintech, "KFINCASWS...") watermark
     on every page for issuer detection; the parsers drop vertical text. A
@@ -39,11 +47,12 @@ The layout follows what casparser 1.4.1's CAMS/KFin SUMMARY parser reads
     "<CODE>-<scheme name>", Cost Value (blank when unknown), Unit Balance,
     NAV Date, NAV, Market Value, Registrar. Folio, ISIN, Scheme, NAV Date and
     Registrar are left-aligned at their label's left edge; Cost, Balance,
-    NAV and Market Value are right-aligned on their label's right edge, and
-    every glyph midpoint must fall within 42 pt of that edge. At 7 pt
-    Helvetica that holds 99,99,999.99; an amount of a crore or more silently
-    loses its leading digit (in the Cost column that digit is appended to
-    the scheme name instead). A scheme name must end before Cost.right - 42.
+    NAV and Market Value are right-aligned on their label's right edge.
+    casparser 1.4.1 assigned each glyph by its midpoint, so a number wider
+    than the 42 pt zone lost its leading digits. At 7 pt Helvetica that zone
+    holds 99,99,999.99. casparser 1.5.0 assigns each run of numeric glyphs by
+    its last glyph, so a wider number can read whole (casparser#160).
+    A scheme name must end before Cost.right - 42.
     A folio whose "/N" crosses into the ISIN zone (ISIN.left - 3) comes back
     without its "/N";
   * a scheme name too wide for its column wraps onto the line below, which
@@ -215,8 +224,7 @@ def check_left(s: str, x: float, limit: float, what: str):
 
 
 def check_right(s: str, x_hi: float, what: str):
-    # casparser assigns a glyph by its midpoint; the leftmost one must be
-    # inside the column's NUMERIC_WIDTH zone.
+    # Keep this fixture readable by casparser 1.4.1, which uses each glyph's midpoint.
     mid = x_hi - width(s) + width(s[0]) / 2
     if mid < x_hi - NUMERIC_WIDTH + 1:
         raise SystemExit(f"{what} too wide for the {NUMERIC_WIDTH}pt numeric zone: {s!r}")
@@ -225,12 +233,12 @@ def check_right(s: str, x_hi: float, what: str):
 SCHEME_LIMIT = COST_R - NUMERIC_WIDTH  # Scheme zone ends where Cost's begins
 
 
-def wrap_scheme(text: str) -> List[str]:
+def wrap_scheme(text: str, limit: float) -> List[str]:
     """Greedy word wrap at single spaces, so casparser's " "-join restores it."""
     lines, cur = [], ""
     for word in text.split(" "):
         cand = f"{cur} {word}" if cur else word
-        if cur and X_SCHEME + width(cand) > SCHEME_LIMIT - 1:
+        if cur and X_SCHEME + width(cand) > limit - 1:
             lines.append(cur)
             cur = word
         else:
@@ -274,7 +282,7 @@ def header(c, kfin: bool):
         rt(BAL_R, y - 10, "Balance")
 
 
-def render(folios: List[Folio], kfin: bool) -> bytes:
+def render(folios: List[Folio], kfin: bool, wide: bool = False) -> bytes:
     issuer = "KFINTECH" if kfin else "CAMS"
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(PAGE_W, PAGE_H), invariant=1)
@@ -318,6 +326,7 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
     y = HEADER_TOP - 24  # first content line well outside the 15pt header window
     amc = None
     tot_cost = tot_value = D(0)
+    scheme_limit = SCHEME_LIMIT + 1 if wide else SCHEME_LIMIT
     for f in folios:
         if f.amc != amc:
             amc = f.amc
@@ -325,9 +334,9 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
             c.drawString(X_FOLIO, y, f.amc)
             y -= ROW_STEP
         for h in f.holdings:
-            lines = wrap_scheme(f"{h.code}-{h.name}")
+            lines = wrap_scheme(f"{h.code}-{h.name}", scheme_limit)
             cells_l = [(X_FOLIO, f.folio, X_ISIN - 3, "folio"), (X_ISIN, h.isin, X_SCHEME - 3, "ISIN"),
-                       (X_SCHEME, lines[0], SCHEME_LIMIT, "scheme"),
+                       (X_SCHEME, lines[0], scheme_limit, "scheme"),
                        (X_NAVDATE, dstr(h.nav_date), NAV_R - NUMERIC_WIDTH, "NAV date"),
                        (X_REG, h.rta, PAGE_W - 30, "registrar")]
             cells_r = [(COST_R, inr(h.cost) if h.cost is not None else "", "cost"),
@@ -336,11 +345,36 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
             c.setFont(FONT, SIZE)
             for x, s, limit, what in cells_l:
                 check_left(s, x, limit, what)
-                c.drawString(x, y, s)
+                if wide and what == "scheme" and h.code == "FFMP12":
+                    label, number = s.rsplit(" ", 1)
+                    c.drawString(x, y, label)
+                    c.drawString(x + width(label + " "), y, number)
+                elif wide and what == "scheme" and h.code == "FFMP1":
+                    # "1" then "1,00,000.00" also reads as the amount 11,00,000.00.
+                    label, number = s.rsplit(" ", 1)
+                    c.drawString(x, y, label)
+                    c.drawString(COST_R - width(inr(h.cost)) - width(number), y, number)
+                elif wide and what == "scheme" and h.code == "FFMP2":
+                    # One text object whose "2" lands in the cost's zone: 21,00,000.00 in one cell.
+                    c.drawString(COST_R - width(inr(h.cost)) - width(s), y, s)
+                elif wide and what == "scheme" and h.code in ("FFMP3", "FFMP4"):
+                    # A suffix drawn on its own with no letters: "/" or "-" stays in the scheme's
+                    # zone and "1," joins the cost as 1,2,50,000.00.
+                    label, suffix = s[:-3], s[-3:]
+                    c.drawString(x, y, label)
+                    c.drawString(COST_R - width(inr(h.cost)) - width(suffix), y, suffix)
+                else:
+                    c.drawString(x, y, s)
             for x, s, what in cells_r:
                 if s:
-                    check_right(s, x, what)
-                    c.drawRightString(x, y, s)
+                    if not wide:
+                        check_right(s, x, what)
+                    if wide and what == "cost" and h.code == "FBCDG":
+                        start = x - width(s)
+                        c.drawString(start, y, s[:1])
+                        c.drawString(start + width(s[:1]), y, s[1:])
+                    else:
+                        c.drawRightString(x, y, s)
             for cont in lines[1:]:
                 y -= CONT_STEP
                 c.drawString(X_SCHEME, y, cont)
@@ -352,7 +386,8 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
     c.setFont(BOLD, SIZE)
     c.drawString(X_FOLIO, y, "Total")
     for x, s in ((COST_R, inr(tot_cost)), (MV_R, inr(tot_value))):
-        check_right(s, x, "total")
+        if not wide:
+            check_right(s, x, "total")
         c.drawRightString(x, y, s)
 
     # Notes after the Total row. They are short enough to sit only in the
@@ -379,9 +414,31 @@ def render(folios: List[Folio], kfin: bool) -> bytes:
 def main(argv: List[str]) -> None:
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
-    if len(args) != 1 or flags - {"--kfintech"}:
-        raise SystemExit("usage: python make_summary_cas.py out.pdf [--kfintech]")
-    plain = render(build_portfolio(), "--kfintech" in flags)
+    if len(args) != 1 or flags - {"--kfintech", "--wide"}:
+        raise SystemExit("usage: python make_summary_cas.py out.pdf [--kfintech] [--wide]")
+    wide = "--wide" in flags
+    folios = build_portfolio()
+    if wide:
+        # Numbered names close to their costs, followed by genuinely wide figures.
+        folios = [Folio("Fictiva Mutual Fund", "91234567", [
+            Holding("FFMP12", "Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 12",
+                    isin("INFZ90K01FC"), D("10000"), D("100"), D("1000000"), "CAMS"),
+            Holding("FFMP13", "Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 13",
+                    isin("INFZ90K01LQ"), D("10000"), D("100"), D("1000000"), "CAMS"),
+            Holding("FFMP14", "Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 4",
+                    isin("INFZ90K01BC"), D("100000"), D("100"), D("10000000"), "CAMS"),
+            Holding("FBCDG", "Fictiva Bluechip Fund - Direct Plan - Growth",
+                    isin("INFZ90K01BA"), D("500000"), D("250"), D("123456789.01"), "CAMS"),
+            Holding("FFMP1", "Fictiva Fixed Maturity Plan - Series 1",
+                    isin("INFZ90K01FM"), D("1000"), D("100"), D("100000"), "CAMS"),
+            Holding("FFMP2", "Fictiva Fixed Maturity Plan - Series 2",
+                    isin("INFZ90K01FN"), D("1000"), D("100"), D("100000"), "CAMS"),
+            Holding("FFMP3", "Fictiva Fixed Maturity Plan - Series 2026/1,",
+                    isin("INFZ90K01FP"), D("2500"), D("100"), D("250000"), "CAMS"),
+            Holding("FFMP4", "Fictiva Fixed Maturity Plan - Series 2026-1,",
+                    isin("INFZ90K01FQ"), D("2500"), D("100"), D("250000"), "CAMS"),
+        ])]
+    plain = render(folios, "--kfintech" in flags, wide)
     with pikepdf.open(io.BytesIO(plain)) as pdf:
         pdf.save(
             args[0],

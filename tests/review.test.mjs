@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { format } from "../src/cas/decimal.ts";
 import { mapStatement } from "../src/cas/mapping.ts";
 import { bankMatches, fundRef, fundRefs, importRows, indexActivities, planImport, RECORD_PREFIX, rowsOf } from "../src/cas/plan.ts";
-import { bankMovements, bankPairs, breakdown, describes, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
+import { bankMovements, bankPairs, blockedRowWarnings, breakdown, describes, distinctNotes, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
 
 const tx = (date, type, amount, units = null, nav = null, extra = {}) => ({
   date, description: type, amount, units, nav, balance: null, type, dividend_rate: null, gift_folio: null, ...extra,
@@ -53,12 +53,14 @@ const entry = (entryId, activityType, amount, date, comment, extra = {}) => ({
 function planFor(data, { existing = [], bank, skip = () => false, covered = () => true, unbalanced = () => false } = {}) {
   const target = (f, s) => (skip(f, s) ? undefined : { accountId: ACCOUNT, asset: asset(s), bankAccountId: bank });
   const funds = fundRefs(data.folios.flatMap((f) => f.schemes.map(asset)), profiles);
+  const activities = indexActivities(existing, funds);
   const mapping = mapStatement(data, {
     target: (f, s) => {
       const t = target(f, s);
       return t && { ...t, openingCovered: covered(f, s), importUnbalanced: unbalanced(f, s) };
     },
-    alreadyImported: indexActivities(existing, funds).has,
+    alreadyImported: activities.has,
+    hasRecord: activities.hasRecord,
   });
   const plan = planImport(mapping, existing, check(rowsOf(mapping)), funds);
   return { mapping, plan, planned: plannedOf(plan), target, funds, existing };
@@ -68,6 +70,39 @@ const sip = (date, amount = "4999.75", units = "103.088", nav = "48.5000") => [
   tx(date, "PURCHASE_SIP", amount, units, nav),
   tx(date, "STAMP_DUTY_TAX", "0.25"),
 ];
+
+test("Review gives cleanup advice even when the fund is missing its opening units", () => {
+  const sale = tx("2024-01-20", "REDEMPTION", "-1000", "-10", "100", { description: "Trxn reversed based on Inst. from your Bank" });
+  const prior = { open: "15", close: "5", close_calculated: "5" };
+  const earlier = planFor(statement(folio("F1", [scheme("A", [sale], prior)])));
+  const existing = [stored(earlier.mapping.transactions[0].activity)];
+  const reversal = { ...sale, type: "REVERSAL" };
+  const data = statement(folio("F1", [scheme("A", [reversal], prior)]));
+  const { mapping, planned } = planFor(data, { existing, covered: () => false });
+  const counts = breakdown({ mapping, planned, sent: () => false, why: () => "answers" });
+  assert.equal(counts.earlier, 1);
+  assert.equal(counts.toImport, 0);
+  assert.deepEqual(counts.leftOut, []);
+  const [note] = blockedRowWarnings(mapping.warnings);
+  assert.deepEqual(note.rows, [reversal]);
+  assert.match(note.message, /A saved Wealthfolio row may be the sale or cash from an earlier import of this reversal/);
+  assert.deepEqual(blockedRowWarnings(planFor(data, { existing }).mapping.warnings), []);
+});
+
+test("a saved sale in another fund can match a blocked reversal's row ID without proving its origin", () => {
+  const sale = tx("2024-01-20", "REDEMPTION", "-1000", "-10", "100");
+  const balances = { open: "15", close: "5", close_calculated: "5" };
+  const dataFor = (fund, row) => statement(folio("F1", [scheme(fund, [row], balances)]));
+  const activityOf = (fund) => planFor(dataFor(fund, sale)).mapping.transactions[0].activity;
+  const saved = activityOf("B");
+  assert.notEqual(saved.symbol, activityOf("A").symbol);
+  assert.equal(saved.sourceRecordId, activityOf("A").sourceRecordId);
+  const reversal = { ...sale, type: "REVERSAL", description: "Trxn reversed based on Inst. from your Bank" };
+  const { mapping, plan } = planFor(dataFor("A", reversal), { existing: [stored(saved)], covered: () => false });
+  assert.deepEqual(plan, []);
+  const [warning] = blockedRowWarnings(mapping.warnings);
+  assert.match(warning.message, /Delete the sale and cash only after confirming the fund and checking that those rows came from this reversal\./);
+});
 
 describe("row outcomes", () => {
   test("every row but event-only rows and charges added to a transaction, with its transaction or why it's left out", () => {
@@ -520,4 +555,19 @@ describe("bank entries", () => {
     const sent = plan.filter((t) => sends(t, () => false));
     assert.deepEqual(bankMovements(sent, (t) => t === sent[0]), { linked: 1, created: 4 });
   });
+});
+
+test("notes that would read alike name their fund houses, so each stays a line of its own", () => {
+  const note = ({ amc, folio, fund }, detail) => `${fund}${detail === "house" ? ` (${amc})` : ""}, folio ${folio}.`;
+  const items = [
+    { amc: "Fictiva Mutual Fund", folio: "123", fund: "Liquid Fund" },
+    { amc: "Testbridge Mutual Fund", folio: "123", fund: "Liquid Fund" },
+    { amc: "Fictiva Mutual Fund", folio: "456", fund: "Liquid Fund" },
+  ];
+  assert.deepEqual(distinctNotes(items, note), [
+    "Liquid Fund (Fictiva Mutual Fund), folio 123.",
+    "Liquid Fund (Testbridge Mutual Fund), folio 123.",
+    "Liquid Fund, folio 456.",
+  ]);
+  assert.deepEqual(distinctNotes([], note), []);
 });

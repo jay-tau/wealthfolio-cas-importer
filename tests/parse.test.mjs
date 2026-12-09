@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { before, test } from "node:test";
 import { abs, cmp, dec, mul, sub } from "../src/cas/decimal.ts";
+import { readHoldings } from "../src/cas/holdings.ts";
+import { readWarning } from "../src/lib/parse-warnings.ts";
 import { loadRuntime } from "./runtime.mjs";
 
 const PASSWORD = "ABCDE1234F";
@@ -38,15 +40,18 @@ test("gives each trade amount ÷ units as its NAV when the statement has no Pric
   const data = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
-  // The made-up statement without its Price column: only the trades' NAVs differ, and nothing marks them (#90).
+  // Without a Price column, trades can have different NAVs (#90). casparser 1.5.0 marks each
+  // derived NAV with nav_derived, which the add-on doesn't read yet (#96).
   const printed = (await fixture("made-up-cas")).expected;
   const rows = (statement) => statement.folios.flatMap((f) => f.schemes.flatMap((s) => s.transactions));
   const restored = structuredClone(data);
   const printedRows = rows(printed);
+  assert.ok(printedRows.every((row) => row.nav_derived === false));
   let trades = 0;
   let differ = 0;
   rows(restored).forEach((row, i) => {
     const { amount, units, nav } = row;
+    assert.equal(row.nav_derived, printedRows[i].nav !== null, row.description);
     if (printedRows[i].nav === null) return;
     // The 4-place NAV nearest amount ÷ units.
     assert.equal(dec(nav).scale, 4, nav);
@@ -54,6 +59,7 @@ test("gives each trade amount ÷ units as its NAV when the statement has no Pric
     trades++;
     if (nav !== printedRows[i].nav) differ++;
     row.nav = printedRows[i].nav;
+    row.nav_derived = false;
   });
   assert.deepEqual(restored, printed);
   assert.deepEqual([trades, differ], [36, 26]);
@@ -89,18 +95,68 @@ for (const name of ["made-up-summary-cams", "made-up-summary-kfintech", "made-up
   });
 }
 
-// casparser#163. Once casparser reads these funds, update the expected parser output and the Review
-// tests that use it for the account-total warning (#338).
-test("drops a CDSL fund whose ISIN wraps at U+0002, and one printed without an ISIN, without a warning", async () => {
+test("summary costs exclude nearby scheme-name digits and retain wide amounts split across operations", async () => {
+  const pdf = new Uint8Array(await readFile("tests/fixtures/made-up-summary-wide.pdf"));
+  const data = JSON.parse(parse(pdf, PASSWORD));
+  assert.deepEqual(data.folios[0].schemes.map(({ scheme, valuation: { cost, value } }) => [scheme, cost, value]), [
+    ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 12", "1000000.00", "1000000.00"],
+    ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 13", "1000000.00", "1000000.00"],
+    ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 4", "10000000.00", "10000000.00"],
+    ["Fictiva Bluechip Fund - Direct Plan - Growth", "123456789.01", "125000000.00"],
+    // casparser#170's other side: "Series 1" printed right before a cost of 1,00,000.00 reads as a
+    // cost of 11,00,000.00, which can't be told from the wide cost above, so both are warned about.
+    ["Fictiva Fixed Maturity Plan - Series", "1100000.00", "100000.00"],
+    // A name drawn whole, whose "2" lands in the cost's column right before 1,00,000.00, reads as
+    // 21,00,000.00 in one cell, so it's warned about too.
+    ["Fictiva Fixed Maturity Plan - Series", "2100000.00", "100000.00"],
+    // A name ending "/1," whose suffix is drawn on its own: "/" stays with the name, and "1," before
+    // 2,50,000.00 reads as 12,50,000.00. "1," isn't a number, but it's drawn with name text.
+    ["Fictiva Fixed Maturity Plan - Series 2026 /", "1250000.00", "250000.00"],
+    // The same with "-1,": the "-" stays with the name, so the "1," is still the name's.
+    ["Fictiva Fixed Maturity Plan - Series 2026 -", "1250000.00", "250000.00"],
+  ]);
+  assert.deepEqual(data.parse_warnings, [
+    "summary amount 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN INFZ90K01BA1, folio 91234567, scheme code FBCDG",
+    "summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FM7, folio 91234567, scheme code FFMP1",
+    "summary amount 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FN5, folio 91234567, scheme code FFMP2",
+    "summary amount 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN INFZ90K01FP0, folio 91234567, scheme code FFMP3",
+    "summary amount 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN INFZ90K01FQ8, folio 91234567, scheme code FFMP4",
+  ]);
+  assert.deepEqual(readHoldings(data).leftOut.map((line) => line.name), [
+    "Fictiva Bluechip Fund - Direct Plan - Growth", "Fictiva Fixed Maturity Plan - Series", "Fictiva Fixed Maturity Plan - Series",
+    "Fictiva Fixed Maturity Plan - Series 2026 /", "Fictiva Fixed Maturity Plan - Series 2026 -",
+  ]);
+});
+
+// casparser#163: 1.4.1 left out both funds without a warning, and 1.5.0 reads them. The Review tests
+// of the account-total warning (#338) take them out of this output.
+test("reads a CDSL fund whose ISIN wraps at U+0002, and one printed without an ISIN", async () => {
   const { pdf, expected } = await fixture("made-up-cdsl-dropped");
   const data = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
-  // The units table's six funds read as made-up-cdsl's four, but the summary still counts all six.
+  // The units table's six funds: made-up-cdsl's four and the two, which the summary's value counts.
+  const folios = (statement) => statement.accounts.find((a) => a.type === "Mutual Fund Folios");
+  const control = (await fixture("made-up-cdsl")).expected;
+  const added = folios(data).mutual_funds.filter((f) => !folios(control).mutual_funds.some((c) => c.isin === f.isin));
+  assert.deepEqual(folios(data).mutual_funds.filter((f) => !added.includes(f)), folios(control).mutual_funds);
+  assert.deepEqual(added.map((f) => [f.isin, f.value]), [["INFZ90K01LD4", "22161.97"], ["INFZ91T01SD8", "25632.84"]]);
+  assert.deepEqual([folios(control).balance, folios(data).balance], ["319411.56", "367206.37"]);
+});
+
+// The blank-ISIN rows each share a scheme code with a populated entry, but differ in name or folio.
+test("leaves out CDSL fund lines without ISINs when the folio details conflict with their name or folio", async () => {
+  const { pdf, expected } = await fixture("made-up-cdsl-unresolved");
+  const data = JSON.parse(parse(pdf, PASSWORD));
+  assert.deepEqual(data, expected);
   const folios = (statement) => statement.accounts.find((a) => a.type === "Mutual Fund Folios");
   const control = (await fixture("made-up-cdsl")).expected;
   assert.deepEqual(folios(data).mutual_funds, folios(control).mutual_funds);
-  assert.deepEqual([folios(control).balance, folios(data).balance], ["319411.56", "367206.37"]);
+  // The summary includes the two missing lines' ₹2,000 and ₹3,000.
+  assert.deepEqual(data.parse_warnings, [
+    "Mutual Fund Folios (Mutual Fund Folios): parsed holdings value 319411.56 does not match statement balance 324411.56",
+  ]);
+  assert.deepEqual(data.parse_warnings.map((text) => readWarning(text).kind), ["account"]);
 });
 
 test("rejects a wrong password", async () => {

@@ -1,4 +1,4 @@
-// casparser 1.4.1's JSON for a CAMS/KFintech statement (`CASData` in casparser/types.py) and
+// casparser 1.5.0's JSON for a CAMS/KFintech statement (`CASData` in casparser/types.py) and
 // for an NSDL/CDSL one (`NSDLCASData`), serialised by `read_cas_pdf(..., output="json")`.
 // Decimals stay strings.
 
@@ -20,6 +20,9 @@ export const TRANSACTION_TYPES = [
   "SEGREGATION",
   "GIFT_IN",
   "GIFT_OUT",
+  "TRANSMISSION_IN",
+  "TRANSMISSION_OUT",
+  "BONUS",
   "MISC",
   "UNKNOWN",
   "REVERSAL",

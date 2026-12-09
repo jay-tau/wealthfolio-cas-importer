@@ -137,6 +137,36 @@
           "return": "13.84"
         },
         {
+          "name": "FLDDG - Fictiva Long Duration Placeholder Opportunities Fund - Direct Plan - Growth",
+          "isin": "INFZ90K01LD4",
+          "amfi": null,
+          "type": null,
+          "balance": "1215.640",
+          "nav": "18.2307",
+          "value": "22161.97",
+          "avg_cost": null,
+          "total_cost": "20000.00",
+          "ucc": "UCCZ900005",
+          "folio": "91234567/12",
+          "pnl": "2161.97",
+          "return": "10.81"
+        },
+        {
+          "name": "TSTDG - Testbridge Short Term Fund - Direct Plan - Growth",
+          "isin": "INFZ91T01SD8",
+          "amfi": null,
+          "type": null,
+          "balance": "812.400",
+          "nav": "31.5520",
+          "value": "25632.84",
+          "avg_cost": null,
+          "total_cost": "24000.00",
+          "ucc": "UCCZ900006",
+          "folio": "1040012345",
+          "pnl": "1632.84",
+          "return": "6.80"
+        },
+        {
           "name": "TCBRP - Testbridge Corporate Bond Fund - Regular Plan - IDCW Payout",
           "isin": "INFZ91T01CB6",
           "amfi": null,
