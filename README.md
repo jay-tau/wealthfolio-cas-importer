@@ -1216,10 +1216,10 @@ ISIN from the folio details. The patches to `extract._cluster_into_lines` and
 separately. Number fragments drawn separately can still join when together they make a valid
 number, so the patches preserve wide amounts. A separately drawn name suffix can still join a
 cost if the combined digits form a valid number. The patch to `cams_summary.assign_summary_cells`
-warns with the amount's column, folio, scheme code and printed ISIN when an amount joins pieces
-printed separately that could be two numbers or include digits from the scheme name. It also warns
-about a digits-only cost drawn in the same piece of text as the scheme name, such as a name's last
-digit beside a blank cost. The add-on leaves those lines out as possibly misread. It
+warns when an amount joins pieces printed separately that could be two numbers or include digits
+from the scheme name. It also warns about a digits-only cost drawn in the same piece of text as the
+scheme name, such as a name's last digit beside a blank cost. Both warnings give the amount's column,
+folio, scheme code and any printed ISIN. The add-on leaves those lines out as possibly misread. It
 can't catch a name suffix of digits drawn as its own piece that joins a cost without reading as two
 numbers, or a name's last digit drawn in the cost's own text with no space
 ([#426](https://github.com/jay-tau/wealthfolio-cas-importer/issues/426)).
