@@ -645,13 +645,14 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
   // casparser 1.5.0 types a row that puts redeemed units back as a reversal when its description
   // says so; with other words, it returns a purchase.
   // shortcut: equal units and amounts can also be a new purchase, but such a row has no other signal.
-  for (const restore of state.entries) {
-    if ((restore.row.type !== "PURCHASE" && restore.row.type !== "PURCHASE_SIP") || restore.reversedBy) continue;
-    const { units, amount } = restore.row;
-    if (units === null || amount === null || dec(units).n <= 0n || dec(amount).n <= 0n) continue;
-    const candidates = state.entries.filter(
+  const purchases = state.entries.filter((entry) => entry.row.type === "PURCHASE" || entry.row.type === "PURCHASE_SIP");
+  // Earlier unpaired redemptions with a purchase's opposite units and amount.
+  const putBack = (purchase: Entry) => {
+    const { units, amount } = purchase.row;
+    if (units === null || amount === null || dec(units).n <= 0n || dec(amount).n <= 0n) return [];
+    return state.entries.filter(
       (entry) =>
-        entry.index < restore.index &&
+        entry.index < purchase.index &&
         entry.kind &&
         entry.row.type === "REDEMPTION" &&
         !entry.reversedBy &&
@@ -660,9 +661,23 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
         entry.row.amount !== null &&
         cmp(dec(entry.row.amount), neg(dec(amount))) === 0,
     );
+  };
+  for (const restore of purchases) {
+    if (restore.reversedBy) continue;
+    const candidates = putBack(restore);
     if (candidates.length === 1) {
       restore.reverses = candidates[0];
       candidates[0].reversedBy = restore;
+    }
+  }
+  // An explicit reversal may undo a purchase on an earlier statement, leaving the purchase it claimed
+  // to put back a redemption that nothing else pairs. Only explicit reversals have claimed purchases by now.
+  for (const purchase of purchases) {
+    const reversal = purchase.reversedBy;
+    if (!reversal) continue;
+    for (const sale of putBack(purchase)) {
+      const note = `The purchase ${reversalLabel(purchase.row)} has opposite units and amount and may put this redemption's units back, and the reversal ${reversalLabel(reversal.row)} may undo that purchase, so this redemption isn't imported. Check all three rows against the PDF.`;
+      sale.problem = sale.problem ? `${sale.problem} ${note}` : note;
     }
   }
 

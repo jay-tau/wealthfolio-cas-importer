@@ -1436,15 +1436,47 @@ describe("reversals", () => {
     assert.match(mapping.warnings[0].message, /If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer\. Delete the bank account's side only if it belongs to the same import\. Keep any row from your bank statement\.$/);
   });
 
-  test("an explicit purchase reversal takes priority over a possible redemption reversal", () => {
+  test("an explicit purchase reversal takes priority over a possible redemption reversal, which holds the redemption", () => {
     for (const type of ["PURCHASE", "PURCHASE_SIP"]) {
       const bought = { ...restored, type, description: type === "PURCHASE" ? "Purchase" : "SIP Purchase" };
       const undone = { ...repaid, type: "REVERSAL", description: "Purchase Reversal" };
       const mapping = map(statement(scheme("A", [extinguished, bought, undone], { open: "171.447" })));
-      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]]);
-      assert.deepEqual(mapping.warnings.map((w) => w.rows), [[bought, undone]]);
-      assert.equal(mapping.warnings[0].message, verifyPair("purchase"));
+      // The reversal may undo a purchase on an earlier statement, and this purchase put the redemption back.
+      assert.deepEqual(mapping.transactions, []);
+      assert.deepEqual(mapping.warnings.map((w) => w.rows), [[extinguished], [bought, undone]]);
+      assert.match(
+        mapping.warnings[0].message,
+        new RegExp(`^The purchase on 5 Apr 2021 \\(“${bought.description}”\\) has opposite units and amount and may put this redemption's units back, and the reversal on 20 Apr 2021 \\(“Purchase Reversal”\\) may undo that purchase, so this redemption isn't imported\\. Check all three rows against the PDF\\.`),
+      );
+      assert.equal(mapping.warnings[1].message, verifyPair("purchase"));
+      // A redemption with other figures is imported.
+      const other = { ...extinguished, amount: "-5000.14", units: "-167.213" };
+      const kept = map(statement(scheme("A", [other, bought, undone], { open: "167.213" })));
+      assert.deepEqual(kept.transactions.map((t) => t.rows), [[other]]);
+      assert.deepEqual(kept.warnings.map((w) => w.rows), [[bought, undone]]);
     }
+  });
+
+  test("a redemption a claimed purchase may put back keeps its other problem and doesn't block a later pairing", () => {
+    const bought = { ...restored, description: "Purchase" };
+    const undone = { ...repaid, type: "REVERSAL", description: "Purchase Reversal" };
+    const heldNote = "The purchase on 5 Apr 2021 (“Purchase”) has opposite units and amount and may put this redemption's units back, and the reversal on 20 Apr 2021 (“Purchase Reversal”) may undo that purchase, so this redemption isn't imported. Check all three rows against the PDF.";
+    // A same-day redemption and one STT leave the charge unclear: both problems are named.
+    const other = tx("2021-03-30", "REDEMPTION", "-1495.14", "-50.000", "29.9028", { description: "Redemption" });
+    const stt = charge("2021-03-30", "STT_TAX", "0.10");
+    const charged = map(statement(scheme("A", [extinguished, other, stt, bought, undone], { open: "221.447" })));
+    assert.deepEqual(charged.transactions, []);
+    assert.equal(
+      charged.warnings.find((w) => w.rows[0] === extinguished).message,
+      `Can't tell which of the 2 transactions on this day the ₹0.10 STT belongs to. ${heldNote}`,
+    );
+    // A later equal purchase still pairs with the redemption, with its usual warning.
+    const again = { ...restored, date: "2021-04-25", description: "Purchase" };
+    const paired = map(statement(scheme("A", [extinguished, bought, undone, again], { open: "171.447" })));
+    const alone = map(statement(scheme("A", [extinguished, again], { open: "171.447" })));
+    assert.deepEqual(paired.transactions, []);
+    assert.deepEqual(paired.warnings.map((w) => w.rows), [[bought, undone], [extinguished, again]]);
+    assert.equal(paired.warnings[1].message, alone.warnings[0].message);
   });
 
   test("a redemption can be paired only once", () => {
