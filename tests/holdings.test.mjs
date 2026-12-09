@@ -3083,16 +3083,22 @@ test("a summary line with a figure cas_parse.py read from numbers printed separa
   assert.equal(read([warning(liquid.isin, "2911.4521", "2 + 911.4521", "NAV")]).leftOut[0]?.reason, `Its NAV, 2911.4521, was read from numbers printed separately, 2 and 911.4521, ${tail}`);
   assert.equal(read([warning(liquid.isin, "12.296", "1 + 2.296", "Balance")]).leftOut[0]?.reason, `Its unit balance, 12.296, was read from numbers printed separately, 1 and 2.296, ${tail}`);
   // A cost drawn in the same text as the fund's name, such as a name's last digit beside a blank cost.
-  data.folios[0].schemes[1] = { ...liquid, valuation: { ...liquid.valuation, cost: "1" } };
-  const whole = `summary Cost 1 (drawn in the scheme name's text) may be part of the name; line ISIN none, folio ${data.folios[0].folio}, scheme code ${liquid.rta_code}`;
-  assert.deepEqual(read([whole]).leftOut.map((line) => line.reason), [
-    "Its cost, 1, was drawn in the same text as the fund's name and may be the end of the name, so the line may have been misread. Check it against the PDF.",
-  ]);
+  const whole = (cost) => `summary Cost ${cost} (drawn in the scheme name's text) may be part of the name; line ISIN none, folio ${data.folios[0].folio}, scheme code ${liquid.rta_code}`;
+  for (const cost of ["0", "1"]) {
+    data.folios[0].schemes[1] = { ...liquid, valuation: { ...liquid.valuation, cost } };
+    assert.deepEqual(read([whole(cost)]).leftOut.map((line) => line.reason), [
+      `Its cost, ${cost}, was drawn in the same text as the fund's name and may be the end of the name, so the line may have been misread. Check it against the PDF.`,
+    ]);
+  }
+  data.folios[0].schemes[1] = { ...liquid, valuation: { ...liquid.valuation, cost: "1.00" } };
+  assert.deepEqual(read([whole("1")]).leftOut, []);
   data.folios[0].schemes[1] = { ...liquid, valuation: { ...liquid.valuation, cost: "1100000.00" } };
-  // A warning naming another line's ISIN, or an amount that isn't the line's figure in its column, leaves the line alone.
+  // Keep the existing hold if the joined amount matches a different figure on the same line.
+  const otherColumn = warning(liquid.isin, "11,00,000.00", "1 + 1,00,000.00", "MarketValue");
+  assert.equal(read([otherColumn]).leftOut[0]?.reason, `Its value, 11,00,000.00, was read from numbers printed separately, 1 and 1,00,000.00, ${tail}`);
+  // A warning about a different ISIN or an amount not found on the line leaves the line alone.
   for (const text of [
-    warning("INFZ90K01FC8"), warning(liquid.isin, "21,00,000.00", "2 + 1,00,000.00"), warning(liquid.isin, "11,00,000.00", "1 + 1,00,000.00", "MarketValue"),
-    whole,
+    warning("INFZ90K01FC8"), warning(liquid.isin, "21,00,000.00", "2 + 1,00,000.00"), whole("1"),
   ]) {
     assert.deepEqual(read([text]).leftOut, [], text);
   }

@@ -119,31 +119,31 @@ def _assign_and_note(line, columns):
             if col is not None and col.label == "Scheme" and not char.text.isspace():
                 in_scheme.add(_atom(char))
     in_scheme.discard(None)
+    line_ids = (
+        f"line ISIN {isin.group(1) if isin else 'none'}, folio {folio.group(1).strip()}, "
+        f"scheme code {code.group(1).strip() if code else ''}"
+    )
     for field in amount_fields:
         # casparser joins a cell's glyphs with its own word gap, which can be wider than the
         # line's, so the whole cell is checked, not each run.
-        amount = cells.get(field, "").lstrip("+")
+        amount = cells.get(field, "")
         glyphs = sorted(
             (char for char in in_cell.get(field, []) if char.text in cams_summary.NUMBER_GLYPHS),
             key=lambda char: char.x0,
         )
         groups = [list(group) for _, group in groupby(glyphs, key=_atom)]
         parts = ["".join(char.text for char in group) for group in groups]
-        line_ids = (
-            f"line ISIN {isin.group(1) if isin else 'none'}, folio {folio.group(1).strip()}, "
-            f"scheme code {code.group(1).strip() if code else ''}"
-        )
-        # A blank cost beside a scheme name ending in a number, such as "Series 1", reads the number
-        # as the cost. A printed cost has paise, so a whole number drawn with the scheme's text gets a
-        # warning. A row drawn as one piece of text with costs printed without paise gets it too.
+        # shortcut: a whole number drawn in the scheme name's text can be the name's last number beside
+        # a blank cost, or a cost printed without paise in a row drawn as one piece of text. Both warn.
         if (
             field == "Cost"
             and parts == [amount]
             and _WHOLE_NUMBER.fullmatch(amount)
             and _atom(groups[0][0]) in in_scheme
         ):
-            _joined_amounts[f"summary {field} {amount} (drawn in the scheme name's text) may be part of the name; {line_ids}"] = None
+            _joined_amounts[f"summary Cost {amount} (drawn in the scheme name's text) may be part of the name; {line_ids}"] = None
             continue
+        amount = amount.lstrip("+")
         if len(parts) < 2 or not _AMOUNT_CELL.fullmatch(amount) or "".join(parts) != amount:
             continue
         # Digits from text other than a number, such as a fund's name, are never part of a printed

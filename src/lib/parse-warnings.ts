@@ -34,10 +34,9 @@ export type ParseWarning =
   /** A CDSL account whose holdings don't add up to its printed value. */
   | { kind: "account"; text: string }
   /**
-   * cas_parse.py's: a summary line's amount that may be part of the fund's name. Either it was read whole
-   * from numbers printed separately (`parts`), which may be two numbers, such as a fund name's last digit
-   * and its cost, or it's a cost drawn in the same text as the name with no `parts`, which may be the
-   * name's last number. `field` is the amount's column. Its line's ISIN, or "" for a line without one.
+   * cas_parse.py's: a summary line's amount read from separate pieces (`parts`) that could be two
+   * numbers, or a whole-number cost drawn with the fund's name (empty `parts`). The ISIN is empty
+   * when the line doesn't print one.
    */
   | { kind: "joined"; field: SummaryField; amount: string; parts: string[]; isin: string; folio: string; code: string }
   | { kind: "other"; text: string };
@@ -64,8 +63,12 @@ const UNREAD_AT = new RegExp(
 );
 const VALUE = /^MF holdings (.*?): no closing nav\/value pair; inferred from max tail(?![\s\S])/;
 const ACCOUNT = /^.+? \(.*\): parsed holdings value (\S+) does not match statement balance (\S+)(?![\s\S])/;
-const JOINED =
-  /^summary (Cost|MarketValue|NAV|Balance) ([\d,.]+) \((?:printed as ([\d,.]+(?: \+ [\d,.]+)+)\) may be two numbers|drawn in the scheme name's text\) may be part of the name); line ISIN (INF[A-Z0-9]{8}\p{Nd}|none), folio (.+), scheme code (.*)(?![\s\S])/u;
+// The identifiers are read loosely: only cas_parse.py writes this text, and a stricter pattern could
+// only turn its warning into an "other" one, which holds nothing.
+const JOINED = new RegExp(
+  String.raw`^summary (?:(Cost|MarketValue|NAV|Balance) ([0-9,.]+) \(printed as ([0-9,.]+(?: \+ [0-9,.]+)+)\) may be two numbers|Cost ([0-9]+) \(drawn in the scheme name's text\) may be part of the name); line ISIN (INF[A-Z0-9]{8}\p{Nd}|none), folio (.+), scheme code (.*)(?![\s\S])`,
+  "u",
+);
 
 const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
 
@@ -92,8 +95,11 @@ export function readWarning(text: string): ParseWarning {
     return { kind: "account", text };
   }
   if ((m = JOINED.exec(text))) {
-    const field = m[1] as SummaryField;
-    return { kind: "joined", field, amount: m[2], parts: m[3]?.split(" + ") ?? [], isin: m[4] === "none" ? "" : m[4], folio: m[5], code: m[6] };
+    const [, column, joined, printed, whole, isin, folio, code] = m;
+    const parts = printed?.split(" + ") ?? [];
+    if (whole !== undefined || parts.join("") === joined) {
+      return { kind: "joined", field: (column as SummaryField | undefined) ?? "Cost", amount: whole ?? joined, parts, isin: isin === "none" ? "" : isin, folio, code };
+    }
   }
   return { kind: "other", text };
 }

@@ -262,7 +262,7 @@ interface Entry {
   reversedBy?: Entry;
   /** Later reversals that also match this trade after `reversedBy` was matched with it. They aren't imported. */
   alsoMatchedBy?: Entry[];
-  /** Why a purchase an explicit reversal matched may have put this redemption's units back. */
+  /** Why a purchase matched with a reversal may have put this redemption's units back. */
   putBackNotes?: string[];
   /** The reversal names a merger, even when an older parser saw an ordinary trade. */
   mergerReversal?: boolean;
@@ -640,20 +640,19 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     } else {
       const unmatched = candidates.length === 0;
       // Trades an earlier reversal is already matched with.
-      const claimed = unmatched
-        ? state.entries.filter((entry) => entry.kind && undoes.includes(entry.row.type) && entry.reversedBy && matches(entry))
-        : [];
+      const claimed = state.entries.filter((entry) => entry.kind && undoes.includes(entry.row.type) && entry.reversedBy && matches(entry));
       for (const trade of claimed) (trade.alsoMatchedBy ??= []).push(reversal);
-      const [first] = claimed;
+      const earlierPairs = claimed.map((trade) =>
+        `The ${REVERSED_WORDS[trade.row.type] ?? "purchase"} ${reversalLabel(trade.row)} has opposite units and amount, but the earlier reversal ${reversalLabel(trade.reversedBy!.row)} is matched with it`,
+      );
+      const ambiguity = `${plural(candidates.length, what, movements(what))} in the statement could be the one this reverses`;
       let reason: string;
-      if (claimed.length === 1) {
-        reason = `The ${REVERSED_WORDS[first.row.type] ?? "purchase"} ${reversalLabel(first.row)} has opposite units and amount, but the earlier reversal ${reversalLabel(first.reversedBy!.row)} is matched with it, so this reversal isn't imported`;
-      } else if (claimed.length) {
-        reason = `${plural(claimed.length, what, movements(what))} in the statement have opposite units and amount, but earlier reversals are matched with them, so this reversal isn't imported`;
+      if (earlierPairs.length) {
+        reason = `${[...(unmatched ? [] : [ambiguity]), ...earlierPairs].join(". ")}, so this reversal isn't imported`;
       } else if (unmatched) {
         reason = `No matching ${what} was found in the statement, so the reversal isn't imported`;
       } else {
-        reason = `${plural(candidates.length, what, movements(what))} in the statement could be the one this reverses, so the reversal isn't imported`;
+        reason = `${ambiguity}, so the reversal isn't imported`;
       }
       const cleanup = `Find in the PDF which ${what} it reverses. ${unmatched ? "Delete" : "After importing, delete"} saved trade and cash rows only after checking that they belong to that trade and fund.`;
       reversal.problem = `${reason}. ${merger ? MERGER_REVERSAL_NOTE : `${cleanup} ${REVERSAL_CASH_NOTE}`}`;

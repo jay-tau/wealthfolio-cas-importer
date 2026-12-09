@@ -174,15 +174,24 @@ assert (cells["NAVDate"], cells["NAV"], cells["MarketValue"]) == ("31-03-2025", 
 # A blank cost beside a name ending "1" drawn in the same text: the "1" alone is read as the cost.
 line = put(0, 0, "91234567", 3, True) + put(93, 1, "FF-Fund Series 1", 3, False)
 assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "1"
-# A whole number drawn on its own needs no warning, and nor does a cost with paise drawn in the
-# same text as the name, as when a whole row is one piece of text.
+# An atom that only contributes whitespace to the scheme doesn't count as part of its text.
+line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(125, 2, " ", 3, False) + put(171, 2, "600", 3, False)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "600"
+# An amount drawn on its own, or a cell with a sign, comma or decimal point, is outside this rule.
 line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False) + put(171, 2, "500", 3, True)
 assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "500"
-line = put(0, 0, "91234567", 3, False) + put(75, 0, "FF-Fund", 3, False) + put(147, 0, "1,00,000.00", 3, False)
-assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "1,00,000.00"
+for amount in ("+500", "1,000", "1,00,000.00"):
+    line = put(0, 0, "91234567", 3, False) + put(75, 0, "FF-Fund", 3, False) + put(177 - 3 * len(amount), 0, amount, 3, False)
+    assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == amount
 # Such a row with a cost printed without paise can't be told from a name's number, so it's warned about.
 line = put(0, 0, "91234567", 3, False) + put(75, 0, "FF-Fund", 3, False) + put(171, 0, "500", 3, False)
 assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "500"
+for field in ("MarketValue", "NAV", "Balance"):
+    named = put(0, 0, "91234567", 3, False) + put(75, 0, "FF-Fund", 3, False)
+    columns_for_field = [*columns[:-1], cams_summary.Column(field, 180, 180, "right")]
+    # Other fields warn only about the split amount, not the whole number drawn in the name's atom.
+    for amount, chars in [("500", put(171, 0, "500", 3, False)), ("20.00", put(165, 1, "2", 3, True) + put(168, 2, "0.00", 3, True))]:
+        assert cams_summary.assign_summary_cells(extract.Line(1, 0, named + chars), columns_for_field)[field] == amount
 list(cas_parse._joined_amounts)
 `).toJs();
   assert.deepEqual(warnings, [
@@ -193,6 +202,7 @@ list(cas_parse._joined_amounts)
     "summary Cost 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
     "summary Cost 1 (drawn in the scheme name's text) may be part of the name; line ISIN none, folio 91234567, scheme code FF",
     "summary Cost 500 (drawn in the scheme name's text) may be part of the name; line ISIN none, folio 91234567, scheme code FF",
+    ...["MarketValue", "NAV", "Balance"].map((field) => `summary ${field} 20.00 (printed as 2 + 0.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF`),
   ]);
 });
 

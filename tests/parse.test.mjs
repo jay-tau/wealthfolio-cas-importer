@@ -114,8 +114,7 @@ test("summary costs exclude nearby scheme-name digits and retain wide amounts sp
     ["Fictiva Fixed Maturity Plan - Series 2026 /", "1250000.00", "250000.00"],
     // The same with "-1,": the "-" stays with the name, so the "1," is still the name's.
     ["Fictiva Fixed Maturity Plan - Series 2026 -", "1250000.00", "250000.00"],
-    // A name drawn whole beside a blank cost, whose "5" alone lands in the cost's column, reads as
-    // a cost of 5. A printed cost has paise, so it's warned about.
+    // The name's last "5" lands alone in the blank Cost column. The shared text object triggers a warning.
     ["Fictiva Fixed Maturity Plan - Series", "5", "100000.00"],
   ]);
   assert.deepEqual(data.parse_warnings, [

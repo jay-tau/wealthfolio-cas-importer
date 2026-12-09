@@ -84,10 +84,15 @@ test("cas_parse.py's warnings about an amount that may be part of a fund's name 
   assert.deepEqual(readWarning(named), { kind: "joined", field: "Cost", amount: "11,00,000.00", parts: ["1", "1,00,000.00"], isin: "INFZ90K01LQ6", folio: "91234567 / 12", code: "FLQDG" });
   assert.deepEqual(readWarning(unnamed), { kind: "joined", field: "MarketValue", amount: "12,34,56,789.01", parts: ["1", "2,34,56,789.01"], isin: "", folio: "91234567", code: "117 IOD1G" });
   assert.deepEqual(readWarning(whole), { kind: "joined", field: "Cost", amount: "1", parts: [], isin: "", folio: "91234567", code: "FFMP1" });
+  assert.equal(readWarning(whole.replace("FFMP1", "")).code, "");
+  assert.equal(readWarning(named.replace("91234567 / 12", "१२३४५६ / १२").replace("FLQDG", "F Œ")).kind, "joined");
   for (const field of ["NAV", "Balance"]) assert.equal(readWarning(named.replace("Cost", field)).field, field);
   for (const text of [
     `${named}\n`, named.replace(" + ", " "), named.replace("INFZ90K01LQ6", "X"), named.replace("Cost", "amount"), named.replace("Cost", "cost"),
+    named.replace("1 + 1,00,000.00", "2 + 1,00,000.00"),
     whole.replace("may be part of the name", "may be two numbers"), whole.replace(" (drawn in the scheme name's text)", ""),
+    ...["MarketValue", "NAV", "Balance"].map((field) => whole.replace("Cost", field)),
+    ...["1.00", "1,000", "+1", "-1"].map((amount) => whole.replace("Cost 1", `Cost ${amount}`)),
   ]) {
     assert.deepEqual(readWarning(text), { kind: "other", text });
   }

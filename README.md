@@ -211,8 +211,8 @@ out both rows. A reversal has to name a switch for the add-on to match them. If 
 matches one half of a conversion, Review also leaves out the other half. Review holds a conversion
 when an unmatched reversal could affect one of its legs on the same day. Check reversals by hand
 when there's no unique match, when an earlier reversal is already matched with the trade, when
-they may undo an earlier reversal, when they move units in the
-same direction as the named trade or switch, or when they reverse a bonus allotment, transmission,
+they may undo an earlier reversal, when they move units in the same direction as the named trade
+or switch, or when they reverse a bonus allotment, transmission,
 segregated credit or reinvested dividend. Review treats “Account Closed OR Transferred” as a possible
 failed purchase and leaves out any earlier purchase that could match it. For a match by figures,
 verify which trade the reversal undoes against the PDF. Confirm the fund and the saved rows before
@@ -673,9 +673,9 @@ separately that could also be two numbers, or that takes digits from the scheme 
 the same way: a scheme name ending in "1"
 printed right before a cost of 1,00,000.00 reads as a cost of 11,00,000.00, just as a wide cost
 printed in two pieces does, and **Check these against the PDF before saving** names the amount.
-So is a fund whose cost is a whole number drawn in the same text as its scheme name: a name
-ending in "1" beside a blank cost reads as a cost of 1. A statement that draws each row as one
-piece of text and prints costs without paise would have each such line left out.
+A fund is also left out if its Cost cell contains only digits drawn in the same piece of text as
+its scheme name. A name ending in "1" beside a blank cost can read as a cost of 1. Every line
+with a digits-only cost is held if the statement draws each row as one piece of text.
 Check the line against the PDF. You still confirm its asset so the import can preserve the fund's
 existing units, cost, price and earlier import records in the folio's account. Without such a holding, the
 fund isn't added, even from another folio's line. This holds in the account the line's folio goes to;
@@ -1216,10 +1216,10 @@ ISIN from the folio details. The patches to `extract._cluster_into_lines` and
 separately. Number fragments drawn separately can still join when together they make a valid
 number, so the patches preserve wide amounts. A separately drawn name suffix can still join a
 cost if the combined digits form a valid number. The patch to `cams_summary.assign_summary_cells`
-warns with the folio, scheme code and ISIN of a holding whose amount joins pieces printed
-separately that could also be two numbers, or joins digits from the scheme name to a printed
-amount, or whose cost is a whole number drawn in the same text as the scheme name, such as a
-name's last digit beside a blank cost. The add-on leaves that line out as possibly misread. It
+warns with the amount's column, folio, scheme code and printed ISIN when an amount joins pieces
+printed separately that could be two numbers or include digits from the scheme name. It also warns
+about a digits-only cost drawn in the same piece of text as the scheme name, such as a name's last
+digit beside a blank cost. The add-on leaves those lines out as possibly misread. It
 can't catch a name suffix of digits drawn as its own piece that joins a cost without reading as two
 numbers, or a name's last digit drawn in the cost's own text with no space
 ([#426](https://github.com/jay-tau/wealthfolio-cas-importer/issues/426)).
