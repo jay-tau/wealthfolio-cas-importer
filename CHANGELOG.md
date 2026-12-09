@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- Explain why a later reversal was left unpaired when its matching trade already had a reversal. Review names the trade, the earlier reversal and the later reversal. Before, when one purchase was the only match for two reversals, the later reversal's warning said the purchase wasn't in the statement
+- Leave out a summary line if its Cost cell contains only digits drawn in the same piece of text as its scheme name. A name's last "1" beside a blank cost can be read as the cost. Review lists the line under **Check these against the PDF before saving**. Before, the name's trailing digit could be saved as the cost
 
 ### Security
 

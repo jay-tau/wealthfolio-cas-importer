@@ -114,17 +114,20 @@ test("summary costs exclude nearby scheme-name digits and retain wide amounts sp
     ["Fictiva Fixed Maturity Plan - Series 2026 /", "1250000.00", "250000.00"],
     // The same with "-1,": the "-" stays with the name, so the "1," is still the name's.
     ["Fictiva Fixed Maturity Plan - Series 2026 -", "1250000.00", "250000.00"],
+    // The name's last "5" lands alone in the blank Cost column. The shared text object triggers a warning.
+    ["Fictiva Fixed Maturity Plan - Series", "5", "100000.00"],
   ]);
   assert.deepEqual(data.parse_warnings, [
-    "summary amount 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN INFZ90K01BA1, folio 91234567, scheme code FBCDG",
-    "summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FM7, folio 91234567, scheme code FFMP1",
-    "summary amount 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FN5, folio 91234567, scheme code FFMP2",
-    "summary amount 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN INFZ90K01FP0, folio 91234567, scheme code FFMP3",
-    "summary amount 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN INFZ90K01FQ8, folio 91234567, scheme code FFMP4",
+    "summary Cost 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN INFZ90K01BA1, folio 91234567, scheme code FBCDG",
+    "summary Cost 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FM7, folio 91234567, scheme code FFMP1",
+    "summary Cost 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01FN5, folio 91234567, scheme code FFMP2",
+    "summary Cost 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN INFZ90K01FP0, folio 91234567, scheme code FFMP3",
+    "summary Cost 1,2,50,000.00 (printed as 1, + 2,50,000.00) may be two numbers; line ISIN INFZ90K01FQ8, folio 91234567, scheme code FFMP4",
+    "summary Cost 5 (drawn in the scheme name's text) may be part of the name; line ISIN INFZ90K01FR6, folio 91234567, scheme code FFMP5",
   ]);
   assert.deepEqual(readHoldings(data).leftOut.map((line) => line.name), [
     "Fictiva Bluechip Fund - Direct Plan - Growth", "Fictiva Fixed Maturity Plan - Series", "Fictiva Fixed Maturity Plan - Series",
-    "Fictiva Fixed Maturity Plan - Series 2026 /", "Fictiva Fixed Maturity Plan - Series 2026 -",
+    "Fictiva Fixed Maturity Plan - Series 2026 /", "Fictiva Fixed Maturity Plan - Series 2026 -", "Fictiva Fixed Maturity Plan - Series",
   ]);
 });
 

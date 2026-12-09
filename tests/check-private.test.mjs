@@ -31,7 +31,7 @@ test("counts a summary ambiguity separately and counts its holding as left out",
   const scheme = folio.schemes[1];
   scheme.valuation.cost = "1100000.00";
   data.parse_warnings = [
-    `summary amount 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN ${scheme.isin}, folio ${folio.folio}, scheme code ${scheme.rta_code}`,
+    `summary Cost 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN ${scheme.isin}, folio ${folio.folio}, scheme code ${scheme.rta_code}`,
   ];
   const { counts } = countJson(JSON.stringify(data));
   assert.deepEqual([counts?.["warnings.joined"], counts?.["holdings.fund"], counts?.holdingsLeftOut], [1, 5, 1]);
