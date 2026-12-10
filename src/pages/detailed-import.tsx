@@ -244,8 +244,15 @@ const LABELS: Record<string, string> = {
 };
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const activityLabel = (row: ActivityImport) => (row.activityType === "DIVIDEND" && row.subtype === "DRIP" ? "Reinvested dividend" : LABELS[row.activityType] ?? row.activityType);
-/** A transaction's movement as the statement words it, else as the Review screen does. */
-const statementWord = (t: PlannedTransaction, accountId?: string) => STATEMENT_WORDS[t.transaction.rows[0].type] ?? noun(t, accountId);
+/**
+ * A transaction's movement as the statement words it, else as the Review screen does. A gift's or
+ * transmission's two sides are worded by the side in `accountId`.
+ */
+const statementWord = (t: PlannedTransaction, accountId?: string) => {
+  const received = t.transaction.receiving;
+  const [row] = received && received.activity.accountId === accountId ? received.rows : t.transaction.rows;
+  return STATEMENT_WORDS[row.type] ?? noun(t, accountId);
+};
 /** Wealthfolio's names for an activity's type, as its activity list shows them. */
 const WEALTHFOLIO_TYPES: Record<string, string> = {
   BUY: "Buy", SELL: "Sell", DIVIDEND: "Dividend", INTEREST: "Interest", DEPOSIT: "Deposit", WITHDRAWAL: "Withdrawal",

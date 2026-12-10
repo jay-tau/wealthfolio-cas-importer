@@ -296,9 +296,11 @@ export function NotIncludedDetailed({
  * Describe the rows held after a figures match. A sale can match an explicit reversal or a later
  * purchase with the opposite units and amount.
  */
-function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean; switch: boolean; bonus: boolean }[]) {
-  const purchases = pairs.filter((p) => !p.sale && !p.merger && !p.switch && !p.bonus).length;
+function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean; switch: boolean; bonus: boolean; credit: boolean; transmission: boolean }[]) {
+  const purchases = pairs.filter((p) => !p.sale && !p.merger && !p.switch && !p.bonus && !p.credit && !p.transmission).length;
   const bonuses = pairs.filter((p) => p.bonus).length;
+  const credits = pairs.filter((p) => p.credit).length;
+  const transmissions = pairs.filter((p) => p.transmission).length;
   const sales = pairs.filter((p) => p.sale && p.sure).length;
   const maybe = pairs.filter((p) => p.sale && !p.sure).length;
   const switches = pairs.filter((p) => p.switch).length;
@@ -309,6 +311,8 @@ function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean; s
     switches === 1 ? "a switch and a reversal that may undo it" : switches ? `${switches} switches and reversals that may undo them` : "",
     mergers === 1 ? "a merger row and a reversal that may undo it" : mergers ? `${mergers} merger rows and reversals that may undo them` : "",
     bonuses === 1 ? "a bonus allotment and a reversal that may undo it" : bonuses ? `${bonuses} bonus allotments and reversals that may undo them` : "",
+    credits === 1 ? "a credit of segregated units and a reversal that may undo it" : credits ? `${credits} credits of segregated units and reversals that may undo them` : "",
+    transmissions === 1 ? "a transmission and a reversal that may undo it" : transmissions ? `${transmissions} transmissions and reversals that may undo them` : "",
     maybe === 1 ? "a sale and a later row that may reverse it" : maybe ? `${maybe} sales and later rows that may reverse them` : "",
   ].filter(Boolean);
 }
@@ -328,6 +332,8 @@ export function breakdownParts(b: Breakdown) {
       switch: type === "SWITCH_IN" || type === "SWITCH_OUT",
       merger: type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER",
       bonus: type === "BONUS",
+      credit: type === "SEGREGATION",
+      transmission: type === "TRANSMISSION_IN" || type === "TRANSMISSION_OUT",
     }];
   });
   const others = b.leftOut.length - reversals.length;

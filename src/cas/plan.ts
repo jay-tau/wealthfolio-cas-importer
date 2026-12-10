@@ -63,9 +63,9 @@ export interface PlannedTransaction {
   handEntry?: HandEntry;
 }
 
-/** Wealthfolio activities that may be a gift, a segregated portfolio's credit or a bonus allotment entered by hand. */
+/** Wealthfolio activities that may be a gift, a transmission, a segregated portfolio's credit or a bonus allotment entered by hand. */
 export interface HandEntry {
-  kind: "credit" | "gift" | "bonus";
+  kind: "credit" | "gift" | "bonus" | "transmission";
   /** The activities' IDs, in the order `names` names them. */
   ids: string[];
   /** The activities, as the note names them: "a purchase of 3,067.468 units of this fund". */
@@ -346,9 +346,9 @@ function settle(planned: PlannedTransaction[], { funds, available, likely }: Mat
     allotted.set(key, add(allotted.get(key) ?? dec("0"), dec(String(activity.quantity))));
   }
   for (const t of planned) {
-    // A gift entered by hand has the same units on the same day, as a transfer or a trade. A
-    // segregated portfolio's credits of a day may have been entered as one, so any units count. A
-    // bonus can be entered at no cost, by itself, or as a day's total across one or both passes.
+    // A gift or transmission entered by hand has the same units on the same day, as a transfer or a
+    // trade. A segregated portfolio's credits of a day may have been entered as one, so any units
+    // count. A bonus can be entered at no cost, by itself, or as a day's total across one or both passes.
     const credit = creditOf(t.transaction);
     const candidates = t.transaction.held ? available : availableBeforeHeld;
     const allotted = t.transaction.held ? heldAllotments : unheldAllotments;
@@ -372,7 +372,7 @@ function settle(planned: PlannedTransaction[], { funds, available, likely }: Mat
       const found = likely(r.activity, !!credit).filter((a) => !recordOf(a) && bonusLike(a) &&
         (candidates.get(activityIdentity(a, funds)!)?.includes(a.id) || day(a.date) !== day(r.activity.date)));
       if (found.length && !t.problem) {
-        t.handEntry = handEntry(found, credit ?? "gift");
+        t.handEntry = handEntry(found, credit ?? transferOf(t.transaction));
         t.problem = handEnteredReason(t.handEntry);
       }
     }
@@ -420,7 +420,7 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
       const recordedType = recorded && byId.get(recorded)!.activityType;
       const deferCash = activity === transaction.cash && !tradeFound;
       const match = recorded || settled || deferCash ? undefined : keys.find(({ key }) => available.get(key)?.length);
-      // Keep untouched imported dates; gifts, segregated credits and bonus allotments entered or edited in the form must match their engine day.
+      // Keep untouched imported dates; gifts, transmissions, segregated credits and bonus allotments entered or edited in the form must match their engine day.
       const ids = match && available.get(match.key)!;
       const at = ids?.findIndex((id) => !activity.symbol?.trim() ||
         (!activity.activityType.startsWith("TRANSFER_") && !creditOf(transaction)) ||
@@ -510,15 +510,15 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
   }
   for (const t of planned) {
     if (t.transaction.cash && !t.rows[0].existingId) takeAvailable(t.rows[1]);
-    // Sent alone, one side of a gift between two folios would be a transfer with no other side.
-    if (t.transaction.receiving && t.rows.some((r) => r.existingId) && !t.rows.every((r) => r.existingId)) t.problem = PART_OF_GIFT;
+    // Sent alone, one side of a gift or transmission between two folios would be a transfer with no other side.
+    if (t.transaction.receiving && t.rows.some((r) => r.existingId) && !t.rows.every((r) => r.existingId)) t.problem = partOfGift(transferOf(t.transaction));
   }
   for (const t of planned) {
     const { receiving } = t.transaction;
-    // Both sides of a gift between two folios count as imported once Wealthfolio has linked them.
+    // Both sides of a gift or transmission between two folios count as imported once Wealthfolio has linked them.
     if (receiving && t.rows.every((r) => r.existingId)) {
       const [out, into] = t.rows.map((r) => byId.get(r.existingId!)!);
-      if (!groupOf(out) || groupOf(out) !== groupOf(into)) t.problem = UNLINKED_GIFT;
+      if (!groupOf(out) || groupOf(out) !== groupOf(into)) t.problem = unlinkedGift(transferOf(t.transaction));
     }
   }
   for (const t of mergers) {
@@ -548,10 +548,13 @@ const PART_OF_EARLIER =
 
 const UNCERTAIN_EARLIER =
   "Wealthfolio has rows that may belong to an earlier import of this merger, but this statement lacks the amount or NAV needed to check the earlier import, so the merger isn't imported again. Check the sale, purchase and their cash in Wealthfolio. To replace them with a conversion, delete those rows and read the statement again.";
-const PART_OF_GIFT =
-  "Wealthfolio has one side of this gift from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the gift, delete that side in Wealthfolio and read the statement again.";
-const UNLINKED_GIFT =
-  "Wealthfolio has both sides of this gift, but they aren't linked to each other, so the receiving account doesn't have the giver's costs and purchase dates. Link the two transfers in Wealthfolio, or delete both and read the statement again.";
+const partOfGift = (kind: "gift" | "transmission") =>
+  `Wealthfolio has one side of this ${kind} from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the ${kind}, delete that side in Wealthfolio and read the statement again.`;
+const unlinkedGift = (kind: "gift" | "transmission") =>
+  `Wealthfolio has both sides of this ${kind}, but they aren't linked to each other, so the receiving account doesn't have the ${kind === "gift" ? "giver's" : "previous holder's"} costs and purchase dates. Link the two transfers in Wealthfolio, or delete both and read the statement again.`;
+/** #426: a transfer of units the add-on imports, as its messages name it: a transmission, or else a gift. */
+const transferOf = ({ rows: [row] }: MappedTransaction) =>
+  row?.type === "TRANSMISSION_IN" || row?.type === "TRANSMISSION_OUT" ? "transmission" as const : "gift" as const;
 /**
  * Units credited without a payment, imported as a purchase at ₹0: a segregated portfolio's credit
  * or a bonus allotment. Earlier versions left both out, so they may have been entered by hand.
@@ -564,7 +567,7 @@ const handEntry = (found: ActivityDetails[], kind: HandEntry["kind"]): HandEntry
   ids: found.map((a) => a.id),
   names: found.map((a) => {
     const type = { BUY: "purchase", SELL: "sale", TRANSFER_IN: "transfer in", TRANSFER_OUT: "transfer out" }[a.activityType as string];
-    const what = kind !== "gift" ? `${a.quantity ? `${quantity("unit", amount(a.quantity))} of ` : ""}this fund` : "these units";
+    const what = kind !== "gift" && kind !== "transmission" ? `${a.quantity ? `${quantity("unit", amount(a.quantity))} of ` : ""}this fund` : "these units";
     // A price per unit, with all its decimals, as the statement's NAVs are written.
     const price = a.unitPrice ? ` at ₹${grouped(amount(a.unitPrice))} a unit` : "";
     return `a ${type} of ${what}${price}${a.comment?.trim() ? ` ("${a.comment.trim()}")` : ""}`;
@@ -575,7 +578,12 @@ const handEntry = (found: ActivityDetails[], kind: HandEntry["kind"]): HandEntry
 export function handEnteredReason({ kind, ids, names }: HandEntry, count = 1) {
   const noun = kind === "bonus" ? "allotment" : kind;
   const subject = count > 1 ? `these ${noun}s` : `this ${noun}`;
-  const [one, many] = { credit: ["credit of segregated units", "credits of segregated units"], gift: ["gift", "gifts"], bonus: ["bonus allotment", "bonus allotments"] }[kind];
+  const [one, many] = {
+    credit: ["credit of segregated units", "credits of segregated units"],
+    gift: ["gift", "gifts"],
+    bonus: ["bonus allotment", "bonus allotments"],
+    transmission: ["transmission", "transmissions"],
+  }[kind];
   const outcome = count > 1 ? `these ${count} ${many} aren't imported` : `this ${one} isn't imported`;
   const action = ids.length > 1
     ? "keep the activities, or delete them and any cash that came with them and read the statement again"

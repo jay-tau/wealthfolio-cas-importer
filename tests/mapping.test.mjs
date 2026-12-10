@@ -1102,9 +1102,12 @@ describe("reversals", () => {
       const legacy = map(statement(scheme("A", earlierRows), scheme("B", [trade])), { target: banked });
       const old = legacy.transactions.at(-1);
       const current = map(statement(scheme("A", [row]), scheme("B", [trade])), { target: banked, ...indexed(rowsOf({ transactions: [old] })) });
-      assert.equal(current.transactions.length, 1, row.type);
-      assert.deepEqual(rowsOf(current).map((r) => r.sourceRecordId), rowsOf({ transactions: [old] }).map((r) => r.sourceRecordId), row.type);
-      assert.doesNotMatch(summary(current).warnings[0], /earlier import/, row.type);
+      // A transmission is imported now, as a transfer, with an ID of its own.
+      const moved = row.type.startsWith("TRANSMISSION_");
+      assert.equal(current.transactions.length, moved ? 2 : 1, row.type);
+      assert.deepEqual(rowsOf({ transactions: [current.transactions.at(-1)] }).map((r) => r.sourceRecordId), rowsOf({ transactions: [old] }).map((r) => r.sourceRecordId), row.type);
+      if (moved) assert.ok(!rowsOf(legacy).some((r) => r.sourceRecordId === current.transactions[0].activity.sourceRecordId), row.type);
+      for (const warning of summary(current).warnings) assert.doesNotMatch(warning, /earlier import/, row.type);
     }
   });
 
@@ -1305,10 +1308,13 @@ describe("reversals", () => {
     const movement = "This reversal of a unit movement isn't imported. Check both rows against the PDF.";
     // A bonus reversal is matched only with a bonus allotment, without a payment.
     const paid = "This bonus reversal lists -₹999.95, which reversing bonus units allotted without a payment doesn't have, so it isn't imported. Check it and the allotment it undoes against the PDF.";
+    // #426: a segregated credit's reversal only with a credit, without a payment; a transmission's only with a transmission.
+    const paidCredit = "This reversal of segregated units lists -₹999.95, which reversing units credited without a payment doesn't have, so it isn't imported. Check it and the credit it undoes against the PDF.";
+    const noTransmission = "No earlier transmission in has the opposite units and amount, so this reversal isn't imported. Check the PDF for a partial or combined reversal or a transmission on an earlier statement. When Wealthfolio has the transfer it undoes, correct or delete that transfer there. If that transfer is linked with one in another account, deleting either deletes both, so check both folios against the PDF first.";
     for (const [description, message] of [
       ["Bonus Reversal", paid], ["SIP Bonus Reversal", paid], ["Purchase - Bonus Units - Reversed", paid],
-      ["Creation of units - Segregated Portfolio-Reversed", movement],
-      ["Transmission In Reversal", movement], ["Purchase Transmission In-Reversed", movement], ["Reversal of Purchase Transmission In", movement],
+      ["Creation of units - Segregated Portfolio-Reversed", paidCredit],
+      ["Transmission In Reversal", noTransmission], ["Purchase Transmission In-Reversed", noTransmission], ["Reversal of Purchase Transmission In", noTransmission],
     ]) {
       const undone = { ...reversal, description };
       const mapping = map(statement(scheme("A", [purchase, undone])));
@@ -1328,11 +1334,15 @@ describe("reversals", () => {
         }
       }
     }
-    for (const description of ["Redemption Transmission Out - Reversed", "Bonus Reversal", "Creation of units - Segregated Portfolio-Reversed"]) {
+    for (const [description, message] of [
+      ["Redemption Transmission Out - Reversed", noTransmission.replace("transmission in", "transmission out")],
+      ["Bonus Reversal", movement],
+      ["Creation of units - Segregated Portfolio-Reversed", movement],
+    ]) {
       const undone = { ...putBack, description };
       const mapping = map(statement(scheme("A", [extinguished, undone], { open: "171.447" })));
       assert.deepEqual(mapping.transactions.map((t) => t.rows), [[extinguished]], description);
-      assert.deepEqual(mapping.warnings.filter((w) => w.leftOut).map((w) => w.message), [movement], description);
+      assert.deepEqual(mapping.warnings.filter((w) => w.leftOut).map((w) => w.message), [message], description);
     }
   });
 
@@ -2459,6 +2469,52 @@ describe("segregated portfolios", () => {
       assert.equal(cmp(held, dec(s.close)), 0, s.scheme);
     }
   });
+
+  test("a reversal of a credit is matched with the one earlier credit of its opposite units, both without a payment", () => {
+    // #426: casparser 1.5.0 types the reversal of a credit as a reversal.
+    const undo = (units = "-100.000", extra = {}) =>
+      tx("2024-03-01", "REVERSAL", null, units, null, { description: "Creation of units - Segregated Portfolio-Reversed", ...extra });
+    const PAIR = "This credit of segregated units has the opposite units to the reversal, and neither has a payment, so neither row is imported. Check in the PDF that the reversal undoes this credit. It may undo a credit on an earlier statement.";
+    const CLEANUP = "Check the PDF for a partial or combined reversal or a credit on an earlier statement. When you have the affected units in Wealthfolio, lower them in the Activities grid, keeping their dates and ₹0 amounts, or delete a credit the reversal undoes in full. The Buy form needs a positive price. A deleted credit can be offered again when you import another statement that lists it.";
+    for (const [given, undone] of [[null, null], ["0.00", null], [null, "-0.00"]]) {
+      const mapping = map(pair([bought], [credit("100.000", { amount: given }), undo("-100.000", { amount: undone })]));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[bought]]);
+      assert.deepEqual(messages(mapping), [[SEGREGATED, ["SEGREGATION", "REVERSAL"], true, PAIR]]);
+      assert.deepEqual(mapping.outcomes.map((o) => o.leftOut?.kind), [undefined, "reversal", "reversal"]);
+    }
+    // Wealthfolio has the credit's ₹0 purchase from an earlier import, by its ID or its values.
+    const [saved] = rowsOf(map(pair([], [credit()])));
+    for (const rows of [[saved], [{ ...saved, sourceRecordId: undefined }]]) {
+      const existing = rows.map((row, i) => ({ ...row, id: `saved-${i}`, assetId: row.symbol, sourceRecordId: row.sourceRecordId && `${RECORD_PREFIX}${row.sourceRecordId}` }));
+      const { has, hasRecord } = indexActivities(existing, new Map([["INF-S", fundRef("INF-S", "XBOM")]]));
+      const found = map(pair([bought], [credit(), undo()]), { alreadyImported: has, hasRecord });
+      assert.deepEqual(messages(found).map(([, , , m]) => m), [
+        `${PAIR} Wealthfolio has a possible match for this credit's purchase at ₹0. Delete it only after confirming the fund and checking that it came from an earlier import of this credit.`,
+      ]);
+    }
+    // A partial reversal, or none to match, leaves the credit in.
+    const partial = map(pair([bought], [credit(), undo("-40.000")]));
+    assert.deepEqual(partial.transactions.map((t) => t.rows), [[bought], [credit()]]);
+    assert.deepEqual(messages(partial).filter(([, , out]) => out).map(([, , , m]) => m), [
+      `No earlier credit of segregated units has the opposite units, so this reversal isn't imported. It may undo units credited in this statement (100.000 units on 16 Feb 2024 (“Creation of units - Segregated Portfolio”)). ${CLEANUP}`,
+    ]);
+    const twice = map(pair([bought], [credit(), credit("100.000", { date: "2024-02-20" }), undo()]));
+    assert.equal(twice.transactions.length, 3);
+    assert.match(messages(twice).find(([, rows]) => rows[0] === "REVERSAL")[3], /^More than one credit of segregated units has the opposite units \(100\.000 units on 16 Feb 2024/);
+    // A reversal with an amount or a charge, a credit with a charge, or an earlier reversal of the opposite units, isn't matched.
+    assert.match(messages(map(pair([bought], [credit(), undo("-100.000", { amount: "-5.00" })]))).at(-1)[3],
+      /^This reversal of segregated units lists -₹5, which reversing units credited without a payment doesn't have/);
+    const stt = charge("2024-03-01", "STT_TAX", "0.01");
+    assert.match(messages(map(pair([bought], [credit(), undo(), stt]))).at(-1)[3], /^This reversal of segregated units has STT on its day/);
+    const stamp = charge("2024-02-16", "STAMP_DUTY_TAX", "0.01");
+    assert.equal(messages(map(pair([bought], [credit(), stamp, undo()]))).at(-1)[3],
+      "The credit of segregated units on 16 Feb 2024 (“Creation of units - Segregated Portfolio”) has opposite units but isn't imported, so this reversal isn't either. Check both rows against the PDF.");
+    const restored = undo("100.000", { date: "2024-02-20", description: "Reversal" });
+    assert.match(messages(map(pair([bought], [credit(), restored, undo()]))).at(-1)[3], /^An earlier reversal, on 20 Feb 2024 \(“Reversal”\), has opposite units and no amount either/);
+    // A sale that names the segregated portfolio keeps its own route.
+    const sold = undo("-50.000", { description: "Redemption - Segregated Portfolio - Reversal" });
+    assert.equal(messages(map(pair([bought], [credit(), sold]))).at(-1)[3], "This reversal of a unit movement isn't imported. Check both rows against the PDF.");
+  });
 });
 
 test("rows #1 leaves for later are warnings; event-only rows are skipped", () => {
@@ -2792,18 +2848,287 @@ describe("bonus allotments", () => {
   });
 });
 
-test("transmission rows are left out with their own warnings", () => {
-  const rows = [
-    tx("2024-02-10", "TRANSMISSION_IN", "500.00", "50.000", "10.0000", { description: "Purchase Transmission In" }),
-    tx("2024-03-10", "TRANSMISSION_OUT", "-500.00", "-50.000", "10.0000", { description: "Transmission Out" }),
-  ];
-  const mapping = map(statement(scheme("A", rows)));
-  const reasons = [
-    "Units received by transmission aren't imported yet.",
-    "Units passed on by transmission aren't imported yet.",
-  ];
-  assert.deepEqual(summary(mapping), { rows: [], warnings: reasons });
-  assert.deepEqual(mapping.outcomes.map(({ leftOut }) => leftOut), reasons.map((reason) => ({ kind: "row", reason })));
+describe("transmission", () => {
+  // #426: CAMS wordings from casparser's tests and issues; the folios are made up.
+  const PREVIOUS = "44444444 / 11";
+  const HEIR = "55555555";
+  const received = (extra = {}) => tx("2024-02-10", "TRANSMISSION_IN", "5000.00", "500.000", "10.0000", {
+    description: "Purchase Transmission In From F. No. 44444444 On 10/02/2024", ...extra,
+  });
+  const passed = (extra = {}) => tx("2024-02-10", "TRANSMISSION_OUT", "-5000.00", "-500.000", "10.0000", { description: "Transmission Out", ...extra });
+  const bought = tx("2023-05-08", "PURCHASE", "4000.00", "500.000", "8.0000");
+  const folio = (number, ...schemes) => ({ folio: number, amc: "Made-up Mutual Fund", name: null, PAN: null, KYC: null, PANKYC: null, schemes });
+  const twoFolios = (out, into, outExtra = {}, inExtra = {}) => ({
+    ...statement(),
+    folios: [folio(PREVIOUS, scheme("A", out, outExtra)), folio(HEIR, scheme("A", into, inExtra))],
+  });
+  const banked = (f, s) => ({ ...input().target(f, s), bankAccountId: "bank-1" });
+  const opening = (f, s) => ({ ...input().target(f, s), openingCovered: false });
+  const messages = (mapping) => mapping.warnings.map((w) => [w.folio, w.leftOut, w.message]);
+  const indexed = (rows) => {
+    const funds = new Map(rows.filter((row) => row.symbol).map((row) => [row.symbol, fundRef(row.symbol, row.exchangeMic)]));
+    const existing = rows.map((row, i) => ({ ...row, id: `saved-${i}`, assetId: row.symbol || null, sourceRecordId: row.sourceRecordId && `${RECORD_PREFIX}${row.sourceRecordId}` }));
+    const { has, hasRecord } = indexActivities(existing, funds);
+    return { alreadyImported: has, hasRecord };
+  };
+  const RECEIVED =
+    "Units received by transmission, imported at NAV 10.0000, their value on the day, as a stand-in cost: Wealthfolio counts their cost and holding period from that day. For tax, they keep the previous holder's cost and purchase dates, which the statement doesn't show. If Wealthfolio has the previous holder's units in another account, add a transfer out of these units there on this day and link it with this transfer in using Link transfer…, so the units keep the costs and purchase dates Wealthfolio has for them.";
+  const IN_BY_HAND =
+    "To add it by hand, choose Add Activity in Wealthfolio, then Transfer and Securities: either an external transfer in of these units on this day, with a cost basis per unit such as that day's NAV, or, if Wealthfolio has the previous holder's units in another account, a transfer of these units from that account, which keeps the costs and purchase dates Wealthfolio has for them.";
+  const OUT_BY_HAND =
+    "To add it by hand, choose Add Activity in Wealthfolio, then Transfer and Securities: an external transfer out of these units on this day. They leave at the cost Wealthfolio has for them.";
+  const LINKED =
+    "A transmission to folio 55555555: Wealthfolio links this transfer out with that folio's transfer in, so the units keep the costs and purchase dates Wealthfolio has for them here.";
+  const RIVAL =
+    "Wealthfolio's import could link this transmission with another transmission the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Enter these transmissions in Wealthfolio by hand.";
+  const LINKED_DELETE = "If that transfer is linked with one in another account, deleting either deletes both, so check both folios against the PDF first.";
+
+  test("units received on their own are an external transfer in at the day's NAV, with no cash, and a stand-in note", () => {
+    for (const target of [undefined, banked]) {
+      const mapping = map(statement(scheme("A", [received()])), target && { target });
+      const [t] = mapping.transactions;
+      assert.deepEqual(
+        [t.rows, t.activity.activityType, t.activity.date, t.activity.symbol, t.activity.quantity, t.activity.unitPrice, t.activity.isExternal, t.cash, t.bank],
+        [[received()], "TRANSFER_IN", "2024-02-10", "INF-A", "500.000", "10.0000", true, undefined, undefined],
+      );
+      assert.deepEqual(messages(mapping), [["F1", false, RECEIVED]]);
+      assert.deepEqual(t.activity.metadata.casparserType, "TRANSMISSION_IN");
+    }
+  });
+
+  test("units passed on on their own are an external transfer out at the day's NAV, with no cash", () => {
+    const mapping = map(statement(scheme("A", [bought, passed()])), { target: banked });
+    assert.deepEqual(
+      mapping.transactions.map(({ activity: a, cash }) => [a.activityType, a.quantity, a.unitPrice, a.isExternal ?? "", cash?.activityType ?? ""]),
+      [["BUY", "500.000", "8.0000", "", "TRANSFER_IN"], ["TRANSFER_OUT", "500.000", "10.0000", true, ""]],
+    );
+    assert.deepEqual(mapping.warnings, []);
+  });
+
+  test("a printed amount off units × NAV, or with the other sign, is a caveat; a blank one isn't", () => {
+    for (const [amount, caveat] of [
+      ["5100.00", "The statement's ₹5,100 differs from 500.000 units × NAV 10.0000 by more than the units' rounding. It's imported at NAV 10.0000."],
+      ["-5000.00", "The statement's -₹5,000 has the opposite sign to its units. It's imported at NAV 10.0000."],
+      ["5000.01", undefined],
+      [null, undefined],
+      ["0", "The statement's ₹0 differs from 500.000 units × NAV 10.0000 by more than the units' rounding. It's imported at NAV 10.0000."],
+    ]) {
+      const mapping = map(statement(scheme("A", [received({ amount })])));
+      assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["TRANSFER_IN"], String(amount));
+      assert.deepEqual(messages(mapping), [["F1", false, caveat ? `${RECEIVED} ${caveat}` : RECEIVED]], String(amount));
+    }
+    const outward = map(statement(scheme("A", [bought, passed({ amount: "5000.00" })])));
+    assert.deepEqual(messages(outward), [["F1", false, "The statement's ₹5,000 has the opposite sign to its units. It's imported at NAV 10.0000."]]);
+  });
+
+  test("without a NAV, or with a charge on its day, a transmission is left out and the warning says how to add it by hand", () => {
+    for (const nav of [null, "0"]) {
+      const into = map(statement(scheme("A", [received({ nav, amount: null })])));
+      assert.deepEqual(into.transactions, []);
+      assert.deepEqual(messages(into), [["F1", true, `This transmission has no NAV, so its value on the day isn't known and it isn't imported. ${IN_BY_HAND}`]]);
+      const out = map(statement(scheme("A", [bought, passed({ nav, amount: null })])));
+      assert.deepEqual(out.transactions.map((t) => t.rows), [[bought]]);
+      assert.deepEqual(messages(out), [["F1", true, `This transmission has no NAV, so its value on the day isn't known and it isn't imported. ${OUT_BY_HAND}`]]);
+    }
+    for (const [row, fee, name] of [[received(), "STAMP_DUTY_TAX", "stamp duty"], [passed(), "STT_TAX", "STT"], [passed(), "TDS_TAX", "TDS"]]) {
+      const levied = charge(row.date, fee, "0.25");
+      const mapping = map(statement(scheme("A", row === received() ? [row, levied] : [bought, row, levied])));
+      assert.ok(!mapping.transactions.some((t) => t.activity.activityType.startsWith("TRANSFER_")), name);
+      assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [
+        [[row, levied], `This transmission has ${name} on its day, which a transfer can't carry without a cash movement the statement doesn't show, so it isn't imported.`],
+      ]);
+    }
+    const wrongSign = map(statement(scheme("A", [received({ units: "-500.000" })])));
+    assert.deepEqual(messages(wrongSign), [["F1", true, "This row has no units, or units with the wrong sign."]]);
+  });
+
+  test("both sides in different accounts are one transfer, which Wealthfolio links, by either side's folio", () => {
+    for (const [out, into] of [
+      [passed(), received()],
+      [passed({ description: "Transmission To F.No.55555555" }), received({ description: "Transmission In" })],
+      [passed(), received({ description: "Transmission From Folio Number - 44444444 - MADE-UP NAME" })],
+      [passed(), received({ description: "Transmission In - Folio No: 44444444" })],
+    ]) {
+      const mapping = map(twoFolios([bought, out], [into]));
+      const transfer = mapping.transactions.find((t) => t.receiving);
+      assert.ok(transfer, into.description);
+      assert.deepEqual([transfer.folio, transfer.rows, transfer.receiving.folio, transfer.receiving.rows], [PREVIOUS, [out], HEIR, [into]]);
+      assert.deepEqual(
+        [transfer.activity, transfer.receiving.activity].map((a) => [a.activityType, a.accountId, a.quantity, a.unitPrice, a.isExternal]),
+        [["TRANSFER_OUT", `account-${PREVIOUS}`, "500.000", "10.0000", undefined], ["TRANSFER_IN", `account-${HEIR}`, "500.000", "10.0000", undefined]],
+      );
+      assert.deepEqual(messages(mapping), [[PREVIOUS, false, LINKED]]);
+    }
+  });
+
+  test("a transmission pairs only with a transmission, but Wealthfolio could link it with a gift, so both stay out", () => {
+    const giftIn = tx("2024-02-10", "GIFT_IN", "5000.00", "500.000", "10.0000", { description: "Gifting of units - From Folio No.44444444", gift_folio: "44444444" });
+    const mapping = map(twoFolios([bought, passed()], [giftIn]));
+    assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY"]);
+    assert.deepEqual(messages(mapping), [
+      [PREVIOUS, true, "Wealthfolio's import could link this transmission with a gift the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Enter these transfers in Wealthfolio by hand."],
+      [HEIR, true, "Wealthfolio's import could link this gift with a transmission the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Enter these transfers in Wealthfolio by hand."],
+    ]);
+  });
+
+  test("sides that name no folio, or another one, aren't paired, and stay out when Wealthfolio could link them", () => {
+    for (const [out, into] of [
+      [passed(), received({ description: "Transmission In" })],
+      [passed(), received({ description: "Transmission In From F. No. 99999999" })],
+    ]) {
+      const mapping = map(twoFolios([bought, out], [into]));
+      assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY"], into.description);
+      assert.deepEqual(messages(mapping), [[PREVIOUS, true, RIVAL], [HEIR, true, RIVAL]], into.description);
+    }
+    // A named side with other units is misread.
+    const misread = map(twoFolios([bought, passed()], [received({ units: "499.000", amount: "4990.00" })]));
+    assert.deepEqual(messages(misread).map(([f, out, m]) => [f, out, m.split(",")[0]]), [
+      [PREVIOUS, true, "This transmission and its other side"],
+      [HEIR, true, "This transmission and its other side"],
+    ]);
+  });
+
+  test("both sides in one account are left out, and a side left out by the user leaves the other on its own", () => {
+    const oneAccount = map(twoFolios([bought, passed()], [received()]), { target: (f, s) => ({ ...input().target(f, s), accountId: "account-1" }) });
+    assert.deepEqual(oneAccount.transactions.map((t) => t.activity.activityType), ["BUY"]);
+    const same = "Both sides of this transmission go to the same Wealthfolio account, so its units stay there and neither side is imported.";
+    assert.deepEqual(messages(oneAccount), [[PREVIOUS, true, same], [HEIR, true, same]]);
+    // The heir who doesn't track the previous holder's folio: the units received are a transmission on their own.
+    const heirOnly = map(twoFolios([bought, passed()], [received()]), { target: (f, s) => (f.folio === PREVIOUS ? undefined : input().target(f, s)) });
+    assert.deepEqual(heirOnly.transactions.map((t) => [t.activity.activityType, t.activity.isExternal]), [["TRANSFER_IN", true]]);
+    assert.deepEqual(messages(heirOnly).slice(1), [[HEIR, false, RECEIVED]]);
+    // A side that can't be imported takes the other with it.
+    const stamped = map(twoFolios([bought, passed()], [received(), charge("2024-02-10", "STAMP_DUTY_TAX", "0.25")]));
+    assert.deepEqual(stamped.transactions.map((t) => t.activity.activityType), ["BUY"]);
+    assert.deepEqual(messages(stamped)[0], [PREVIOUS, true, "The other side of this transmission can't be imported, so neither side is."]);
+  });
+
+  test("a transmission is matched with the reversal that undoes it, and its other side is left out too", () => {
+    const PAIR = (what) => `This ${what} has the opposite units and amount to the reversal, so neither row is imported. Check in the PDF that the reversal undoes this ${what}. It may undo one on an earlier statement.`;
+    const undoIn = (extra = {}) => tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal", ...extra });
+    const undoOut = (extra = {}) => tx("2024-02-20", "REVERSAL", "5000.00", "500.000", "10.0000", { description: "Transmission Out - Reversed", ...extra });
+    for (const [rows, what] of [
+      [[received(), undoIn()], "transmission in"],
+      [[received(), undoIn({ description: "Purchase Transmission In-Reversed" })], "transmission in"],
+      [[received({ amount: null, nav: null }), undoIn({ amount: null, nav: null })], "transmission in"],
+      [[received({ amount: "0" }), undoIn({ amount: null })], "transmission in"],
+      [[bought, passed(), undoOut()], "transmission out"],
+    ]) {
+      const mapping = map(statement(scheme("A", rows)));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), rows[0] === bought ? [[bought]] : [], what);
+      assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [[rows.slice(-2), PAIR(what)]], what);
+      assert.deepEqual(mapping.outcomes.slice(-2).map((o) => o.leftOut.kind), ["reversal", "reversal"]);
+    }
+    // Wealthfolio has the transfer from an earlier import.
+    const [saved] = rowsOf(map(statement(scheme("A", [received()]))));
+    for (const rows of [[saved], [{ ...saved, sourceRecordId: undefined }]]) {
+      const found = map(statement(scheme("A", [received(), undoIn()])), indexed(rows));
+      assert.deepEqual(summary(found).warnings, [
+        `${PAIR("transmission in")} Wealthfolio has a possible match for this transmission's transfer. Delete it only after confirming the fund and checking that it came from an earlier import of this transmission. ${LINKED_DELETE}`,
+      ]);
+    }
+    // The other side, in another folio, is held with it.
+    const both = map(twoFolios([bought, passed()], [received(), undoIn()]));
+    assert.deepEqual(both.transactions.map((t) => t.rows), [[bought]]);
+    assert.deepEqual(messages(both), [
+      [PREVIOUS, true, "A reversal undoes the other side of this transmission, in folio 55555555, so neither side is imported. Check both folios against the PDF. If Wealthfolio has this transmission as a linked transfer, deleting either side deletes both."],
+      [HEIR, true, PAIR("transmission in")],
+    ]);
+    assert.deepEqual(both.outcomes.map((o) => o.leftOut?.kind), [undefined, "row", "reversal", "reversal"]);
+  });
+
+  test("a transmission reversal with no single match, another direction or a charge is left out and says why", () => {
+    const undoIn = (extra = {}) => tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal", ...extra });
+    const held = (mapping) => mapping.warnings.filter((w) => w.leftOut).map((w) => [w.rows, w.message]);
+    const CLEANUP = `Check the PDF for a partial or combined reversal or a transmission on an earlier statement. When Wealthfolio has the transfer it undoes, correct or delete that transfer there. ${LINKED_DELETE}`;
+    const partial = map(statement(scheme("A", [received(), undoIn({ units: "-200.000", amount: "-2000.00" })])));
+    assert.deepEqual(partial.transactions.map((t) => t.rows), [[received()]]);
+    assert.deepEqual(held(partial).map(([, m]) => m), [
+      `No earlier transmission in has the opposite units and amount, so this reversal isn't imported. It may undo units received by transmission in this statement (500.000 units on 10 Feb 2024 (“Purchase Transmission In From F. No. 44444444 On 10/02/2024”)). ${CLEANUP}`,
+    ]);
+    const again = received({ date: "2024-02-12" });
+    const twice = map(statement(scheme("A", [received(), again, undoIn()])));
+    assert.deepEqual(twice.transactions.map((t) => t.rows), [[received()], [again]]);
+    assert.match(held(twice)[0][1], /^More than one transmission in has the opposite units and amount \(500\.000 units on 10 Feb 2024/);
+    const second = undoIn({ date: "2024-02-25" });
+    const claimed = map(statement(scheme("A", [received(), undoIn(), second])));
+    assert.deepEqual(claimed.transactions, []);
+    assert.match(held(claimed)[0][1], /The later reversal on 25 Feb 2024 \(“Transmission In Reversal”\) also matches this transmission in and isn't imported\.$/);
+    assert.match(held(claimed)[1][1], /^The transmission in on 10 Feb 2024 .* has opposite units and amount, but the earlier reversal on 20 Feb 2024 \(“Transmission In Reversal”\) is matched with it, so this reversal isn't imported\./);
+    // Units that move the way the transmission it names did.
+    const sameWay = map(statement(scheme("A", [received(), undoIn({ units: "500.000", amount: "5000.00" })])));
+    assert.deepEqual(sameWay.transactions.map((t) => t.rows), [[received()]]);
+    assert.deepEqual(held(sameWay).map(([, m]) => m), [
+      "The units on this row move in the same direction as the transmission in it names, so the reversal isn't imported. Check whether it undoes an earlier reversal, and reconcile the fund's units in Wealthfolio using the PDF.",
+    ]);
+    // A charge on the reversal's day, or on the transmission's, keeps them apart.
+    const stt = charge("2024-02-20", "STT_TAX", "0.01");
+    assert.match(held(map(statement(scheme("A", [received(), undoIn(), stt]))))[0][1], /^This reversal of a transmission in has STT on its day/);
+    const stamp = charge("2024-02-10", "STAMP_DUTY_TAX", "0.25");
+    assert.deepEqual(held(map(statement(scheme("A", [received(), stamp, undoIn()])))).map(([, m]) => m).at(-1),
+      "The transmission in on 10 Feb 2024 (“Purchase Transmission In From F. No. 44444444 On 10/02/2024”) has opposite units and amount but isn't imported, so this reversal isn't either. Check both rows against the PDF.");
+    // An earlier reversal with the opposite figures blocks it.
+    const restore = undoIn({ date: "2024-02-15", units: "500.000", amount: "5000.00", description: "Transmission In Reversal - Reversed" });
+    assert.match(held(map(statement(scheme("A", [received(), restore, undoIn()])))).at(-1)[1], /^An earlier reversal, on 15 Feb 2024 .* has opposite units and amount, so this row isn't imported\./);
+  });
+
+  test("each transmission has an ID of its own, the same whether its amount is printed or blank", () => {
+    const ids = (mapping) => mapping.transactions.map((t) => t.activity.sourceRecordId);
+    const [printed] = ids(map(statement(scheme("A", [received()]))));
+    assert.deepEqual(ids(map(statement(scheme("A", [received({ amount: null })])))), [printed]);
+    // Equal transmissions of a day each have their own, in the statement's order.
+    const twice = ids(map(statement(scheme("A", [received(), received()]))));
+    assert.equal(twice[0], printed);
+    assert.notEqual(twice[1], printed);
+    // Not the ID earlier versions gave the row when they imported it as a purchase.
+    const [legacy] = ids(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));
+    assert.notEqual(printed, legacy);
+  });
+
+  test("a transmission an earlier version imported as a trade is left out, saying how to reconcile it", () => {
+    const action = (as, after) => `Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.`;
+    const reread = ", and read the statement again to import the transmission as a transfer";
+    const HELD = "Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported.";
+    for (const [row, type, as, rows] of [
+      [received(), "PURCHASE", "purchase", []],
+      [passed(), "REDEMPTION", "sale", [bought]],
+    ]) {
+      // As releases up to 3.4.1 imported it: casparser 1.4.1's trade, with a transfer to or from the bank account.
+      const legacy = rowsOf(map(statement(scheme("A", [...rows, { ...row, type }])), { target: banked })).slice(rows.length ? 3 : 0);
+      assert.deepEqual(legacy.map((r) => r.activityType), type === "PURCHASE" ? ["BUY", "TRANSFER_IN", "TRANSFER_OUT"] : ["SELL", "TRANSFER_OUT", "TRANSFER_IN"]);
+      const saved = `A saved Wealthfolio row may be the ${as} or cash from an earlier import of this transmission, which earlier versions of the add-on read as a ${as}. ${action(as, reread)}`;
+      const matching = `Wealthfolio has a ${as} matching this transmission, perhaps from an earlier import that read it as a ${as}. ${action(as, reread)}`;
+      for (const [found, note] of [
+        [legacy, saved],
+        // Its cash alone is a lead too, by its ID.
+        [legacy.slice(1), saved],
+        [legacy.slice(2), saved],
+        // Imported before the IDs: the trade, not cash alone.
+        [legacy.map(({ sourceRecordId, ...r }) => r), matching],
+        [legacy.slice(1).map(({ sourceRecordId, ...r }) => r), undefined],
+        [[], undefined],
+      ]) {
+        const mapping = map(statement(scheme("A", [...rows, row])), { target: banked, ...indexed(found) });
+        const moved = mapping.transactions.filter((t) => t.activity.activityType.startsWith("TRANSFER_"));
+        assert.equal(moved.length, note ? 0 : 1, `${type} ${found.length}`);
+        if (note) assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.leftOut, w.message]), [[[row], true, `${HELD} ${note}`]]);
+        // A fund left out whole gives the note alone.
+        const whole = map(statement(scheme("A", [...rows, row], { open: "5.000" })), { target: (f, s) => ({ ...opening(f, s), bankAccountId: "bank-1" }), ...indexed(found) });
+        assert.deepEqual(whole.warnings.slice(1).map((w) => [w.rows, w.message]), note ? [[[row], note]] : [], `${type} ${found.length}`);
+      }
+    }
+    // A reversed transmission's pair says so, with what to delete.
+    const undo = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
+    const legacy = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));
+    const pair = map(statement(scheme("A", [received(), undo])), indexed(legacy));
+    assert.deepEqual(summary(pair).warnings, [
+      "This transmission in has the opposite units and amount to the reversal, so neither row is imported. Check in the PDF that the reversal undoes this transmission in. It may undo one on an earlier statement. " +
+        `A saved Wealthfolio row may be the purchase or cash from an earlier import of this transmission, which earlier versions of the add-on read as a purchase. ${action("purchase", ": the reversal undoes the transmission")}`,
+    ]);
+    // A transmission without a payment's figures was never imported as a trade.
+    const blank = map(statement(scheme("A", [received({ amount: null })])), indexed(rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))))));
+    assert.deepEqual(blank.transactions.map((t) => t.activity.activityType), ["TRANSFER_IN"]);
+  });
 });
 
 test("a retyped credit does not compete with a redemption for STT on the same day", () => {

@@ -102,6 +102,13 @@ test("the transactions in a statement count each part only when it isn't zero, o
   assert.deepEqual(parts({ leftOut: pairs(["SWITCH_IN", "REVERSAL"]) }), ["2 left out: a switch and a reversal that may undo it"]);
   assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT", "REVERSAL"], ["SWITCH_IN", "REVERSAL"]) }), ["4 left out: 2 switches and reversals that may undo them"]);
   assert.deepEqual(parts({ leftOut: pairs(["BONUS", "REVERSAL"]) }), ["2 left out: a bonus allotment and a reversal that may undo it"]);
+  // #426: a credit of segregated units, and a transmission either way, with the reversal matched with it.
+  assert.deepEqual(parts({ leftOut: pairs(["SEGREGATION", "REVERSAL"]) }), ["2 left out: a credit of segregated units and a reversal that may undo it"]);
+  assert.deepEqual(parts({ leftOut: pairs(["TRANSMISSION_IN", "REVERSAL"]) }), ["2 left out: a transmission and a reversal that may undo it"]);
+  assert.deepEqual(
+    parts({ leftOut: [...pairs(["TRANSMISSION_IN", "REVERSAL"], ["TRANSMISSION_OUT", "REVERSAL"], ["SEGREGATION", "REVERSAL"], ["SEGREGATION", "REVERSAL"]), { kind: "row", reason: "x", row: { row: { type: "TRANSMISSION_OUT" } } }] }),
+    ["9 left out: 2 credits of segregated units and reversals that may undo them and 2 transmissions and reversals that may undo them, and 1 more listed under “Not included”"],
+  );
   assert.deepEqual(
     parts({ leftOut: pairs(["BONUS", "REVERSAL"], ["PURCHASE", "REVERSAL"], ["BONUS", "REVERSAL"]) }),
     ["6 left out: a purchase and a reversal that may undo it and 2 bonus allotments and reversals that may undo them"],
