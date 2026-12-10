@@ -253,8 +253,8 @@ casparser 1.4.1 read as trades and now reads as bonus units, transmission or rev
 allotment without a payment, which no earlier version imported, has an ID of its own that reads a
 blank amount and ₹0 alike: its folio number, date and units, numbered when such allotments repeat. A
 transmission, which earlier versions could import only as a trade, also has an ID of its own, the
-same whether the statement prints its amount or not: its folio number, date and units, numbered when
-such transmissions repeat. The fund
+same whether the statement prints its amount or not: its folio number, date, units and confirmed
+fund, numbered when such transmissions repeat. The fund
 isn't part of it, since one statement can omit a fund's ISIN or print another
 registrar code than another, and neither is the fund house, whose name changes when it's renamed.
 Two funds' equal rows in one folio, or two fund houses' folios with the same number and equal rows,
@@ -477,8 +477,10 @@ Wealthfolio links a transfer in and a transfer out of the same day, symbol and v
 together in two accounts, whatever else they say. So the import leaves out a gift that could be
 linked with any gift but its own other side, both sides when one can't be imported or their units
 or NAV don't match, and a pair Wealthfolio has only one side of, or both sides but not linked to
-each other. It also leaves out a gift with stamp duty or another charge on its day, which a transfer
-can't carry, and one with no NAV. If Wealthfolio has a transfer, purchase or sale of the same units
+each other. It also leaves out a gift with stamp duty or another charge attached, which a transfer
+can't carry, and one with no NAV. When more than one gift between the same two folios on a day has
+the same units and NAV, the add-on can't tell which are each other's sides and leaves them all out,
+in one account too. If Wealthfolio has a transfer, purchase or sale of the same units
 in the same account and fund on that day at another price or with a comment, such as one entered by
 hand, the import leaves the gift out and names it. For both sides in one account it says when
 Wealthfolio has such a row, which changed the units' cost and purchase dates.
@@ -510,10 +512,12 @@ transmission the way it imports a gift, as a transfer of the units at that day's
 
 A printed amount further from units × NAV than the units' rounding, or with the other sign, is noted
 in **See every transaction**. The import leaves out a transmission with no NAV and one with stamp
-duty, STT or TDS on its day. It also leaves out one that Wealthfolio's import could link with
-another gift or transmission the other way, one whose other side can't be imported, and one that
-Wealthfolio may have already, entered by hand as a transfer or trade of these units on that day, and
-names that activity. To add a transmission by hand, choose **Add Activity**, then **Transfer** and
+duty, STT or TDS attached. It also leaves out one that Wealthfolio's import could link with another
+gift or transmission the other way that can be imported, one whose other side can't be imported,
+and equal ones between the same two folios that can't be told apart. A transfer in Wealthfolio
+equal to the import's row counts as imported before. One of these units on that day at another
+price or with a comment, or a purchase or sale of them, entered by hand, leaves the transmission out,
+and the warning names it. To add a transmission by hand, choose **Add Activity**, then **Transfer** and
 **Securities**. Enter units received as an external transfer in, with a cost basis per unit such as
 that day's NAV, or as a transfer from the previous holder's account if Wealthfolio tracks it. Enter
 units passed on as an external transfer out; Wealthfolio takes their cost from the holding.
@@ -521,8 +525,9 @@ units passed on as an external transfer out; Wealthfolio takes their cost from t
 Add-on versions through 3.4.1 used casparser 1.4.1, which read a transmission as a purchase or a
 redemption, and could import one with a payment's figures as a purchase or sale with cash. That
 sale counts a gain that didn't happen, and the cash, or a transfer to or from your bank account,
-didn't move. When Wealthfolio has a row saved with that import's ID, or a purchase or sale with the
-transmission's figures, the import leaves the transmission out. The warning says to check the PDF,
+didn't move. When Wealthfolio has a row saved with that import's ID, a purchase or sale or its cash
+with the transmission's figures, or a purchase or sale of its units that day that the add-on saved
+from a row of this folio naming transmission, the import leaves the transmission out. The warning says to check the PDF,
 delete that trade and its cash only after confirming the fund and that they came from this row, and
 read the statement again to import the transmission as a transfer. Unlink a cash transfer first and
 keep any row from your bank statement.
@@ -575,8 +580,9 @@ Portfolio-Reversed", is matched with one earlier credit of the opposite units in
 section, as a bonus reversal is with an allotment: both without a payment and without a charge on
 their day. When it finds a match, the add-on leaves out both rows and asks you to verify them against
 the PDF, and says when Wealthfolio has the credit's ₹0 purchase from an earlier import. Otherwise it
-leaves out the reversal, naming the credits it may undo. A reversal that names a sale of the
-segregated portfolio's units, or adds units, is left out for you to check.
+leaves out the reversal, naming the credits it may undo. A reversal that names a switch, or adds
+units back and names a sale, follows the ordinary reversal rules above. Any other reversal naming a
+segregated portfolio, such as one that removes units and names a sale, is left out for you to check.
 
 ### Bonus units
 

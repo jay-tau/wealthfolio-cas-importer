@@ -1075,6 +1075,24 @@ describe("transmission", () => {
       /so these 2 transmissions aren't imported\. If that's how these transmissions were entered/);
   });
 
+  test("a purchase an earlier import saved from this transmission's row is found by its description, whatever amount the row printed", () => {
+    // Releases up to 3.4.1 saved the row as a purchase, with the add-on's metadata. This statement
+    // leaves the amount blank, so the row's old ID differs and its figures build no purchase.
+    const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }]))).planned, () => false);
+    const saved = (change = {}) => legacy.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } }, ...change }));
+    const blank = statement(scheme("A", [{ ...received, amount: null }]));
+    const [held] = planMoves(blank, saved()).planned;
+    assert.equal(held.status, "invalid");
+    assert.equal(held.problem,
+      "Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row, as releases up to 3.4.1 read it as a purchase, so it isn't imported. Check the PDF, then delete that purchase and its cash only after confirming the fund and checking that those rows came from this row, and read the statement again to import the transmission as a transfer. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.");
+    assert.deepEqual(importRows([held], () => true), []);
+    // Without that metadata, from another folio's row or one that doesn't name transmission, or on another day, it's another purchase.
+    const other = (metadata) => ({ metadata: { addons: { "cas-importer": { ...legacy[0].metadata, ...metadata } } } });
+    for (const change of [{ metadata: null }, other({ folio: "F2" }), other({ description: "Purchase" }), { date: "2024-02-11T00:00:00+00:00" }]) {
+      assert.deepEqual(statuses(planMoves(blank, saved(change)).planned), ["new"], JSON.stringify(change));
+    }
+  });
+
   test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {
     // As releases up to 3.4.1 imported the row: casparser 1.4.1's purchase, with a transfer from the bank account.
     const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }])), [], "bank-1").planned, () => false);

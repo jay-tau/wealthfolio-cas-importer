@@ -251,6 +251,10 @@ function activityIdentity(a: ActivityDetails, funds: FundRefs) {
   return fund === undefined ? undefined : identity(a.accountId, keyType(a.activityType, a.subtype, groupOf(a)), a.date, fund, a);
 }
 
+/** Wealthfolio deletes both sides of a linked transfer, and the bank's side may be the user's own row. */
+export const REVERSAL_CASH_NOTE =
+  "If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.";
+
 /** Wealthfolio stores an add-on's row IDs behind `addon:<the manifest's id>:`. */
 export const RECORD_PREFIX = "addon:cas-importer:";
 
@@ -333,7 +337,12 @@ const completeEarlier = (t: PlannedTransaction) => t.earlier?.every(
  * The transactions' hand entries and statuses, after both of `planImport`'s passes have matched
  * theirs, so a day's bonus allotments in held funds count towards one entered for them all.
  */
-function settle(planned: PlannedTransaction[], { funds, available, likely }: Matching, availableBeforeHeld: Matching["available"]) {
+function settle(planned: PlannedTransaction[], { existing, funds, timeZone, available, likely }: Matching, availableBeforeHeld: Matching["available"]) {
+  for (const t of planned) {
+    if (t.problem || transferOf(t.transaction) !== "transmission") continue;
+    const trade = t.rows.map((r) => !r.existingId && earlierTrade(r.activity, existing, funds, timeZone)).find(Boolean);
+    if (trade) t.problem = savedAsTrade(trade);
+  }
   // #426: count a fund's pending bonus units by account and day, keeping the two passes' subtotals.
   const unheldAllotments = new Map<string, Dec>();
   const heldAllotments = new Map<string, Dec>();
@@ -589,6 +598,38 @@ export function handEnteredReason({ kind, ids, names }: HandEntry, count = 1) {
     ? "keep the activities, or delete them and any cash that came with them and read the statement again"
     : "keep the activity, or delete it and any cash that came with it and read the statement again";
   return `Wealthfolio has ${names} on this day, perhaps entered by hand, so ${outcome}. If that's how ${subject} ${count > 1 ? "were" : "was"} entered, ${action} to import ${subject} from the statement.`;
+}
+
+/** What the add-on saved with an activity it imported, from version 3.0.0 on. */
+function addonMetadata(a: ActivityDetails) {
+  const addons = (a.metadata as { addons?: Record<string, unknown> } | undefined)?.addons;
+  return addons?.["cas-importer"] as { folio?: unknown; description?: unknown } | undefined;
+}
+
+/**
+ * #426: the purchase or sale that releases up to 3.4.1 may have imported for a transmission's
+ * `activity`, which casparser 1.4.1 read as a trade: one the add-on imported into its account, of its
+ * fund, units and day, from a row of its folio whose description names transmission. Its row ID can
+ * differ from the one `mapStatement` looks for, as when this statement prints the row's amount and
+ * that one didn't.
+ */
+function earlierTrade(activity: ActivityImport, existing: ActivityDetails[], funds: FundRefs, timeZone: string) {
+  const type = activity.activityType === "TRANSFER_IN" ? "BUY" : activity.activityType === "TRANSFER_OUT" ? "SELL" : undefined;
+  if (!type || !activity.symbol?.trim()) return undefined;
+  const fund = fundRef(activity.symbol, activity.exchangeMic);
+  const folio = (activity.metadata as { folio?: string } | undefined)?.folio;
+  return existing.find((a) => {
+    const saved = addonMetadata(a);
+    return a.accountId === activity.accountId && a.activityType === type && !!a.assetId && funds.get(a.assetId) === fund &&
+      entryDays(a, timeZone).includes(day(activity.date)) && amount(a.quantity) === amount(activity.quantity) &&
+      !!recordOf(a) && saved?.folio === folio && typeof saved?.description === "string" && /transmission/i.test(saved.description);
+  });
+}
+
+/** Why a transmission isn't imported when `earlierTrade` found the trade an earlier import saved for it. */
+function savedAsTrade(trade: ActivityDetails) {
+  const as = trade.activityType === "BUY" ? "purchase" : "sale";
+  return `Wealthfolio has ${handEntry([trade], "transmission").names} on this day, which an earlier import saved from this transmission's row, as releases up to 3.4.1 read it as a ${as}, so it isn't imported. Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row, and read the statement again to import the transmission as a transfer. ${REVERSAL_CASH_NOTE}`;
 }
 
 /** Form edits preserve CSV origin but can change its date; untouched imports keep their UTC day. */
