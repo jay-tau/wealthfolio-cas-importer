@@ -534,15 +534,16 @@ the day's pending allotments, or has zero cost.
 
 For a "Bonus Reversal" that takes units away, the add-on looks for one earlier, unpaired bonus
 allotment in the fund's statement section with the opposite units. Both rows must have a blank or
-zero amount and no attached charge. It leaves out both rows and asks you to verify the pair against
-the PDF. It also flags a possible saved match for the allotment. A negative reversal that names a
-sale or has an ineligible exact allotment is left out for manual review.
+zero amount and no attached charge. When it finds a match, it leaves out both rows and asks you to
+verify the pair against the PDF. It also flags any possible saved match it finds for the allotment.
+A negative bonus reversal that names a sale or has an ineligible allotment with the opposite units
+is left out for manual review.
 
-A partial, combined or ambiguous reversal is left out, and its warning names the eligible
-allotments it may undo. Those allotments are still imported. After checking the PDF, lower the
-affected units in Wealthfolio's Activities grid, keeping the dates and ₹0 amounts, or delete a lot
-the reversal undoes in full. A later import can offer a deleted allotment again if the statement
-lists it.
+When a reversal has no unique match, it is left out. The warning can name allotments in the
+statement that the reversal might undo in part or together. Those allotments can still be imported.
+After checking the PDF, lower the affected units in Wealthfolio's Activities grid, keeping the dates
+and ₹0 amounts, or delete a lot the reversal undoes in full. A later import can offer a deleted
+allotment again if the statement lists it.
 
 ## Summary and depository statements
 

@@ -749,12 +749,11 @@ const printed = (amount: string) => `${dec(amount).n < 0n ? "-" : ""}₹${groupe
 const chargeNames = (charges: CasTransaction[]) => [...new Set(charges.map((charge) => CHARGES[charge.type]!.name))].join(" and ");
 
 /**
- * #426: a bonus reversal, with fewer units, is matched with the one earlier bonus allotment of its
- * fund with the opposite units, and both are left out. Neither may have a payment, a blank amount and
- * ₹0 being the same, as casparser's gains report reads them, nor a charge, and an exact lookalike
- * that isn't imported keeps it out too. A partial or combined reversal, one with more than one
- * possible allotment, or one of an allotment on an earlier statement isn't matched: the allotments are
- * imported, and the reversal is left out with a warning that names them.
+ * #426: match a bonus reversal that removes units to a single earlier, unpaired allotment with the
+ * opposite units in the same statement section. Leave out both rows when they match. Both need a
+ * blank or zero amount, as in casparser's gains report, and no attached charge. An earlier opposite
+ * reversal without payment or an ineligible allotment with the opposite units blocks the match.
+ * When no match can be made, leave out the reversal. The warning can name possible allotments.
  */
 function matchBonusReversal(state: Scheme, reversal: Entry) {
   if (reversal.problem) return;
@@ -1047,7 +1046,7 @@ function segregationRows(entry: Entry, target: SchemeTarget): NonNullable<Entry[
 const BONUS_NOTE =
   "A bonus allotment, imported at ₹0 with no cash: for tax, bonus units cost nothing and are held from their allotment.";
 
-/** Why a bonus row isn't imported: an amount or an attached charge can mean it's a paid purchase. */
+/** Reject missing or nonpositive units. A nonzero amount or an attached charge can indicate a paid purchase. */
 function bonusProblem(entry: Entry): string | undefined {
   const { row } = entry;
   if (entry.charges.length) {
@@ -1063,7 +1062,7 @@ function bonusProblem(entry: Entry): string | undefined {
 /**
  * #426: bonus units, allotted without a payment, as a purchase with a zero total: a lot of their own,
  * dated on the allotment, at their cost for tax, so the ₹0 is no stand-in. No cash moves, and there's
- * no unit price, which Wealthfolio would save as the day's NAV of a fund priced by hand.
+ * no unit price, which Wealthfolio can use as the day's quote for a manually priced fund.
  */
 function bonusRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"]> | string {
   const problem = bonusProblem(entry);
