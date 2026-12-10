@@ -443,9 +443,12 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
         (!saved.assetId || funds.get(saved.assetId) !== fundRef(activity.symbol, activity.exchangeMic));
       if (elsewhere) foreign = true;
       const recorded = elsewhere ? undefined : found;
+      // Nor does it take an activity by its values when it's another fund's, or an earlier version
+      // saved it as a trade, as another row may be that activity's.
+      const traded = moved && !found && !settled && !!activity.symbol?.trim() && !!earlierTrade(activity, existing, funds, timeZone);
       const recordedType = recorded && byId.get(recorded)!.activityType;
       const deferCash = activity === transaction.cash && !tradeFound;
-      const match = recorded || settled || deferCash ? undefined : keys.find(({ key }) => available.get(key)?.length);
+      const match = recorded || settled || deferCash || elsewhere || traded ? undefined : keys.find(({ key }) => available.get(key)?.length);
       // Keep untouched imported dates; gifts, transmissions, segregated credits and bonus allotments entered or edited in the form must match their engine day.
       const ids = match && available.get(match.key)!;
       const at = ids?.findIndex((id) => !activity.symbol?.trim() ||

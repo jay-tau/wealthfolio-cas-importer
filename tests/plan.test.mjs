@@ -1145,6 +1145,36 @@ describe("transmission", () => {
     assert.match(t.problem, /^Wealthfolio has a transfer of another fund saved with this transmission's row ID/);
   });
 
+  test("a transmission held for another fund's transfer or an earlier trade takes no other row's activity by its values", () => {
+    // Two folios' equal receipts in one account; the second folio's was entered by hand.
+    const both = (first) => ({ ...statement(), folios: [folio("F1", scheme("A", [first])), folio("F2", scheme("A", [received]))] });
+    const planOne = (data, existing) => {
+      const funds = fundsOf(data);
+      const activities = indexActivities(existing, funds);
+      const mapping = mapStatement(data, {
+        target: (f, s) => ({ ...target(f, s), accountId: "account-1", openingCovered: true }),
+        alreadyImported: activities.has,
+        hasRecord: activities.hasRecord,
+      });
+      return planImport(mapping, existing, check(rowsOf(mapping)), funds);
+    };
+    const [secondRow] = importRows(planOne({ ...statement(), folios: [folio("F2", scheme("A", [received]))] }, []), () => false);
+    const byHand = stored(secondRow);
+    // Fund B's transfer under the first folio's row ID.
+    const otherFund = importRows(planOne({ ...statement(), folios: [folio("F1", scheme("B", [received]))] }, []), () => false).map(storedWithId);
+    const foreign = planOne(both(received), [...otherFund, byHand]);
+    assert.deepEqual(statuses(foreign), ["invalid", "existing"]);
+    assert.match(foreign[0].problem, /^Wealthfolio has a transfer of another fund saved with this transmission's row ID/);
+    assert.equal(foreign[1].rows[0].existingId, byHand.id);
+    // The first folio's row saved by 3.4.1 as a purchase, with its description; this statement leaves the amount blank.
+    const legacy = importRows(planOne({ ...statement(), folios: [folio("F1", scheme("A", [{ ...received, type: "PURCHASE" }]))] }, []), () => false)
+      .map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
+    const traded = planOne(both({ ...received, amount: null }), [...legacy, byHand]);
+    assert.deepEqual(statuses(traded), ["invalid", "existing"]);
+    assert.match(traded[0].problem, /^Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row/);
+    assert.equal(traded[1].rows[0].existingId, byHand.id);
+  });
+
   test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {
     // As releases up to 3.4.1 imported the row: casparser 1.4.1's purchase, with a transfer from the bank account.
     const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }])), [], "bank-1").planned, () => false);

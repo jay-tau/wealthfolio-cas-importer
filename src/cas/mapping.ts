@@ -307,19 +307,24 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
   // transmissions left out for their IDs, link with none.
   const wrongAsset = checkSegregated(schemes);
   checkEqualTransmissions(schemes);
-  matchGifts(schemes);
   const { ids, legacy } = rowIds(schemes);
   /** The ID releases up to 3.4.1 gave the row, which older imports may have saved it with. */
   const legacyId = (entry: Entry) => legacy.get(entry.scheme)![entry.index];
+  // #426: a transmission an earlier version may have imported as a trade is held before transfers are
+  // matched, so it's no rival of another; `withEarlierReversal` adds what to do about it.
+  for (const entry of schemes.flatMap((s) => s.entries)) {
+    const target = entry.scheme.target;
+    if (entry.kind !== "transmission" || entry.problem || entry.scheme.problem || entry.reversedBy || !target) continue;
+    if (typeof rowsFor(entry, entry.kind, target) === "string") continue;
+    if (earlierTransmissionNote(entry, target, legacyId(entry), input)) entry.problem = HELD_FOR_TRADE;
+  }
+  matchGifts(schemes);
   for (const entry of schemes.flatMap((s) => s.entries)) {
     const target = entry.scheme.target;
     if (!entry.kind || entry.problem || entry.scheme.problem || !target) continue;
     const rows = rowsFor(entry, entry.kind, target);
     if (typeof rows === "string") entry.problem = rows;
-    else if (entry.kind === "transmission" && !reversedMove(entry) && earlierTransmissionNote(entry, target, legacyId(entry), input)) {
-      // `withEarlierReversal` adds what to do about it.
-      entry.problem = HELD_FOR_TRADE;
-    } else {
+    else {
       if (entry.kind === "sell" && segregated(entry.scheme)) rows.note = [rows.note, SEGREGATED_PAYOUT].filter(Boolean).join(" ");
       entry.rows = identify(rows, entry, ids.get(entry.scheme)![entry.index]);
     }
@@ -1071,7 +1076,10 @@ function matchGifts(schemes: Scheme[]) {
   const valid = (entry: Entry) =>
     !entry.reversedBy && !entry.scheme.problem && !entry.problem && !entry.charges.length &&
     entry.row.units !== null && dec(entry.row.units).n * (receives(entry) ? 1n : -1n) > 0n;
-  const importable = (entry: Entry) => valid(entry) && (!entry.counterpart || valid(entry.counterpart));
+  // A pair in one account, or confirmed as two assets, is left out whole in `pairGifts`.
+  const pairable = ({ scheme, counterpart }: Entry) =>
+    !counterpart || (scheme.target!.accountId !== counterpart.scheme.target!.accountId && confirmedFund(scheme) === confirmedFund(counterpart.scheme));
+  const importable = (entry: Entry) => valid(entry) && (!entry.counterpart || valid(entry.counterpart)) && pairable(entry);
   // The import compares symbols without exchanges: two accounts, one day, symbol and value.
   const linkable = (a: Entry, b: Entry) => {
     const [x, y] = [giftValue(a), giftValue(b)];
@@ -1219,8 +1227,11 @@ function pairGifts(schemes: Scheme[], fails: (entry: Entry) => boolean, input: M
               : `Both sides of this ${word} go to the same Wealthfolio account, so its units stay there and neither side is imported.`
             : undefined;
     for (const side of [out, into]) {
-      // A reversed pair's other side says so even when it's left out for its own reason too.
-      if (reversed && side !== reversed && side.problem && !side.reversedBy) side.problem = `${side.problem} ${problem}`;
+      // A reversed pair's other side says so even when it's left out for its own reason too; held only
+      // for an earlier trade, the reversal says it, and the trade's note follows.
+      if (reversed && side !== reversed && side.problem && !side.reversedBy) {
+        side.problem = side.problem === HELD_FOR_TRADE ? problem : `${side.problem} ${problem}`;
+      }
       else if (problem && !failed.includes(side)) side.problem = problem;
     }
   }
@@ -1465,7 +1476,8 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
   const { amount } = entry.row;
   // Neither a reversed transmission nor one equal to another is imported, so the plan never looks.
   const equal = !!(entry.equalMoves || entry.counterpart?.equalMoves);
-  const fromRow = (reversedMove(entry) || equal) && savedFromRow(entry, target, input);
+  // Nor is one left out for a reason of its own or its fund's; one that may be imported is the plan's.
+  const fromRow = (reversedMove(entry) || equal || !!entry.problem || !!entry.scheme.problem) && savedFromRow(entry, target, input);
   // Without a payment's figures here, the row may still have printed them when it was imported.
   if ((amount === null || dec(amount).n * (kind === "sell" ? -1n : 1n) <= 0n) && !fromRow) return undefined;
   const { accountId, bankAccountId } = target;

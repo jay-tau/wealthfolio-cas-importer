@@ -3243,6 +3243,20 @@ describe("transmission", () => {
     assert.match(later.warnings.find((w) => w.rows.includes(undoIn)).message, /Wealthfolio has a possible match for this transmission's transfer\./);
   });
 
+  test("agy pass: a pair that can't go in is no rival, and a left-out transmission names a trade found by its description", () => {
+    // A pair whose sides go to one account isn't imported, so it keeps no receipt in another account out.
+    const THIRD = "88888888";
+    const data = { ...twoFolios([bought, passed()], [received()]), folios: [...twoFolios([bought, passed()], [received()]).folios, folio(THIRD, scheme("A", [received({ description: "Transmission In" })]))] };
+    const mapping = map(data, { target: (f, s) => ({ ...input().target(f, s), accountId: f.folio === THIRD ? "account-B" : "account-A" }) });
+    assert.deepEqual(mapping.transactions.map((t) => [t.folio, t.activity.activityType]), [[PREVIOUS, "BUY"], [THIRD, "TRANSFER_IN"]]);
+    // A transmission left out for its own reason, here no NAV, still names a trade saved from a row like it.
+    const asked = [];
+    const unpriced = map(statement(scheme("A", [received({ amount: null, nav: null })])), { savedTrade: (a) => (asked.push(a), true) });
+    assert.equal(asked.length, 1);
+    assert.match(summary(unpriced).warnings[0],
+      /^This transmission has no NAV, .* Wealthfolio has a purchase of these units on this day that an earlier import saved from a transmission row of this folio, perhaps this one, .* correct them by hand, as the add-on leaves this transmission out\./);
+  });
+
   test("a segregated portfolio left out as its main fund's asset links with no transfer", () => {
     const segregated = { scheme: "Made-up Fund - Segregated Portfolio 1 - Direct Plan - Growth" };
     const data = { ...statement(), folios: [folio(PREVIOUS, scheme("M", [bought]), scheme("S", [passed()], segregated)), folio(HEIR, scheme("M", [received({ description: "Transmission In" })]))] };
