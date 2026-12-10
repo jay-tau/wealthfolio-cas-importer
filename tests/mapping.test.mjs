@@ -3176,13 +3176,32 @@ describe("transmission", () => {
     assert.deepEqual(mapping.transactions, []);
     assert.deepEqual(summary(mapping).warnings, [
       "This transmission in has the opposite units and amount to the reversal, so neither row is imported. Check in the PDF that the reversal undoes this transmission in. It may undo one on an earlier statement. " +
-        "Wealthfolio has a purchase of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a purchase. Check the PDF, then delete that purchase and its cash only after confirming the fund and checking that those rows came from this row: the reversal undoes the transmission. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
+        "Wealthfolio has a purchase of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a purchase. Another row of this statement may be matched with that purchase by its row ID, as when this statement prints the transmission's amount otherwise: if Review counts a row with the same units on this day as imported before, deleting the purchase would import that row again, so correct this day's activities by hand instead. Otherwise, check the PDF, then delete that purchase and its cash only after confirming the fund and checking that those rows came from this row: the reversal undoes the transmission. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
     ]);
     assert.deepEqual(asked.map((a) => [a.activityType, a.quantity, a.date, a.symbol]), [["TRANSFER_IN", "500.000", "2024-02-10", "INF-A"]]);
     // A transmission that may be imported is left to the plan, which knows what else is matched with that trade.
     asked.length = 0;
     assert.deepEqual(map(statement(scheme("A", [received({ amount: null })])), { savedTrade }).transactions.map((t) => t.activity.activityType), ["TRANSFER_IN"]);
     assert.deepEqual(asked, []);
+  });
+
+  test("review round 3: equal NAVs, rows already left out, and a reversed side's saved transfer", () => {
+    // Two funds' equal transmissions with the same NAV too keep their IDs, placed by fund, in either order.
+    const ids = (...schemes) => Object.fromEntries(map(statement(...schemes)).transactions.map((t) => [t.scheme, t.activity.sourceRecordId]));
+    const listed = ids(scheme("A", [received()]), scheme("B", [received()]));
+    assert.notEqual(listed.A, listed.B);
+    assert.deepEqual(ids(scheme("B", [received()]), scheme("A", [received()])), listed);
+    // A row left out for folios that don't match keeps no unrelated receipt in another account out.
+    const THIRD = "77777777";
+    const named = received({ description: "Transmission In from Folio No. 99999999" });
+    const data = { ...statement(), folios: [folio(PREVIOUS, scheme("A", [bought, passed()])), folio(HEIR, scheme("A", [named])), folio(THIRD, scheme("A", [received({ description: "Transmission In" })]))] };
+    const mapping = map(data, { target: (f, s) => ({ ...input().target(f, s), accountId: f.folio === THIRD ? "account-B" : "account-A" }) });
+    assert.deepEqual(mapping.transactions.map((t) => [t.folio, t.activity.activityType]), [[PREVIOUS, "BUY"], [THIRD, "TRANSFER_IN"]]);
+    // A reversed side's transfer is found by its ID, though equal other sides can't be told apart.
+    const undoIn = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
+    const [transfer] = rowsOf(map({ ...statement(), folios: [folio(HEIR, scheme("A", [received()]))] }));
+    const later = map(twoFolios([bought, passed(), passed()], [received(), undoIn]), indexed([transfer]));
+    assert.match(later.warnings.find((w) => w.rows.includes(undoIn)).message, /Wealthfolio has a possible match for this transmission's transfer\./);
   });
 
   test("a segregated portfolio left out as its main fund's asset links with no transfer", () => {

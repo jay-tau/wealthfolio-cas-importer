@@ -254,7 +254,7 @@ allotment without a payment, which no earlier version imported, has an ID of its
 blank amount and ₹0 alike: its folio number, date and units, numbered when such allotments repeat. A
 transmission, which earlier versions could import only as a trade, also has an ID of its own, the
 same whether the statement prints its amount or not: its folio number, date, units and NAV, numbered
-when such transmissions repeat. The fund
+by fund as the statement names it, then in order, when such transmissions repeat. The fund
 isn't part of any of these IDs, since one statement can omit a fund's ISIN or print another
 registrar code than another, and neither is the fund house, whose name changes when it's renamed.
 Two funds' equal rows in one folio, or two fund houses' folios with the same number and equal rows,
@@ -517,7 +517,8 @@ in **See every transaction**. The import leaves out a transmission with no NAV a
 duty, STT or TDS attached. It also leaves out one that Wealthfolio's import could link with another
 gift or transmission the other way that can be imported, one whose other side can't be imported,
 equal ones between the same two folios that can't be told apart, and, in one account, two with
-matching figures whose descriptions name folios that don't match. A transfer in Wealthfolio
+matching figures whose descriptions name folios that don't match. A transmission whose row ID
+Wealthfolio has on a transfer of another fund is left out too, to check by hand. A transfer in Wealthfolio
 equal to the import's row counts as imported before. One of these units on that day at another
 price or with a comment, or a purchase or sale of them, entered by hand, leaves the transmission out,
 and the warning names it. To add a transmission by hand, choose **Add Activity**, then **Transfer** and

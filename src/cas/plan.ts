@@ -421,6 +421,9 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
   let position = 0;
   const planned: PlannedTransaction[] = transactions.map((transaction) => {
     let tradeFound = false;
+    // #426: a transmission's ID found on a transfer of another fund.
+    let foreign = false;
+    const moved = transferOf(transaction) === "transmission";
     const plan = (activity: ActivityImport, settled = false): PlannedRow => {
       // A held transaction's rows aren't checked: it isn't imported as it is.
       const result = transaction.held ? undefined : checked[position++];
@@ -429,6 +432,8 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
       // bank's own rows.
       const keys = activity === transaction.cash ? cashIdentities(activity) : [{ key: rowIdentity(activity), type: undefined }];
       const recorded = settled || !activity.sourceRecordId ? undefined : records.get(recordKey(activity.accountId, activity.sourceRecordId))?.shift();
+      const saved = recorded && byId.get(recorded)!;
+      if (moved && saved && activity.symbol?.trim() && (!saved.assetId || funds.get(saved.assetId) !== fundRef(activity.symbol, activity.exchangeMic))) foreign = true;
       const recordedType = recorded && byId.get(recorded)!.activityType;
       const deferCash = activity === transaction.cash && !tradeFound;
       const match = recorded || settled || deferCash ? undefined : keys.find(({ key }) => available.get(key)?.length);
@@ -461,7 +466,7 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
     // the bank account shows, or both rows of a conversion or of a gift between two folios.
     const settled = rows.every((r) => r.existingId);
     if (transaction.bank) rows.push(plan(transaction.bank, settled));
-    return { transaction, rows, status: "new" };
+    return { transaction, rows, status: "new", ...(foreign ? { problem: FOREIGN_TRANSMISSION } : {}) };
   });
 
   // Reserve current trades and their cash before looking for earlier SELL + BUY imports.
@@ -553,6 +558,13 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
   return planned;
 }
 
+/**
+ * #426: a transmission's ID names it by its folio, day, units and NAV, and its place among equal ones
+ * by fund, so a transfer of another fund with it can be an equal transmission of another fund, or this
+ * one imported before its fund was confirmed as another.
+ */
+const FOREIGN_TRANSMISSION =
+  "Wealthfolio has a transfer of another fund saved with this transmission's row ID, perhaps an equal transmission of another fund on this day, or this one imported before you confirmed another fund for it, so it isn't imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.";
 const CHANGED_CONVERSION =
   "Wealthfolio has this conversion from an earlier import, changed since, so it isn't imported again. To import it as the statement has it, delete the conversion in Wealthfolio (deleting either row deletes both) and read the statement again.";
 const PART_OF_EARLIER =

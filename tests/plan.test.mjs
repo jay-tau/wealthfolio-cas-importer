@@ -1123,6 +1123,18 @@ describe("transmission", () => {
     assert.match(t.problem, /^Wealthfolio has one side of this transmission from an earlier import but not the other, .* Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row/);
   });
 
+  test("a transmission whose row ID Wealthfolio has on another fund's transfer isn't counted as imported", () => {
+    const saved = importRows(planMoves(alone).planned, () => false).map(storedWithId);
+    // The same statement row, with another fund confirmed for it.
+    const [t] = planMoves(statement(scheme("A", [received], { rta_code: "B" })), saved).planned;
+    assert.equal(t.status, "invalid");
+    assert.equal(t.problem,
+      "Wealthfolio has a transfer of another fund saved with this transmission's row ID, perhaps an equal transmission of another fund on this day, or this one imported before you confirmed another fund for it, so it isn't imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.");
+    assert.deepEqual(importRows([t], () => true), []);
+    // Its own fund's transfer is this transmission.
+    assert.deepEqual(statuses(planMoves(alone, saved).planned), ["existing"]);
+  });
+
   test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {
     // As releases up to 3.4.1 imported the row: casparser 1.4.1's purchase, with a transfer from the bank account.
     const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }])), [], "bank-1").planned, () => false);
