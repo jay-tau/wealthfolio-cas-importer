@@ -3216,6 +3216,18 @@ describe("transmission", () => {
     const cleanup = map(statement(scheme("A", [received()]), scheme("B", [received()])), indexed(legacyOne));
     assert.match(summary(cleanup).warnings[0],
       /^Another transmission in this folio .* A saved Wealthfolio row may be the purchase or cash from an earlier import of this transmission, .* came from this row, and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out\./);
+    // So is a trade saved for one of a pair whose other side is equal to another, or one found only
+    // by its saved description, as when this statement leaves the amounts blank.
+    const elsewhere = received({ description: "Transmission In From F. No. 12312312" });
+    const legacyOut = rowsOf(map({ ...statement(), folios: [folio(PREVIOUS, scheme("A", [bought, { ...passed(), type: "REDEMPTION" }]))] })).slice(2);
+    const pairOut = map(twoFolios([bought, passed()], [received(), elsewhere]), indexed(legacyOut));
+    assert.match(pairOut.warnings.find((w) => w.folio === PREVIOUS).message,
+      /^Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported\. .* came from this row, and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out\./);
+    const savedTrade = (activity) => activity.activityType === "TRANSFER_IN";
+    const blankBoth = map(statement(scheme("A", [received({ amount: null }), received({ amount: null })])), { savedTrade });
+    assert.deepEqual(summary(blankBoth).warnings, Array(2).fill(
+      `${EQUAL} Wealthfolio has a purchase of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a purchase. Another row of this statement may be matched with that purchase by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand, as the add-on leaves this transmission out.`,
+    ));
     // Another NAV tells them apart.
     assert.equal(map(statement(scheme("A", [received()]), scheme("B", [received({ nav: "20.0000", amount: "10000.00" })]))).transactions.length, 2);
     // A row left out for folios that don't match keeps no unrelated receipt in another account out.

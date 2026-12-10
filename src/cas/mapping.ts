@@ -1453,16 +1453,19 @@ function earlierBonusNote(entry: Entry, target: SchemeTarget, id: string, input:
  * 1.4.1 read one as a purchase or a redemption, and the add-on imported it, with cash, when it had
  * a payment's figures. Its ID is the one `rowIds` keeps in `legacy`. A match by value, its trade's or
  * its cash's, is only a possible one. A reversed transmission, or the other side of one, isn't
- * imported again; for one, the trade is also found by the description saved with it, as this
- * statement may print the row's amount otherwise. For a transmission that may be imported, `planImport`
- * looks for that trade, as it knows whether another row of the statement is matched with it.
+ * imported again, and neither is one equal to another of its day, or the other side of one; for
+ * these, the trade is also found by the description saved with it, as this statement may print the
+ * row's amount otherwise. For a transmission that may be imported, `planImport` looks for that trade,
+ * as it knows whether another row of the statement is matched with it.
  */
 function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string, input: MappingInput): string | undefined {
   const type = earlierType(entry.row);
   const kind = kindOf(type);
   if ((kind !== "buy" && kind !== "sell") || type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER") return undefined;
   const { amount } = entry.row;
-  const fromRow = reversedMove(entry) && savedFromRow(entry, target, input);
+  // Neither a reversed transmission nor one equal to another is imported, so the plan never looks.
+  const equal = !!(entry.equalMoves || entry.counterpart?.equalMoves);
+  const fromRow = (reversedMove(entry) || equal) && savedFromRow(entry, target, input);
   // Without a payment's figures here, the row may still have printed them when it was imported.
   if ((amount === null || dec(amount).n * (kind === "sell" ? -1n : 1n) <= 0n) && !fromRow) return undefined;
   const { accountId, bankAccountId } = target;
@@ -1482,13 +1485,14 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
   if (!found) return undefined;
   // Found by its description alone, it may be matched with another row by a row ID that shifted,
   // which mapping can't tell, and deleting it would import that row again.
+  const why = reversedMove(entry) ? ": the reversal undoes the transmission" : ", as the add-on leaves this transmission out";
   if (!byId && !byValue) {
-    return `${found} Another row of this statement may be matched with that ${as} by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand: the reversal undoes the transmission.`;
+    return `${found} Another row of this statement may be matched with that ${as} by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand${why}.`;
   }
   const after = reversedMove(entry)
-    ? ": the reversal undoes the transmission"
-    : entry.equalMoves
-      ? ", and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out"
+    ? why
+    : equal
+      ? `, and then correct this day's transfers in Wealthfolio by hand${why}`
       : ", and read the statement again to import the transmission as a transfer";
   return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. ${REVERSAL_CASH_NOTE}`;
 }
