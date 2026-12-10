@@ -272,6 +272,7 @@ export function indexActivities(existing: ActivityDetails[], funds: FundRefs) {
   const index = new Map<string, string[]>();
   const records = new Map<string, string[]>();
   const add = (map: Map<string, string[]>, key: string, id: string) => map.set(key, [...(map.get(key) ?? []), id]);
+  const byActivity = new Map(existing.map((a) => [a.id, a]));
   for (const activity of existing) {
     const record = recordOf(activity);
     if (record) {
@@ -286,7 +287,17 @@ export function indexActivities(existing: ActivityDetails[], funds: FundRefs) {
     has: (row: ActivityImport) =>
       (!!row.sourceRecordId && records.has(recordKey(row.accountId, row.sourceRecordId))) ||
       cashIdentities(row).some(({ key }) => index.has(key)),
-    hasRecord: (accountId: string, id: string) => records.has(recordKey(accountId, id)),
+    /**
+     * Whether the add-on recorded this ID in the account, on an activity of `fund` when it's given.
+     * An activity of no confirmed fund, such as a cash row, counts for any.
+     */
+    hasRecord: (accountId: string, id: string, fund?: string) =>
+      (records.get(recordKey(accountId, id)) ?? []).some((saved) => {
+        if (fund === undefined) return true;
+        const { assetId } = byActivity.get(saved)!;
+        const of = assetId ? funds.get(assetId) : undefined;
+        return of === undefined || of === fund;
+      }),
     index,
     records,
   };
@@ -345,9 +356,9 @@ function settle(planned: PlannedTransaction[], { existing, funds, timeZone, avai
   const claims = new Map(planned.flatMap((t) => [...t.rows, ...(t.earlier ?? [])].flatMap((r) => (r.existingId ? [[r.existingId, t] as const] : []))));
   for (const t of planned) {
     if (transferOf(t.transaction) !== "transmission") continue;
-    const trade = t.rows.map((r) => !r.existingId && earlierTrade(r.activity, existing, funds, timeZone)).find(Boolean);
-    // Also when one side of a pair is in Wealthfolio already, so both are named at once.
-    if (trade) t.problem = [t.problem, savedAsTrade(trade, !!claims.get(trade.id))].filter(Boolean).join(" ");
+    // Each side's, also when one side of a pair is in Wealthfolio already, so all are named at once.
+    const trades = t.rows.flatMap((r) => (r.existingId ? [] : (earlierTrade(r.activity, existing, funds, timeZone) ?? [])));
+    if (trades.length) t.problem = [t.problem, ...trades.map((trade) => savedAsTrade(trade, !!claims.get(trade.id)))].filter(Boolean).join(" ");
   }
   // #426: count a fund's pending bonus units by account and day, keeping the two passes' subtotals.
   const unheldAllotments = new Map<string, Dec>();
@@ -551,7 +562,11 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
   for (const t of planned) {
     if (t.transaction.cash && !t.rows[0].existingId) takeAvailable(t.rows[1]);
     // Sent alone, one side of a gift or transmission between two folios would be a transfer with no other side.
-    if (t.transaction.receiving && t.rows.some((r) => r.existingId) && !t.rows.every((r) => r.existingId)) t.problem = partOfGift(transferOf(t.transaction));
+    if (t.transaction.receiving && t.rows.some((r) => r.existingId) && !t.rows.every((r) => r.existingId)) {
+      // A side linked with a transfer elsewhere takes that transfer with it when deleted.
+      const linked = t.rows.some((r) => r.existingId && groupOf(byId.get(r.existingId)!));
+      t.problem = linked ? `${partOfGift(transferOf(t.transaction))} ${LINKED_SIDE}` : partOfGift(transferOf(t.transaction));
+    }
   }
   for (const t of planned) {
     const { receiving } = t.transaction;
@@ -595,6 +610,9 @@ const PART_OF_EARLIER =
 
 const UNCERTAIN_EARLIER =
   "Wealthfolio has rows that may belong to an earlier import of this merger, but this statement lacks the amount or NAV needed to check the earlier import, so the merger isn't imported again. Check the sale, purchase and their cash in Wealthfolio. To replace them with a conversion, delete those rows and read the statement again.";
+/** Wealthfolio deletes both sides of a linked transfer. */
+const LINKED_SIDE =
+  "That side is linked with a transfer in another account, and Wealthfolio deletes both sides of a linked transfer, so check that one first, and unlink the two if it must be kept.";
 const partOfGift = (kind: "gift" | "transmission") =>
   `Wealthfolio has one side of this ${kind} from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the ${kind}, delete that side in Wealthfolio and read the statement again.`;
 const unlinkedGift = (kind: "gift" | "transmission") =>

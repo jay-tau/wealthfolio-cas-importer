@@ -36,8 +36,11 @@ export interface MappingInput {
   target(folio: CasFolio, scheme: CasScheme): SchemeTarget | undefined;
   /** Whether Wealthfolio has this row by ID or by matching values. Asked about reversals. */
   alreadyImported(activity: ActivityImport): boolean;
-  /** Whether the add-on recorded this ID in the account. The ID may belong to another fund. */
-  hasRecord?(accountId: string, id: string): boolean;
+  /**
+   * Whether the add-on recorded this ID in the account. The ID may belong to another fund: with
+   * `fund` (a `fundRef`), only an activity of that fund, or of none, such as cash, counts.
+   */
+  hasRecord?(accountId: string, id: string, fund?: string): boolean;
   /**
    * Whether Wealthfolio has activities that may be this gift's row, entered by hand or imported:
    * `giftEntries` in `plan.ts`. Asked about gifts left out because both sides go to one account.
@@ -1485,7 +1488,11 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
   const bank = BANKED.has(type) && bankAccountId && hasRecord(bankAccountId, `${id}:bank`);
   const as = kind === "sell" ? "sale" : "purchase";
   const rows = rowsFor({ ...entry, row: { ...entry.row, type }, kind }, kind, target);
-  const byId = !!(hasRecord(accountId, id) || hasRecord(accountId, `${id}:cash`) || bank);
+  // A trade of another fund under the row's ID, as rows of two funds can share it, is that fund's,
+  // and so is its cash.
+  const fund = fundRef(target.asset.symbol, target.asset.exchangeMic);
+  const elsewhere = hasRecord(accountId, id) && !hasRecord(accountId, id, fund);
+  const byId = !elsewhere && !!(hasRecord(accountId, id, fund) || hasRecord(accountId, `${id}:cash`) || bank);
   const byValue = !byId && typeof rows !== "string" && !!(input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)));
   const found = byId
     ? `A saved Wealthfolio row may be the ${as} or cash from an earlier import of this transmission, which earlier versions of the add-on read as a ${as}.`

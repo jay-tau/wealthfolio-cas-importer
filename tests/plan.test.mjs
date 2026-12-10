@@ -1050,11 +1050,15 @@ describe("transmission", () => {
     assert.deepEqual(statuses(unlinked), ["invalid"]);
     assert.equal(unlinked[0].problem,
       "Wealthfolio has both sides of this transmission, but they aren't linked to each other, so the receiving account doesn't have the previous holder's costs and purchase dates. Link the two transfers in Wealthfolio, or delete both and read the statement again.");
+    const partly = "Wealthfolio has one side of this transmission from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the transmission, delete that side in Wealthfolio and read the statement again.";
     for (const side of sent) {
       const half = planMoves(pair, [storedWithId(side)]).planned;
       assert.deepEqual(statuses(half), ["invalid"]);
-      assert.equal(half[0].problem,
-        "Wealthfolio has one side of this transmission from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the transmission, delete that side in Wealthfolio and read the statement again.");
+      assert.equal(half[0].problem, partly);
+      // Linked with a transfer elsewhere, as the note for a transmission on its own suggests, deleting it deletes that one too.
+      const linkedHalf = planMoves(pair, [{ ...storedWithId(side), sourceGroupId: "linked-elsewhere" }]).planned;
+      assert.equal(linkedHalf[0].problem,
+        `${partly} That side is linked with a transfer in another account, and Wealthfolio deletes both sides of a linked transfer, so check that one first, and unlink the two if it must be kept.`);
     }
   });
 
@@ -1212,6 +1216,16 @@ describe("transmission", () => {
     const [kept] = planMoves(statement(scheme("A", [{ ...received, amount: null }])), edited).planned;
     assert.equal(kept.status, "invalid");
     assert.match(kept.problem, /which an earlier import saved from this transmission's row/);
+  });
+
+  test("a pair whose sides an earlier version saved as a sale and a purchase names both", () => {
+    const withMetadata = (rows) => rows.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
+    const sale = importRows(planMoves({ ...statement(), folios: [folio(PREVIOUS, scheme("A", [{ ...passed, type: "REDEMPTION" }], { open: "10.000" }))] }).planned, () => false);
+    const purchase = importRows(planMoves({ ...statement(), folios: [folio(HEIR, scheme("A", [{ ...received, type: "PURCHASE" }]))] }).planned, () => false);
+    const blank = { ...statement(), folios: [folio(PREVIOUS, scheme("A", [{ ...passed, amount: null }])), folio(HEIR, scheme("A", [{ ...received, amount: null }]))] };
+    const [t] = planMoves(blank, withMetadata([...sale, ...purchase])).planned;
+    assert.equal(t.status, "invalid");
+    assert.match(t.problem, /^Wealthfolio has a sale of these units at ₹50 a unit on this day, .* Wealthfolio has a purchase of these units at ₹50 a unit on this day, /);
   });
 
   test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {

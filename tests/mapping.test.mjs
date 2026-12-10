@@ -3328,6 +3328,10 @@ describe("transmission", () => {
     const plain = map(twoFolios([bought, passed()], [received()]), indexed(legacyIn));
     assert.match(plain.warnings.find((w) => w.folio === HEIR).message, /came from this row, and read the statement again: unless something else keeps it out, Review then offers the transmission for import as a transfer\./);
     assert.equal(plain.warnings.find((w) => w.folio === PREVIOUS).message, "The other side of this transmission can't be imported, so neither side is.");
+    // Another fund's trade under the row's old ID, as two funds' rows can share it, isn't this transmission's.
+    const otherFund = rowsOf(map(statement(scheme("B", [{ ...received(), type: "PURCHASE" }]))));
+    assert.equal(otherFund[0].sourceRecordId, rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))))[0].sourceRecordId);
+    assert.deepEqual(map(statement(scheme("A", [received()])), indexed(otherFund)).transactions.map((t) => t.activity.activityType), ["TRANSFER_IN"]);
     // A reversed transmission's pair says so, with what to delete.
     const undo = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
     const legacy = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));
