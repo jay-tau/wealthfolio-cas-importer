@@ -82,6 +82,12 @@ export interface MappedTransaction {
   /** Fields of `activity` whose values stand in for ones the statement doesn't give. */
   standIns?: (keyof ActivityImport)[];
   /**
+   * #426: for a transmission's transfer equal to others of its folio, day, units and NAV, by its row
+   * ID, the row IDs of them all. A statement that adds another of them can move each one's place, and
+   * so its ID; `planImport` finds the transfer Wealthfolio has of its fund under any of these.
+   */
+  twins?: Record<string, string[]>;
+  /**
    * The funds whose rows don't add up that hold it back, its own or a merger's or gift's other side's:
    * it isn't checked or imported until the user chooses to import each with its difference.
    * Wealthfolio may have it already.
@@ -304,7 +310,16 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
   // Before transfers are matched, so a segregated portfolio left out as its main fund's asset links with none.
   const wrongAsset = checkSegregated(schemes);
   matchGifts(schemes);
-  const { ids, legacy } = rowIds(schemes);
+  const { ids, legacy, twins } = rowIds(schemes);
+  /** `MappedTransaction.twins` for the transmissions among these entries. */
+  const twinsOf = (...entries: Entry[]) => {
+    const found = entries.flatMap((entry) => {
+      const group = twins.get(entry.row);
+      const id = entry.rows?.activity.sourceRecordId;
+      return group && id ? [[id, group] as const] : [];
+    });
+    return found.length ? { twins: Object.fromEntries(found) } : {};
+  };
   /** The ID releases up to 3.4.1 gave the row, which older imports may have saved it with. */
   const legacyId = (entry: Entry) => legacy.get(entry.scheme)![entry.index];
   for (const entry of schemes.flatMap((s) => s.entries)) {
@@ -358,7 +373,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           // An unmatched reversal keeps its own warning too, as the fund's problem doesn't say to check it,
           // and so does a redemption that a purchase a reversal undoes may have put back.
           const message = checked
-            ? withEarlierReversal(pairMessage(checked, target, legacyId(checked), ids.get(state)![checked.index], input), entry, target, id, input)
+            ? withEarlierReversal(pairMessage(checked, target, legacyId(checked), twins.get(checked.row) ?? [ids.get(state)![checked.index]], input), entry, target, id, input)
             : (entry.row.type === "REVERSAL" || entry.bounce) && entry.problem
               ? withEarlierReversal(entry.problem, entry, target, id, input)
               : (entry.putBackNotes?.join(" ") ?? earlierReversalNote(entry, target, id, input));
@@ -380,7 +395,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
       if (entry.attached) continue;
       if (entry.reverses) {
         const original = entry.reverses;
-        const message = withEarlierReversal(pairMessage(original, target!, legacyId(original), ids.get(state)![original.index], input), entry, target!, legacyId(entry), input);
+        const message = withEarlierReversal(pairMessage(original, target!, legacyId(original), twins.get(original.row) ?? [ids.get(state)![original.index]], input), entry, target!, legacyId(entry), input);
         warn([original.row, ...original.charges, ...rows], message);
         const leftOut = { kind: "reversal" as const, reason: message };
         counted.push({ entry: original, leftOut }, { entry, leftOut });
@@ -422,6 +437,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
             activity: number(into.rows!.activity),
           },
           ...heldBy(entry, into),
+          ...twinsOf(entry, into),
         };
         mapping.transactions.push(transaction);
         made.set(entry, transaction).set(into, transaction);
@@ -436,6 +452,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           bank: bank && number(bank),
           ...(standIns && { standIns }),
           ...heldBy(entry),
+          ...twinsOf(entry),
         };
         mapping.transactions.push(transaction);
         made.set(entry, transaction);
@@ -1473,12 +1490,16 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
     : byValue
       ? `Wealthfolio has a ${as} or cash matching this transmission, perhaps from an earlier import that read it as a ${as}.`
       : fromRow
-        ? `Wealthfolio has a ${as} of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a ${as}. Another row of this statement may be matched with that ${as} by its row ID, as when this statement prints the transmission's amount otherwise: if Review counts a row with the same units on this day as imported before, deleting the ${as} would import that row again, so correct this day's activities by hand instead.`
+        ? `Wealthfolio has a ${as} of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a ${as}.`
         : undefined;
+  if (!found) return undefined;
+  // Found by its description alone, it may be matched with another row by a row ID that shifted,
+  // which mapping can't tell, and deleting it would import that row again.
+  if (!byId && !byValue) {
+    return `${found} Another row of this statement may be matched with that ${as} by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand: the reversal undoes the transmission.`;
+  }
   const after = reversedMove(entry) ? ": the reversal undoes the transmission" : ", and read the statement again to import the transmission as a transfer";
-  // Found by its description alone, it may be matched with another row, which mapping can't tell.
-  const check = byId || byValue ? "Check" : "Otherwise, check";
-  return found && `${found} ${check} the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. ${REVERSAL_CASH_NOTE}`;
+  return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. ${REVERSAL_CASH_NOTE}`;
 }
 
 /** Whether `MappingInput.savedTrade` finds the trade the add-on saved from this transmission's row. */
@@ -1499,13 +1520,15 @@ const reversedMove = (entry: Entry) => !!(entry.reversedBy || entry.counterpart?
 
 /**
  * A matched reversal's warning, with what to do about a trade an earlier version imported for a
- * transmission it undoes. `id` is the row's legacy ID, `ownId` its own, which needs its NAV: without
- * one, the add-on can't look for this version's transfer of it, so the warning says what to do if
- * Wealthfolio has one. With a NAV, its ID finds it even when its rows weren't built.
+ * transmission it undoes. `id` is the row's legacy ID, `ownIds` its own and those of transmissions
+ * equal to it, which need its NAV: without one, the add-on can't look for this version's transfer of
+ * it, so the warning says what to do if Wealthfolio has one. With a NAV, they find it even when its
+ * rows weren't built.
  */
-function pairMessage(original: Entry, target: SchemeTarget, id: string, ownId: string, input: MappingInput) {
+function pairMessage(original: Entry, target: SchemeTarget, id: string, ownIds: string[], input: MappingInput) {
   const priced = original.row.nav !== null && dec(original.row.nav).n > 0n;
-  const recorded = original.kind === "transmission" && !original.rows && priced && !!input.hasRecord?.(target.accountId, ownId);
+  // Under any ID of its equal transmissions, as another statement may have placed it elsewhere among them.
+  const recorded = original.kind === "transmission" && priced && ownIds.some((own) => !!input.hasRecord?.(target.accountId, own));
   const message = reversalMessage(original, input, recorded);
   const unknown = original.kind === "transmission" && !original.rows && !priced
     ? `The add-on can't tell whether Wealthfolio has this transmission's transfer from an earlier import. If it has, delete it only after confirming the fund and checking that it came from this transmission. ${LINKED_DELETE_NOTE}`
@@ -1657,6 +1680,14 @@ function rowIds(schemes: Scheme[]) {
     rows.sort((a, b) => (a.fund < b.fund ? -1 : a.fund > b.fund ? 1 : 0) || a.at - b.at);
     rows.forEach(({ row }, place) => places.set(row, place));
   }
+  const moveId = (key: string, place: number) => sha256(`cas-importer transmission ${key}|${place}`);
+  /** Each transmission equal to others, with the row IDs of them all. */
+  const twins = new Map<CasTransaction, string[]>();
+  for (const [key, rows] of equal) {
+    if (rows.length < 2) continue;
+    const group = rows.map((_, place) => moveId(key, place));
+    for (const { row } of rows) twins.set(row, group);
+  }
   /** How many rows before this one share its key, counting it in. */
   const next = (seen: Map<string, number>, key: string) => {
     const before = seen.get(key) ?? 0;
@@ -1672,15 +1703,13 @@ function rowIds(schemes: Scheme[]) {
       if (earlierKind(earlierType(row))) counts.set(key, count + 1);
       const old = sha256(`cas-importer row ${key}|${count}`);
       if (row.type === "BONUS" && noPayment(row.amount)) return [sha256(`cas-importer bonus ${where}|${next(allotments, where)}`), old];
-      if (row.type === "TRANSMISSION_IN" || row.type === "TRANSMISSION_OUT") {
-        return [sha256(`cas-importer transmission ${moveKey(folio, row)}|${places.get(row)}`), old];
-      }
+      if (row.type === "TRANSMISSION_IN" || row.type === "TRANSMISSION_OUT") return [moveId(moveKey(folio, row), places.get(row)!), old];
       return [old, old];
     });
     ids.set(state, rows.map(([id]) => id));
     legacy.set(state, rows.map(([, old]) => old));
   }
-  return { ids, legacy };
+  return { ids, legacy, twins };
 }
 
 /** A PAN: five letters, four digits and a letter. */

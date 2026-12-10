@@ -258,8 +258,9 @@ by fund as the statement names it, then in order, when such transmissions repeat
 isn't part of any of these IDs, since one statement can omit a fund's ISIN or print another
 registrar code than another, and neither is the fund house, whose name changes when it's renamed.
 Two funds' equal rows in one folio, or two fund houses' folios with the same number and equal rows,
-are told apart by their order alone (equal transmissions also by their NAV); another order can swap
-which equal activity each matches.
+are told apart by their order alone; another order can swap which equal activity each matches.
+Transmissions are told apart by their NAV, then by fund; when a statement adds another equal one,
+the add-on looks for each fund's transfer under the IDs of them all.
 The trade, its cash and the bank account's side each have their own. Wealthfolio and the add-on
 match a row with the activity imported with its ID into the same account, even after
 you edit that activity, so equal transactions, such as the same purchase on one day in two folios,
