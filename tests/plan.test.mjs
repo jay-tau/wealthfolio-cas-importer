@@ -1059,10 +1059,11 @@ describe("transmission", () => {
       const saved = { ...storedWithId(side), sourceGroupId: "linked-elsewhere" };
       const elsewhere = { ...stored(side), id: "activity-elsewhere", accountId: "account-other", activityType: side.activityType === "TRANSFER_IN" ? "TRANSFER_OUT" : "TRANSFER_IN", sourceGroupId: "linked-elsewhere" };
       const linkedHalf = planMoves(pair, [saved, elsewhere]).planned;
-      assert.equal(linkedHalf[0].problem,
-        `${partly} That side is linked with a transfer in another account, and Wealthfolio deletes both sides of a linked transfer, so check that one first, and unlink the two if it must be kept.`);
-      // A group left with this side alone, its other side deleted, links nothing.
-      assert.equal(planMoves(pair, [saved]).planned[0].problem, partly);
+      const LINKED = `${partly} That side has a transfer link: if it's still linked with a transfer in another account, archived ones included, Wealthfolio deletes both sides, so check that one first, and unlink the two if it must be kept.`;
+      assert.equal(linkedHalf[0].problem, LINKED);
+      // Its other side may be in an archived account, which Wealthfolio hides from add-ons, so a link
+      // with no other side in view still gets the warning.
+      assert.equal(planMoves(pair, [saved]).planned[0].problem, LINKED);
     }
   });
 

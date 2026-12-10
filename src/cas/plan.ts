@@ -563,12 +563,10 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
     if (t.transaction.cash && !t.rows[0].existingId) takeAvailable(t.rows[1]);
     // Sent alone, one side of a gift or transmission between two folios would be a transfer with no other side.
     if (t.transaction.receiving && t.rows.some((r) => r.existingId) && !t.rows.every((r) => r.existingId)) {
-      // A side linked with a transfer elsewhere takes that transfer with it when deleted; a group left
-      // with one leg, once the other was deleted, links nothing.
-      const linked = t.rows.some((r) => {
-        const group = r.existingId && groupOf(byId.get(r.existingId)!);
-        return !!group && existing.some((a) => a.id !== r.existingId && groupOf(a) === group);
-      });
+      // A side linked with a transfer elsewhere takes that transfer with it when deleted. Its other
+      // side may be in an archived account, which Wealthfolio hides from add-ons, or deleted, so
+      // the warning is conditional.
+      const linked = t.rows.some((r) => r.existingId && groupOf(byId.get(r.existingId)!));
       t.problem = linked ? `${partOfGift(transferOf(t.transaction))} ${LINKED_SIDE}` : partOfGift(transferOf(t.transaction));
     }
   }
@@ -616,7 +614,7 @@ const UNCERTAIN_EARLIER =
   "Wealthfolio has rows that may belong to an earlier import of this merger, but this statement lacks the amount or NAV needed to check the earlier import, so the merger isn't imported again. Check the sale, purchase and their cash in Wealthfolio. To replace them with a conversion, delete those rows and read the statement again.";
 /** Wealthfolio deletes both sides of a linked transfer. */
 const LINKED_SIDE =
-  "That side is linked with a transfer in another account, and Wealthfolio deletes both sides of a linked transfer, so check that one first, and unlink the two if it must be kept.";
+  "That side has a transfer link: if it's still linked with a transfer in another account, archived ones included, Wealthfolio deletes both sides, so check that one first, and unlink the two if it must be kept.";
 const partOfGift = (kind: "gift" | "transmission") =>
   `Wealthfolio has one side of this ${kind} from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the ${kind}, delete that side in Wealthfolio and read the statement again.`;
 const unlinkedGift = (kind: "gift" | "transmission") =>
