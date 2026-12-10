@@ -647,8 +647,8 @@ function addonMetadata(a: ActivityDetails) {
 /**
  * #426: the purchase or sale that releases up to 3.4.1 may have imported for a transmission's
  * `activity`, which casparser 1.4.1 read as a trade: one the add-on imported into its account, of its
- * fund, units, day and price (its NAV, when both have one), from a row of its folio whose description
- * names transmission. Its row ID can
+ * fund, units, day and price (its NAV, when both have one and the user hasn't edited the trade), from
+ * a row of its folio whose description names transmission. Its row ID can
  * differ from the one `mapStatement` looks for, as when this statement prints the row's amount and
  * that one didn't.
  */
@@ -665,7 +665,8 @@ function earlierTrade(activity: ActivityImport, existing: ActivityDetails[], fun
     const paid = amount(a.unitPrice, true);
     return a.accountId === activity.accountId && a.activityType === type && !!a.assetId && funds.get(a.assetId) === fund &&
       entryDays(a, timeZone).includes(day(activity.date)) && amount(a.quantity) === amount(activity.quantity) &&
-      (!price || !paid || price === paid) &&
+      // A price the user edited since says nothing about the row.
+      (!price || !paid || price === paid || !!a.isUserModified) &&
       !!recordOf(a) && !!folio && folioKey(saved?.folio) === folio && typeof saved?.description === "string" && /transmission/i.test(saved.description);
   });
 }

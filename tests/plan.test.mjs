@@ -1205,6 +1205,13 @@ describe("transmission", () => {
     const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE", nav: "55.0000", amount: "550.00" }]))).planned, () => false)
       .map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
     assert.deepEqual(statuses(planMoves(statement(scheme("A", [{ ...received, amount: null }])), legacy).planned), ["new"]);
+    // Unless the user edited its price since, which says nothing about the row.
+    const edited = legacy.map((a) => (a.activityType === "BUY" ? { ...a, isUserModified: true } : a));
+    const [held] = planMoves(statement(scheme("A", [{ ...received, amount: null, nav: "55.0000" }])), legacy).planned;
+    assert.equal(held.status, "invalid");
+    const [kept] = planMoves(statement(scheme("A", [{ ...received, amount: null }])), edited).planned;
+    assert.equal(kept.status, "invalid");
+    assert.match(kept.problem, /which an earlier import saved from this transmission's row/);
   });
 
   test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {

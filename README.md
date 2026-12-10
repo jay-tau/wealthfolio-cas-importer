@@ -532,8 +532,9 @@ Add-on versions through 3.4.1 used casparser 1.4.1, which read a transmission as
 redemption, and could import one with a payment's figures as a purchase or sale with cash. That
 sale counts a gain that didn't happen, and the cash, or a transfer to or from your bank account,
 didn't move. When Wealthfolio has a row saved with that import's ID, a purchase or sale or its cash
-with the transmission's figures, or a purchase or sale of its units that day that the add-on saved
-from a row of this folio naming transmission, the import leaves the transmission out. The warning says to check the PDF,
+with the transmission's figures, or a purchase or sale of its units that day, at its NAV unless you
+edited it since, that the add-on saved from a row of this folio naming transmission, the import
+leaves the transmission out. The warning says to check the PDF,
 delete that trade and its cash only after confirming the fund and that they came from this row, and
 read the statement again; unless something else keeps the transmission out, which Review then names,
 it offers it for import as a transfer. Unlink a cash transfer first and keep any row from your bank statement.
