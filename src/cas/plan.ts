@@ -670,7 +670,7 @@ function savedAsTrade(trade: ActivityDetails, claimed: boolean) {
   if (claimed) {
     return `${found} Another row of this statement is matched with that ${as} by its row ID, as the row IDs of this folio's day changed, so the add-on can't tell which saved rows belong to which row, and deleting that ${as} would import the other row again. Check the PDF and this day's activities in Wealthfolio, and correct them by hand if they differ.`;
   }
-  return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row, and read the statement again to import the transmission as a transfer. ${REVERSAL_CASH_NOTE}`;
+  return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row, and read the statement again: unless something else keeps it out, Review then imports the transmission as a transfer. ${REVERSAL_CASH_NOTE}`;
 }
 
 /** Form edits preserve CSV origin but can change its date; untouched imports keep their UTC day. */

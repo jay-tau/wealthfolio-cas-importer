@@ -1489,18 +1489,13 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
   if (!byId && !byValue) {
     return `${found} Another row of this statement may be matched with that ${as} by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand${why}.`;
   }
-  // Reading the statement again imports it only when that trade alone keeps it out, or a problem of
-  // its fund's, which the fund's own warning says how to resolve; a pair's other side must be able to
-  // go in too. A side left out only for an earlier trade, or for its other side, goes in once that's
-  // resolved.
-  const own = (side: Entry) => !!side.problem && side.problem !== HELD_FOR_TRADE && side.problem !== otherSideFails(transferWord(side));
-  const other = entry.counterpart;
-  const blocked = equal || own(entry) || (!!other && (own(other) || !!other.scheme.problem));
+  // A reversed transmission, or one equal to another, is never imported; any other may be once the
+  // trade is gone, unless something else, which Review then names, keeps it out.
   const after = reversedMove(entry)
     ? why
-    : blocked
+    : equal
       ? `, and then correct this day's transfers in Wealthfolio by hand${why}`
-      : ", and read the statement again to import the transmission as a transfer";
+      : ", and read the statement again: unless something else keeps it out, Review then imports the transmission as a transfer";
   return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. ${REVERSAL_CASH_NOTE}`;
 }
 
