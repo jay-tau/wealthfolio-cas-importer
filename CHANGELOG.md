@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+
+## [3.5.0] - 2026-12-11
+
+### Added
 - Import no-payment bonus allotments from detailed statements as purchases on the allotment day, at ₹0 with no unit price or cash movement. The allotment keeps its row ID whether the statement prints a blank or zero amount. Leave out a bonus row with a nonzero amount or an attached charge because it may be a paid purchase. For a row with a positive amount, Review explains how to reconcile a possible matching purchase or cash from an earlier import if it finds one. Also leave out a new allotment if a saved purchase or transfer in might be the same allotment entered by hand, and name that activity. Version 3.4.1 used casparser 1.4.1, which could read bonus allotments as purchases. The add-on left out those without a payment and could import one with positive units, amount and NAV as a purchase with cash.
 - Match a no-payment "Bonus Reversal" to a single earlier eligible allotment with the opposite units and leave out both rows. Review asks you to verify the pair against the PDF and flags a possible earlier import of the allotment if it finds a saved match. If the add-on cannot make a match, it leaves out the reversal. The warning can name earlier allotments. Eligible allotments with no matched reversal can still be imported and adjusted in Wealthfolio's Activities grid. Before bonus matching, the add-on left out bonus allotment reversals that casparser 1.5.0 tagged `REVERSAL` and asked users to check the PDF.
 - Import units received or passed on by transmission from detailed statements as a transfer of the units at that day's NAV, with no cash, as a gift is imported. On its own, units received are an external transfer in, and **See every transaction** notes that the NAV is a stand-in cost and Wealthfolio's holding period starts that day, while for tax the units keep the previous holder's cost and purchase dates, which the statement doesn't show. The note says how to link it with a transfer out of the previous holder's units in Wealthfolio. Units passed on are an external transfer out at their cost in Wealthfolio. When the statement has both sides, in folios one of which names the other, they are imported together in two accounts and Wealthfolio links them, so the units keep the previous holder's costs and purchase dates; in one account neither is imported. A transmission with no NAV or an attached charge, one that Wealthfolio could link with another gift or transmission that may be imported with it, equal ones between the same two folios that can't be told apart, and one that may have been entered by hand at another price, with a comment or as a trade, are left out; without a NAV, the warning says how to add it by hand. A transfer equal to the import's row counts as imported before. A transmission has a row ID of its own, from its folio, date, units and NAV, the same whether the statement prints its amount or not. Transmissions in a folio on one day with the same units and NAV are left out, of one fund or several, as their IDs could swap from one statement to another, and so is a transmission whose ID Wealthfolio has on a transfer of another fund, to check by hand.
@@ -23,15 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Leave out a purchase, redemption or explicitly named switch and its possible reversal when the add-on finds a single match by figures. This includes wording newly recognized by casparser, such as KFintech's "Payment - Units Extinguished-Reversed" and a bounced SIP instalment worded "Trxn reversed based on Inst. from your Bank". Review asks users to verify the match and flags trades or cash that may be from earlier imports. Pair "Account Closed OR Transferred" with a unique earlier purchase by figures and hold ambiguous matches for manual review. ([casparser#157](https://github.com/codereverser/casparser/issues/157))
 - Patch four casparser 1.5.0 functions in `src/cas/cas_parse.py`. The CDSL lookup requires the scheme code, name and folio to agree before taking an ISIN from the folio details. The summary parser uses the PDF's text operations to keep some nearby scheme-name digits out of the cost. An amount read from pieces printed separately that could also be two numbers, such as a name's last "1" printed right before a cost of 1,00,000.00, or that takes digits from a scheme name, gets a warning under **Check these against the PDF before saving**, and its line is left out as possibly misread. The runtime test checks that the four patched functions still exist when casparser is updated. The patches stay until casparser changes these for [codereverser/casparser#169](https://github.com/codereverser/casparser/issues/169) and [codereverser/casparser#170](https://github.com/codereverser/casparser/issues/170).
 
-### Deprecated
-
-### Removed
-
 ### Fixed
 - Explain why a later reversal was left unpaired when its matching trade already had a reversal. Review names the trade, the earlier reversal and the later reversal. Before, when one purchase was the only match for two reversals, the later reversal's warning said the purchase wasn't in the statement
 - Leave out a summary line if its Cost cell contains only digits drawn in the same piece of text as its scheme name. A name's last "1" beside a blank cost can be read as the cost. Review lists the line under **Check these against the PDF before saving**. Before, the name's trailing digit could be saved as the cost
-
-### Security
 
 ## [3.4.1] - 2026-12-09
 
