@@ -19,6 +19,7 @@ export const shortDate = (iso: string) => longDate(iso).replace(/ \d{4}$/, "");
 export const STATEMENT_WORDS: Record<string, string> = {
   PURCHASE: "purchase", PURCHASE_SIP: "SIP purchase", REDEMPTION: "redemption", SWITCH_IN: "switch in", SWITCH_IN_MERGER: "switch in",
   SWITCH_OUT: "switch out", SWITCH_OUT_MERGER: "switch out", DIVIDEND_PAYOUT: "cash dividend", DIVIDEND_REINVEST: "reinvested dividend",
+  BONUS: "bonus allotment",
 };
 
 /** A movement's plural: "purchases", "SIP purchases", "switches in", "gifts received". */

@@ -101,6 +101,11 @@ test("the transactions in a statement count each part only when it isn't zero, o
   assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT_MERGER", "REVERSAL"], ["SWITCH_IN_MERGER", "REVERSAL"]) }), ["4 left out: 2 merger rows and reversals that may undo them"]);
   assert.deepEqual(parts({ leftOut: pairs(["SWITCH_IN", "REVERSAL"]) }), ["2 left out: a switch and a reversal that may undo it"]);
   assert.deepEqual(parts({ leftOut: pairs(["SWITCH_OUT", "REVERSAL"], ["SWITCH_IN", "REVERSAL"]) }), ["4 left out: 2 switches and reversals that may undo them"]);
+  assert.deepEqual(parts({ leftOut: pairs(["BONUS", "REVERSAL"]) }), ["2 left out: a bonus allotment and a reversal that may undo it"]);
+  assert.deepEqual(
+    parts({ leftOut: pairs(["BONUS", "REVERSAL"], ["PURCHASE", "REVERSAL"], ["BONUS", "REVERSAL"]) }),
+    ["6 left out: a purchase and a reversal that may undo it and 2 bonus allotments and reversals that may undo them"],
+  );
   assert.deepEqual(
     parts({ leftOut: pairs(["PURCHASE_SIP", "REVERSAL"], ["REDEMPTION", "REVERSAL"], ["REDEMPTION", "PURCHASE"], ["REDEMPTION", "REVERSAL"]) }),
     ["8 left out: a purchase and a reversal that may undo it, 2 sales and reversals that may undo them and a sale and a later row that may reverse it"],

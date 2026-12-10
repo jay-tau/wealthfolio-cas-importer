@@ -1155,6 +1155,96 @@ describe("segregated portfolios", () => {
   });
 });
 
+describe("bonus allotments", () => {
+  // casparser 1.5.0's BONUS rows, beside a purchase of another fund.
+  const bonus = (units, extra = {}) => tx("2024-01-10", "BONUS", null, units, null, { description: "Bonus", ...extra });
+  const allotted = (...rows) => statement(
+    scheme("M", [tx("2023-05-08", "PURCHASE", "1000.00", "100.000", "10.0000")]),
+    scheme("B", rows.map((row) => (typeof row === "string" ? bonus(row) : row))),
+  );
+  const bonuses = (rows) => rows.filter((r) => r.symbol === "b");
+  const handEntered = (found, count = 1) => count > 1
+    ? `Wealthfolio has ${found} on this day, perhaps entered by hand, so these ${count} bonus allotments aren't imported. If that's how these allotments were entered, keep the activity, or delete it and any cash that came with it and read the statement again to import these allotments from the statement.`
+    : `Wealthfolio has ${found} on this day, perhaps entered by hand, so this bonus allotment isn't imported. If that's how this allotment was entered, keep the activity, or delete it and any cash that came with it and read the statement again to import this allotment from the statement.`;
+
+  test("each allotment goes in as a purchase at ₹0 once, and a second read finds it written either way", () => {
+    const data = allotted("10.000", "10.000");
+    const planned = plan(data);
+    assert.deepEqual(statuses(planned), ["new", "new", "new"]);
+    const sent = importRows(planned, () => false);
+    assert.deepEqual(bonuses(sent).map((r) => [r.activityType, r.quantity, r.unitPrice, r.amount]), [["BUY", "10.000", undefined, "0"], ["BUY", "10.000", undefined, "0"]]);
+    // The same allotments printed with ₹0, by ID and before the IDs.
+    const zero = allotted(bonus("10.000", { amount: "0.00" }), bonus("10.000", { amount: "0" }));
+    for (const store of [storedWithId, stored]) {
+      assert.deepEqual(statuses(plan(zero, sent.map(store))), ["existing", "existing", "existing"], store.name);
+      const main = sent.filter((r) => r.symbol !== "b").map(store);
+      assert.deepEqual(statuses(plan(zero, [...main, store(bonuses(sent)[0])])), ["existing", "existing", "new"], store.name);
+    }
+  });
+
+  test("a purchase or transfer in that may be the allotment entered by hand keeps it out, but an ordinary purchase doesn't", () => {
+    const data = allotted("10.000");
+    const [row] = bonuses(importRows(plan(data), () => false));
+    for (const [change, found] of [
+      // Its units, at a price or with a comment.
+      [{ unitPrice: "25", amount: "250.0000" }, "a purchase of 10.000 units of this fund at ₹25 a unit"],
+      [{ comment: "Bonus" }, 'a purchase of 10.000 units of this fund ("Bonus")'],
+      [{ activityType: "TRANSFER_IN", unitPrice: "25", amount: null }, "a transfer in of 10.000 units of this fund at ₹25 a unit"],
+      // Other units at no cost.
+      [{ quantity: "12.000", comment: "Bonus" }, 'a purchase of 12.000 units of this fund ("Bonus")'],
+    ]) {
+      const planned = plan(data, [{ ...stored(row), ...change }]);
+      assert.deepEqual(statuses(planned), ["new", "invalid"], JSON.stringify(change));
+      assert.equal(planned[1].problem, handEntered(found));
+      assert.equal(planned[1].handEntry.kind, "bonus");
+      assert.deepEqual(bonuses(importRows(planned, () => true)), []);
+    }
+    // A paid purchase of other units is an ordinary purchase; so is anything on another day, in another account or fund, or a sale.
+    for (const change of [
+      { quantity: "50.000", unitPrice: "25", amount: "1250.0000" },
+      { date: "2024-01-11T00:00:00+00:00", unitPrice: "25" },
+      { accountId: "elsewhere", unitPrice: "25" },
+      { ...otherFund(stored(row)), unitPrice: "25" },
+      { activityType: "SELL", unitPrice: "25" },
+    ]) {
+      assert.deepEqual(statuses(plan(data, [{ ...stored(row), ...change }])), ["new", "new"], JSON.stringify(change));
+    }
+    // The day's allotments, entered as one at a price, keep both out.
+    const two = allotted("6.000", "4.000");
+    const [first] = bonuses(importRows(plan(two), () => false));
+    const together = plan(two, [{ ...stored(first), quantity: "10.000", unitPrice: "25", amount: "250.0000" }]);
+    assert.deepEqual(statuses(together), ["new", "invalid", "invalid"]);
+    assert.deepEqual(together.slice(1).map((t) => t.problem), [1, 2].map(() => handEntered("a purchase of 10.000 units of this fund at ₹25 a unit")));
+    assert.equal(handEnteredReason(together[1].handEntry, 2), handEntered("a purchase of 10.000 units of this fund at ₹25 a unit", 2));
+    // Once one is imported, the other's units alone count.
+    const sent = bonuses(importRows(plan(two), () => false));
+    const after = plan(two, [storedWithId(sent[0]), { ...stored(first), quantity: "10.000", unitPrice: "25", amount: "250.0000" }]);
+    assert.deepEqual(statuses(after), ["new", "existing", "new"]);
+  });
+
+  test("allotments use gifts' date handling for manual entries, imports and edited imports", () => {
+    for (const [timeZone, date, otherDay] of [
+      ["Asia/Kolkata", "2024-01-10T20:30:00+00:00", "2024-01-11"],
+      ["America/Toronto", "2024-01-10T01:00:00+00:00", "2024-01-09"],
+    ]) {
+      const data = allotted("10.000", bonus("10.000", { date: otherDay }));
+      const [row] = bonuses(importRows(plan(data), () => false));
+      for (const [source, expected] of [
+        [{ sourceSystem: "MANUAL" }, ["new", "new", "invalid"]],
+        [{ sourceSystem: "CSV" }, ["new", "existing", "new"]],
+        [{ sourceSystem: "CSV", isUserModified: true }, ["new", "invalid", "invalid"]],
+      ]) {
+        const existing = [{ ...stored(row), date, ...source }];
+        const mapping = map(data, existing);
+        inLocalTimeZones(() => {
+          const planned = planImport(mapping, existing, check(rowsOf(mapping)), fundsOf(data), timeZone);
+          assert.deepEqual(statuses(planned), expected, JSON.stringify({ timeZone, source }));
+        });
+      }
+    }
+  });
+});
+
 describe("bank account", () => {
   const BANK = "bank-1";
   const banked = (data, existing = [], errors = {}) => plan(data, existing, errors, BANK);
