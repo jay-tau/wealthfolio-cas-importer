@@ -7,7 +7,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { fileURLToPath } from "node:url";
 import { readHoldings } from "../src/cas/holdings.ts";
 import { mapStatement, rowsMissClosing, withoutClosed, withReadableNames } from "../src/cas/mapping.ts";
-import { rowsOf, statementDay } from "../src/cas/plan.ts";
+import { planImport, rowsOf, statementDay } from "../src/cas/plan.ts";
 import { isDepository } from "../src/cas/types.ts";
 import { folioKey, fundKey } from "../src/lib/choices.ts";
 import { readWarning } from "../src/lib/parse-warnings.ts";
@@ -90,9 +90,17 @@ function countStatement(data, kind) {
     }
     const mapping = mapStatement(withoutClosed(withReadableNames(data)), CHOICES);
     const rows = rowsOf(mapping);
-    for (const row of rows) add(`rows.${row.activityType}`);
+    // #435: what the import sends, as the plan has it with no activities and every row passing
+    // Wealthfolio's check: it leaves out a gift or transmission that Wealthfolio's import could link
+    // with another transaction's transfer, a row left out for a reason of its own.
+    const planned = planImport(mapping, [], rows.map((row) => ({ ...row, isValid: true })), new Map());
+    const refused = new Set(planned.filter((t) => t.status === "invalid").map((t) => t.transaction));
+    for (const row of rowsOf({ ...mapping, transactions: mapping.transactions.filter((t) => !refused.has(t)) })) add(`rows.${row.activityType}`);
     add("heldTransactions", mapping.transactions.filter((t) => t.held).length);
-    for (const { leftOut } of mapping.outcomes) if (leftOut) add(`leftOut.${leftOut.kind}`);
+    for (const { leftOut, transaction } of mapping.outcomes) {
+      if (leftOut) add(`leftOut.${leftOut.kind}`);
+      else if (refused.has(transaction)) add("leftOut.row");
+    }
     for (const [key, count] of Object.entries(ruleCounts(mapping, rows))) add(key, count);
   } else {
     const holdings = readHoldings(data);

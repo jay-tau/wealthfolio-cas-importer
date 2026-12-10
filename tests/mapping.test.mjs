@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { abs, add, cmp, dec, format, mul, neg, sub } from "../src/cas/decimal.ts";
 import { closedScheme, mapStatement, withoutClosed, withReadableNames } from "../src/cas/mapping.ts";
-import { fundRef, indexActivities, RECORD_PREFIX, rowsOf } from "../src/cas/plan.ts";
+import { fundRef, indexActivities, planImport, RECORD_PREFIX, rowsOf } from "../src/cas/plan.ts";
 import { fundKey } from "../src/lib/choices.ts";
 
 const tx = (date, type, amount, units = null, nav = null, extra = {}) => ({
@@ -67,6 +67,16 @@ const map = (data, overrides) => {
   for (const { folio, row, transaction } of mapping.outcomes) if (transaction?.rows[0] === row) assert.equal(transaction.amc, folio.amc);
   return mapping;
 };
+
+/**
+ * #435: the folio and problem of each transaction `planImport` leaves out, on a Wealthfolio with
+ * `existing` activities and Wealthfolio's check passing every row: those it could link wrongly with
+ * another transfer the import may send.
+ */
+const leftOutByPlan = (mapping, existing = []) =>
+  planImport(mapping, existing, rowsOf(mapping).map((row) => ({ ...row })), new Map())
+    .filter((t) => t.problem)
+    .map((t) => [t.transaction.folio, t.problem]);
 
 /** What Wealthfolio's import would keep, and that each pair nets to zero. */
 function checkRows({ rows, activity, cash, bank, arriving, receiving, standIns }) {
@@ -1918,7 +1928,9 @@ describe("gifts", () => {
     "A gift to folio 33333333: Wealthfolio links this transfer out with that folio's transfer in, so the units keep the costs and purchase dates Wealthfolio has for them here.";
   const OTHER_SIDE = "The other side of this gift can't be imported, so neither side is.";
   const RIVAL =
-    "Wealthfolio's import could link this gift with another gift the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Enter these gifts in Wealthfolio by hand.";
+    "Wealthfolio's import could link this gift with another gift the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Check these gifts against the PDF, and enter by hand any that Wealthfolio doesn't have.";
+  const RIVAL_PAIR =
+    "Wealthfolio's import could link a side of this gift with another gift the other way on this day, with the same symbol and value, that isn't its other side, so neither side is imported. Check these gifts against the PDF, and enter by hand any that Wealthfolio doesn't have.";
 
   test("a gift received on its own is an external transfer in at the day's NAV, with no cash", () => {
     const mapping = map(statement(scheme("A", [giftIn()])));
@@ -2023,10 +2035,12 @@ describe("gifts", () => {
 
   test("gifts that only look alike aren't paired, and stay out when Wealthfolio could link them", () => {
     // Neither names the other's folio, or one names a third folio.
+    // #435: `planImport` leaves them out, as the import sends both.
     for (const [out, into] of [[giftOut({ gift_folio: null }), giftIn({ gift_folio: null })], [giftOut({ gift_folio: "99999999" }), giftIn()]]) {
       const mapping = map(twoFolios([purchase, out], [into]));
-      assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY"]);
-      assert.deepEqual(messages(mapping), [[GIVER, true, RIVAL], [RECEIVER, true, RIVAL]]);
+      assert.deepEqual(mapping.transactions.map((t) => [t.activity.activityType, !!t.receiving]), [["BUY", false], ["TRANSFER_OUT", false], ["TRANSFER_IN", false]]);
+      assert.deepEqual(mapping.warnings.filter((w) => w.leftOut), []);
+      assert.deepEqual(leftOutByPlan(mapping), [[GIVER, RIVAL], [RECEIVER, RIVAL]]);
     }
     // In one account the import links nothing, so each is a gift on its own.
     const oneAccount = map(twoFolios([purchase, giftOut({ gift_folio: null })], [giftIn({ gift_folio: null })]), {
@@ -2106,11 +2120,10 @@ describe("gifts", () => {
       ],
     };
     const mapping = map(data);
-    assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY", "BUY"]);
-    assert.deepEqual(
-      mapping.warnings.map((w) => [w.folio, w.message]),
-      [GIVER, RECEIVER, "55555555", "77777777"].map((f) => [f, RIVAL]),
-    );
+    assert.deepEqual(mapping.transactions.map((t) => [t.folio, t.activity.activityType, t.receiving?.folio ?? ""]), [
+      [GIVER, "BUY", ""], [GIVER, "TRANSFER_OUT", RECEIVER], ["55555555", "BUY", ""], ["55555555", "TRANSFER_OUT", "77777777"],
+    ]);
+    assert.deepEqual(leftOutByPlan(mapping), [[GIVER, RIVAL_PAIR], ["55555555", RIVAL_PAIR]]);
   });
 
   test("the import's symbol-only key can link unrelated gifts on different exchanges", () => {
@@ -2122,8 +2135,8 @@ describe("gifts", () => {
         asset: { ...input().target(f, s).asset, symbol: "SHARED", exchangeMic: f.folio === GIVER ? "XBOM" : "XNSE" },
       }),
     });
-    assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY"]);
-    assert.deepEqual(messages(mapping), [[GIVER, true, RIVAL], [RECEIVER, true, RIVAL]]);
+    assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY", "TRANSFER_OUT", "TRANSFER_IN"]);
+    assert.deepEqual(leftOutByPlan(mapping), [[GIVER, RIVAL], [RECEIVER, RIVAL]]);
   });
 
   test("ambiguous candidates remain standalone when excluded, and are left out when both folios are chosen", () => {
@@ -2883,7 +2896,7 @@ describe("transmission", () => {
   const LINKED =
     "A transmission to folio 55555555: Wealthfolio links this transfer out with that folio's transfer in, so the units keep the costs and purchase dates Wealthfolio has for them here.";
   const RIVAL =
-    "Wealthfolio's import could link this transmission with another transmission the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Enter these transmissions in Wealthfolio by hand.";
+    "Wealthfolio's import could link this transmission with another transmission the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Check these transmissions against the PDF, and enter by hand any that Wealthfolio doesn't have.";
   const LINKED_DELETE = "If that transfer is linked with one in another account, deleting either deletes both, so check both folios against the PDF first.";
 
   test("units received on their own are an external transfer in at the day's NAV, with no cash, and a stand-in note", () => {
@@ -2970,10 +2983,10 @@ describe("transmission", () => {
   test("a transmission pairs only with a transmission, but Wealthfolio could link it with a gift, so both stay out", () => {
     const giftIn = tx("2024-02-10", "GIFT_IN", "5000.00", "500.000", "10.0000", { description: "Gifting of units - From Folio No.44444444", gift_folio: "44444444" });
     const mapping = map(twoFolios([bought, passed()], [giftIn]));
-    assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY"]);
-    assert.deepEqual(messages(mapping), [
-      [PREVIOUS, true, "Wealthfolio's import could link this transmission with a gift the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Enter these transfers in Wealthfolio by hand."],
-      [HEIR, true, "Wealthfolio's import could link this gift with a transmission the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Enter these transfers in Wealthfolio by hand."],
+    assert.deepEqual(mapping.transactions.map((t) => [t.activity.activityType, !!t.receiving]), [["BUY", false], ["TRANSFER_OUT", false], ["TRANSFER_IN", false]]);
+    assert.deepEqual(leftOutByPlan(mapping), [
+      [PREVIOUS, "Wealthfolio's import could link this transmission with a gift the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Check these transfers against the PDF, and enter by hand any that Wealthfolio doesn't have."],
+      [HEIR, "Wealthfolio's import could link this gift with a transmission the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Check these transfers against the PDF, and enter by hand any that Wealthfolio doesn't have."],
     ]);
   });
 
@@ -2983,8 +2996,8 @@ describe("transmission", () => {
       [passed(), received({ description: "Transmission In From F. No. 99999999" })],
     ]) {
       const mapping = map(twoFolios([bought, out], [into]));
-      assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY"], into.description);
-      assert.deepEqual(messages(mapping), [[PREVIOUS, true, RIVAL], [HEIR, true, RIVAL]], into.description);
+      assert.deepEqual(mapping.transactions.map((t) => t.activity.activityType), ["BUY", "TRANSFER_OUT", "TRANSFER_IN"], into.description);
+      assert.deepEqual(leftOutByPlan(mapping), [[PREVIOUS, RIVAL], [HEIR, RIVAL]], into.description);
     }
     // A named side with other units is misread.
     const misread = map(twoFolios([bought, passed()], [received({ units: "499.000", amount: "4990.00" })]));
@@ -3092,8 +3105,8 @@ describe("transmission", () => {
   test("review round 1: folio references, blockers, reinvestment wording and rows that can't go in", () => {
     // Every folio a description names must be the other side's.
     const third = map(twoFolios([bought, passed()], [received({ description: "Transmission In from Folio No. 44444444 to Folio No. 78901234" })]));
-    assert.deepEqual(third.transactions.map((t) => t.activity.activityType), ["BUY"]);
-    assert.deepEqual(messages(third), [[PREVIOUS, true, RIVAL], [HEIR, true, RIVAL]]);
+    assert.deepEqual(third.transactions.map((t) => [t.activity.activityType, !!t.receiving]), [["BUY", false], ["TRANSFER_OUT", false], ["TRANSFER_IN", false]]);
+    assert.deepEqual(leftOutByPlan(third), [[PREVIOUS, RIVAL], [HEIR, RIVAL]]);
     // A reversed paid redemption with the same figures doesn't block a transmission's reversal.
     const sold = tx("2024-01-05", "REDEMPTION", "-5000.00", "-500.000", "10.0000");
     const resold = tx("2024-01-08", "REVERSAL", "5000.00", "500.000", "10.0000", { description: "Redemption Reversal" });
@@ -3271,10 +3284,11 @@ describe("transmission", () => {
     const accounts = (importUnbalanced) => ({ target: (f, s) => ({ ...input().target(f, s), accountId: f.folio === THIRD ? "account-B" : "account-A", importUnbalanced }) });
     const held = map(data, accounts(false));
     assert.deepEqual(held.transactions.map((t) => [t.folio, t.activity.activityType, !!t.held]), [[PREVIOUS, "TRANSFER_IN", true], [THIRD, "TRANSFER_OUT", false]]);
+    assert.deepEqual(leftOutByPlan(held), []);
     // Imported with its difference, it could be linked with that gift, so both stay out.
     const answered = map(data, accounts(true));
-    assert.deepEqual(answered.transactions, []);
-    assert.ok(answered.warnings.filter((w) => w.leftOut && !w.unbalanced).every((w) => /could link this/.test(w.message)));
+    assert.deepEqual(answered.transactions.map((t) => [t.folio, !!t.held]), [[PREVIOUS, false], [THIRD, false]]);
+    assert.deepEqual(leftOutByPlan(answered).map(([folio, problem]) => [folio, /^Wealthfolio's import could link this /.test(problem)]), [[PREVIOUS, true], [THIRD, true]]);
   });
 
   test("a segregated portfolio left out as its main fund's asset links with no transfer", () => {

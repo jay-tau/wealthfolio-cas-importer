@@ -475,10 +475,12 @@ units at that day's NAV, with no cash:
   a gift on its own.
 
 Wealthfolio links a transfer in and a transfer out of the same day, symbol and value that are imported
-together in two accounts, whatever else they say. So the import leaves out a gift that could be
-linked with any gift but its own other side, both sides when one can't be imported or their units
-or NAV don't match, and a pair Wealthfolio has only one side of, or both sides but not linked to
-each other. It also leaves out a gift with stamp duty or another charge attached, which a transfer
+together in two accounts, whatever else they say, but never a new transfer with a saved one. So the
+import leaves out a gift that could be linked with a gift or transmission the import may send with
+it, a possible duplicate included, that isn't its own other side; one Wealthfolio has already, or
+one left out for a reason of its own, such as a possible entry by hand, keeps no other out. It
+leaves out both sides when one can't be imported or their units or NAV don't match, and a pair
+Wealthfolio has only one side of, or both sides but not linked to each other. It also leaves out a gift with stamp duty or another charge attached, which a transfer
 can't carry, and one with no NAV. When more than one gift between the same two folios on a day has
 the same units and NAV, the add-on can't tell which are each other's sides and leaves them all out,
 in one account too. In one account it also leaves out a gift and one the other way with opposite
@@ -515,7 +517,7 @@ transmission the way it imports a gift, as a transfer of the units at that day's
 A printed amount further from units × NAV than the units' rounding, or with the other sign, is noted
 in **See every transaction**. The import leaves out a transmission with no NAV and one with stamp
 duty, STT or TDS attached. It also leaves out one that Wealthfolio's import could link with another
-gift or transmission the other way that can be imported, one whose other side can't be imported,
+gift or transmission the other way that the import may send with it, as for gifts, one whose other side can't be imported,
 equal ones between the same two folios that can't be told apart, and, in one account, two with
 matching figures whose descriptions name folios that don't match. Transmissions in a folio on one
 day with the same units and NAV are left out, of one fund or several, as their row IDs could swap

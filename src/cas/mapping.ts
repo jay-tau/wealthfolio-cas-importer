@@ -1038,8 +1038,6 @@ const listed = (items: string[]) => (items.length < 2 ? items.join("") : `${item
 /** The fund as the statement names it, by ISIN or else by registrar code. */
 const statementFund = ({ scheme }: Scheme) => scheme.isin ?? `${scheme.rta}|${scheme.rta_code}`;
 const confirmedFund = ({ target }: Scheme) => target && fundRef(target.asset.symbol, target.asset.exchangeMic);
-/** The units × NAV Wealthfolio's import compares when it links a transfer in with a transfer out. */
-const giftValue = ({ row }: Entry) => (row.units !== null && row.nav !== null ? mul(abs(dec(row.units)), dec(row.nav)) : undefined);
 /** The folio number casparser reads from a gift's description: the folio's first run of digits. */
 const folioNumber = (folio: string) => folio.match(/\d+/)?.[0];
 
@@ -1065,33 +1063,14 @@ const namedFolios = (entry: Entry) =>
 /**
  * #1, #426: a gift or transmission whose other side is in this statement too: a gift pairs with a
  * gift, a transmission with a transmission. Wealthfolio's import links a transfer out and a transfer
- * in of one day, symbol and value in two accounts, whatever else they say, so one that another transfer
- * the other way, of either kind, could be taken for is left out. A row a reversal undoes still pairs
- * with its other side, which `pairGifts` then leaves out too, but no rival is one: it isn't imported.
+ * in of one day, symbol and value in two accounts, whatever else they say, so `planImport` leaves out
+ * one that another transfer the other way, of either kind, that the import may send with it could be
+ * taken for (#435). A row a reversal undoes still pairs with its other side, which `pairGifts` then
+ * leaves out too.
  */
 function matchGifts(schemes: Scheme[]) {
   const gifts = schemes.filter((s) => s.target).flatMap((s) => s.entries.filter(isTransfer));
   const opposite = (a: Entry, b: Entry) => receives(a) !== receives(b) && a.row.date === b.row.date;
-  // A row that can't go in links with nothing: one a reversal undoes, one in a fund left out whole or held back,
-  // one with a problem of its own, such as a charge on its day or a pairing it can't make, units with
-  // the wrong sign, or one whose other side can't go in. It still pairs with its other side, which it
-  // then takes with it.
-  // A fund whose rows don't add up holds its rows back until the user chooses to import it with the
-  // difference, which maps the statement again.
-  const valid = (entry: Entry) =>
-    !entry.reversedBy && !entry.scheme.problem && !heldBack(entry.scheme) && !entry.problem && !entry.charges.length &&
-    entry.row.units !== null && dec(entry.row.units).n * (receives(entry) ? 1n : -1n) > 0n;
-  // A pair in one account, or confirmed as two assets, is left out whole in `pairGifts`.
-  const pairable = ({ scheme, counterpart }: Entry) =>
-    !counterpart || (scheme.target!.accountId !== counterpart.scheme.target!.accountId && confirmedFund(scheme) === confirmedFund(counterpart.scheme));
-  const importable = (entry: Entry) => valid(entry) && (!entry.counterpart || valid(entry.counterpart)) && pairable(entry);
-  // The import compares symbols without exchanges: two accounts, one day, symbol and value.
-  const linkable = (a: Entry, b: Entry) => {
-    const [x, y] = [giftValue(a), giftValue(b)];
-    const symbol = a.scheme.target?.asset.symbol.trim().toUpperCase();
-    return opposite(a, b) && !!symbol && symbol === b.scheme.target?.asset.symbol.trim().toUpperCase() &&
-      a.scheme.target!.accountId !== b.scheme.target!.accountId && !!x && !!y && cmp(x, y) === 0;
-  };
   // At least one side names the other's folio, and neither names another.
   const names = (a: Entry, b: Entry) => {
     const [x, y] = [folioNumber(a.scheme.folio.folio), folioNumber(b.scheme.folio.folio)];
@@ -1131,26 +1110,12 @@ function matchGifts(schemes: Scheme[]) {
     }
     // #426: sides with matching figures in one account whose descriptions name folios that don't
     // match: as external transfers they could replace the units' costs and dates, so neither goes in.
-    // In two accounts, the import could link them, so they're rivals.
+    // In two accounts, the import could link them, so `planImport` leaves them out as rivals.
     const unsure = !gift.counterpart && gifts.find((g) =>
       !g.counterpart && across(gift, g) && figures(gift, g) && !names(gift, g) && (namedFolios(gift).length > 0 || namedFolios(g).length > 0) &&
       g.scheme.target!.accountId === gift.scheme.target!.accountId);
     if (unsure) {
       gift.problem ??= `This ${word} and one the other way in folio ${unsure.scheme.folio.folio} have opposite units and the same NAV, but the folios their descriptions name don't match, so the add-on can't tell whether they're each other's sides, and neither is imported. Check both rows against the PDF and enter them in Wealthfolio by hand.`;
-    }
-  }
-  // Which rows can go in, once their pairings are known, so a rival left out here keeps no other out.
-  const sendable = new Set(gifts.filter(importable));
-  for (const gift of sendable) {
-    const word = transferWord(gift);
-    // A gift left out here takes its other side with it, in `pairGifts`.
-    const rivals = gifts.filter((g) => g !== gift.counterpart && sendable.has(g) && linkable(gift, g));
-    if (rivals.length) {
-      const kinds = new Set(rivals.map(transferWord));
-      const alike = kinds.size === 1 && kinds.has(word);
-      const other = alike ? `another ${word}` : kinds.size === 1 ? `a ${[...kinds][0]}` : "another transfer";
-      gift.problem ??=
-        `Wealthfolio's import could link this ${word} with ${other} the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Enter ${alike ? `these ${word}s` : "these transfers"} in Wealthfolio by hand.`;
     }
   }
 }

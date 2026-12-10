@@ -25,6 +25,30 @@ test("counts the made-up statements", async () => {
   }
 });
 
+test("counts a gift left out for another the import could link it with as a left-out row, not an import row (#435)", async () => {
+  const data = JSON.parse(await fixture("made-up-cas"));
+  const [folio] = data.folios;
+  const [scheme] = folio.schemes;
+  // A gift of 10 units out of one made-up folio and an unrelated one into another, on one day.
+  const gift = (number, type, nav, open, close) => ({
+    ...folio,
+    folio: number,
+    schemes: [{
+      ...scheme, open, close, close_calculated: close,
+      transactions: [{ date: "2024-06-03", description: "Gifting of units", amount: null, units: type === "GIFT_OUT" ? "-10.000" : "10.000", nav, nav_derived: false, balance: close, type, dividend_rate: null, gift_folio: "99999999" }],
+    }],
+  });
+  const base = countJson(JSON.stringify(data)).counts;
+  const changed = (nav) => {
+    const { counts } = countJson(JSON.stringify({ ...data, folios: [...data.folios, gift("55555555", "GIFT_OUT", "50.0000", "10.000", "0.000"), gift("66666666", "GIFT_IN", nav, "0.000", "10.000")] }));
+    return Object.fromEntries(COUNT_KEYS.filter((key) => counts[key] !== base[key]).map((key) => [key, counts[key] - base[key]]));
+  };
+  const added = { folios: 2, schemes: 2, transactionRows: 2, schemesWithinTolerance: 2 };
+  assert.deepEqual(changed("50.0000"), { ...added, "leftOut.row": 2 });
+  // At another NAV, the import couldn't link them, and both go in.
+  assert.deepEqual(changed("51.0000"), { ...added, "rows.TRANSFER_IN": 1, "rows.TRANSFER_OUT": 1 });
+});
+
 test("counts a summary ambiguity separately and counts its holding as left out", async () => {
   const data = JSON.parse(await fixture("made-up-summary-cams"));
   const [folio] = data.folios;
