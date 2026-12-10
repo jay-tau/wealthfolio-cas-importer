@@ -338,10 +338,12 @@ const completeEarlier = (t: PlannedTransaction) => t.earlier?.every(
  * theirs, so a day's bonus allotments in held funds count towards one entered for them all.
  */
 function settle(planned: PlannedTransaction[], { existing, funds, timeZone, available, likely }: Matching, availableBeforeHeld: Matching["available"]) {
+  // Activities rows of this import are matched with, and the row of each.
+  const claims = new Map(planned.flatMap((t) => [...t.rows, ...(t.earlier ?? [])].flatMap((r) => (r.existingId ? [[r.existingId, t] as const] : []))));
   for (const t of planned) {
     if (t.problem || transferOf(t.transaction) !== "transmission") continue;
     const trade = t.rows.map((r) => !r.existingId && earlierTrade(r.activity, existing, funds, timeZone)).find(Boolean);
-    if (trade) t.problem = savedAsTrade(trade);
+    if (trade) t.problem = savedAsTrade(trade, !!claims.get(trade.id));
   }
   // #426: count a fund's pending bonus units by account and day, keeping the two passes' subtotals.
   const unheldAllotments = new Map<string, Dec>();
@@ -617,19 +619,30 @@ function earlierTrade(activity: ActivityImport, existing: ActivityDetails[], fun
   const type = activity.activityType === "TRANSFER_IN" ? "BUY" : activity.activityType === "TRANSFER_OUT" ? "SELL" : undefined;
   if (!type || !activity.symbol?.trim()) return undefined;
   const fund = fundRef(activity.symbol, activity.exchangeMic);
-  const folio = (activity.metadata as { folio?: string } | undefined)?.folio;
+  // Statements print a folio's number with or without spaces around its check digits.
+  const folioKey = (folio: unknown) => (typeof folio === "string" ? folio.replace(/\s+/g, "") : undefined);
+  const folio = folioKey((activity.metadata as { folio?: string } | undefined)?.folio);
   return existing.find((a) => {
     const saved = addonMetadata(a);
     return a.accountId === activity.accountId && a.activityType === type && !!a.assetId && funds.get(a.assetId) === fund &&
       entryDays(a, timeZone).includes(day(activity.date)) && amount(a.quantity) === amount(activity.quantity) &&
-      !!recordOf(a) && saved?.folio === folio && typeof saved?.description === "string" && /transmission/i.test(saved.description);
+      !!recordOf(a) && !!folio && folioKey(saved?.folio) === folio && typeof saved?.description === "string" && /transmission/i.test(saved.description);
   });
 }
 
-/** Why a transmission isn't imported when `earlierTrade` found the trade an earlier import saved for it. */
-function savedAsTrade(trade: ActivityDetails) {
+/**
+ * Why a transmission isn't imported when `earlierTrade` found the trade an earlier import saved for it.
+ * When another row of this import is `claimed` by it, by its row ID, the IDs of the folio's day have
+ * shifted, as when this statement prints the transmission's amount otherwise. That row's own saved
+ * rows then carry another ID, so deleting the trade would import that row again.
+ */
+function savedAsTrade(trade: ActivityDetails, claimed: boolean) {
   const as = trade.activityType === "BUY" ? "purchase" : "sale";
-  return `Wealthfolio has ${handEntry([trade], "transmission").names} on this day, which an earlier import saved from this transmission's row, as releases up to 3.4.1 read it as a ${as}, so it isn't imported. Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row, and read the statement again to import the transmission as a transfer. ${REVERSAL_CASH_NOTE}`;
+  const found = `Wealthfolio has ${handEntry([trade], "transmission").names} on this day, which an earlier import saved from this transmission's row, as releases up to 3.4.1 read it as a ${as}, so it isn't imported.`;
+  if (claimed) {
+    return `${found} Another row of this statement is matched with that ${as} by its row ID, as the row IDs of this folio's day changed, so the add-on can't tell which saved rows belong to which row, and deleting that ${as} would import the other row again. Check the PDF and this day's activities in Wealthfolio, and correct them by hand if they differ.`;
+  }
+  return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row, and read the statement again to import the transmission as a transfer. ${REVERSAL_CASH_NOTE}`;
 }
 
 /** Form edits preserve CSV origin but can change its date; untouched imports keep their UTC day. */

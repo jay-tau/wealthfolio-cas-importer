@@ -1093,6 +1093,26 @@ describe("transmission", () => {
     }
   });
 
+  test("a saved transmission trade is found whatever spaces its folio number had, and isn't to be deleted when another row is matched with it", () => {
+    const spaced = (folio, ...schemes) => ({ ...statement(), folios: [{ ...statement().folios[0], folio, schemes }] });
+    const legacy = importRows(planMoves(spaced("91234567 / 12", scheme("A", [{ ...received, type: "PURCHASE" }]))).planned, () => false);
+    const saved = legacy.map((r) => ({ ...storedWithId(r), accountId: "account-91234567/12", metadata: { addons: { "cas-importer": r.metadata } } }));
+    const [held] = planMoves(spaced("91234567/12", scheme("A", [{ ...received, amount: null }])), saved).planned;
+    assert.equal(held.status, "invalid");
+    assert.match(held.problem, /^Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row/);
+    // Releases up to 3.4.1 saved the transmission as a purchase, then an equal purchase of another
+    // fund that day. With the transmission's amount blank, that purchase's row ID is the old
+    // transmission's, so it's matched with that trade, and deleting the trade would import it again.
+    const bought = tx("2024-02-10", "PURCHASE", "500.00", "10.000", "50.0000", { description: "Purchase" });
+    const before = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }]), scheme("B", [bought]))).planned, () => false);
+    const kept = before.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
+    const planned = planMoves(statement(scheme("A", [{ ...received, amount: null }]), scheme("B", [bought])), kept).planned;
+    assert.deepEqual(statuses(planned), ["invalid", "existing"]);
+    assert.equal(planned[0].problem,
+      "Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row, as releases up to 3.4.1 read it as a purchase, so it isn't imported. Another row of this statement is matched with that purchase by its row ID, as the row IDs of this folio's day changed, so the add-on can't tell which saved rows belong to which row, and deleting that purchase would import the other row again. Check the PDF and this day's activities in Wealthfolio, and correct them by hand if they differ.");
+    assert.deepEqual(importRows(planned, () => false), []);
+  });
+
   test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {
     // As releases up to 3.4.1 imported the row: casparser 1.4.1's purchase, with a transfer from the bank account.
     const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }])), [], "bank-1").planned, () => false);

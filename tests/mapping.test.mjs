@@ -3019,7 +3019,11 @@ describe("transmission", () => {
     ]) {
       const mapping = map(statement(scheme("A", rows)));
       assert.deepEqual(mapping.transactions.map((t) => t.rows), rows[0] === bought ? [[bought]] : [], what);
-      assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [[rows.slice(-2), PAIR(what)]], what);
+      // Without a NAV, the add-on can't look for its transfer.
+      const unknown = rows.at(-2).nav === null
+        ? ` The add-on can't tell whether Wealthfolio has this transmission's transfer from an earlier import. If it has, delete it only after confirming the fund and checking that it came from this transmission. ${LINKED_DELETE}`
+        : "";
+      assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [[rows.slice(-2), `${PAIR(what)}${unknown}`]], what);
       assert.deepEqual(mapping.outcomes.slice(-2).map((o) => o.leftOut.kind), ["reversal", "reversal"]);
     }
     // Wealthfolio has the transfer from an earlier import.
@@ -3109,7 +3113,7 @@ describe("transmission", () => {
     assert.deepEqual(messages(unpriced), [[PREVIOUS, true, `${misread(HEIR)} ${OUT_BY_HAND}`], [HEIR, true, misread(PREVIOUS)]]);
   });
 
-  test("a reversed side's other side says so, also with a reason of its own, and a saved transfer without a NAV is found by its ID", () => {
+  test("a reversed side's other side says so, also with a reason of its own, and a pair without a NAV says what to do about a saved transfer", () => {
     const undoIn = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
     const REVERSED = "A reversal undoes the other side of this transmission, in folio 55555555, so neither side is imported. Check both folios against the PDF. If Wealthfolio has this transmission as a linked transfer, deleting either side deletes both.";
     // The other side has a charge.
@@ -3123,17 +3127,41 @@ describe("transmission", () => {
     const saved = map(twoFolios([bought, passed()], [received(), undoIn]), indexed(legacy));
     assert.equal(messages(saved)[0][2],
       `${REVERSED} Wealthfolio has a sale or cash matching this transmission, perhaps from an earlier import that read it as a sale. Check the PDF, then delete that sale and its cash only after confirming the fund and checking that those rows came from this row: the reversal undoes the transmission. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.`);
-    // This version's transfer of a transmission whose later statement prints no NAV.
-    const [transfer] = rowsOf(map(statement(scheme("A", [received({ amount: null })]))));
+    // Without a NAV, which its ID needs too, the add-on can't look for this version's transfer of it.
     const blank = { amount: null, nav: null };
-    const found = map(statement(scheme("A", [received(blank), { ...undoIn, ...blank }])), indexed([transfer]));
-    assert.match(summary(found).warnings[0], /Wealthfolio has a possible match for this transmission's transfer\./);
+    const unpriced = map(statement(scheme("A", [received(blank), { ...undoIn, ...blank }])));
+    assert.deepEqual(summary(unpriced).warnings, [
+      "This transmission in has the opposite units and amount to the reversal, so neither row is imported. Check in the PDF that the reversal undoes this transmission in. It may undo one on an earlier statement. " +
+        "The add-on can't tell whether Wealthfolio has this transmission's transfer from an earlier import. If it has, delete it only after confirming the fund and checking that it came from this transmission. If that transfer is linked with one in another account, deleting either deletes both, so check both folios against the PDF first.",
+    ]);
   });
 
-  test("two funds' equal transmissions of a day keep their IDs when a statement lists them in another order", () => {
+  test("two funds' equal transmissions of a day keep their IDs when a statement lists them in another order, or the confirmed fund changes", () => {
     const other = received({ nav: "20.0000", amount: "10000.00" });
-    const ids = (...schemes) => Object.fromEntries(map(statement(...schemes)).transactions.map((t) => [t.scheme, t.activity.sourceRecordId]));
-    assert.deepEqual(ids(scheme("A", [received()]), scheme("B", [other])), ids(scheme("B", [other]), scheme("A", [received()])));
+    const ids = (overrides, ...schemes) => Object.fromEntries(map(statement(...schemes), overrides).transactions.map((t) => [t.scheme, t.activity.sourceRecordId]));
+    const listed = ids(undefined, scheme("A", [received()]), scheme("B", [other]));
+    assert.deepEqual(ids(undefined, scheme("B", [other]), scheme("A", [received()])), listed);
+    // An exchange corrected on the confirmed fund keeps the IDs.
+    const moved = { target: (f, s) => ({ ...input().target(f, s), asset: { ...input().target(f, s).asset, exchangeMic: "XNSE" } }) };
+    assert.deepEqual(ids(moved, scheme("A", [received()]), scheme("B", [other])), listed);
+  });
+
+  test("sides with matching figures whose descriptions name folios that don't match stay out in one account", () => {
+    const into = received({ description: "Transmission In from Folio No. 44444444 to Folio No. 78901234" });
+    const oneAccount = map(twoFolios([bought, passed()], [into]), { target: (f, s) => ({ ...input().target(f, s), accountId: "account-1" }) });
+    assert.deepEqual(oneAccount.transactions.map((t) => t.activity.activityType), ["BUY"]);
+    const unsure = (other) => `This transmission and one the other way in folio ${other} have opposite units and the same NAV, but the folios their descriptions name don't match, so the add-on can't tell whether they're each other's sides, and neither is imported. Check both rows against the PDF and enter them in Wealthfolio by hand.`;
+    assert.deepEqual(messages(oneAccount), [[PREVIOUS, true, unsure(HEIR)], [HEIR, true, unsure(PREVIOUS)]]);
+    // Neither naming a folio, they stay two external transfers, as agreed for unnamed sides.
+    const unnamed = map(twoFolios([bought, passed()], [received({ description: "Transmission In" })]), { target: (f, s) => ({ ...input().target(f, s), accountId: "account-1" }) });
+    assert.deepEqual(unnamed.transactions.map((t) => [t.activity.activityType, t.activity.isExternal ?? ""]), [["BUY", ""], ["TRANSFER_OUT", true], ["TRANSFER_IN", true]]);
+  });
+
+  test("a segregated portfolio left out as its main fund's asset links with no transfer", () => {
+    const segregated = { scheme: "Made-up Fund - Segregated Portfolio 1 - Direct Plan - Growth" };
+    const data = { ...statement(), folios: [folio(PREVIOUS, scheme("M", [bought]), scheme("S", [passed()], segregated)), folio(HEIR, scheme("M", [received({ description: "Transmission In" })]))] };
+    const mapping = map(data, { target: (f, s) => ({ ...input().target(f, s), asset: { ...input().target(f, s).asset, symbol: "INF-M" } }) });
+    assert.deepEqual(mapping.transactions.map((t) => [t.folio, t.activity.activityType, t.activity.isExternal ?? ""]), [[PREVIOUS, "BUY", ""], [HEIR, "TRANSFER_IN", true]]);
   });
 
   test("each transmission has an ID of its own, the same whether its amount is printed or blank", () => {
