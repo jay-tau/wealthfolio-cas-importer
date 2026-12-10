@@ -254,13 +254,12 @@ allotment without a payment, which no earlier version imported, has an ID of its
 blank amount and ₹0 alike: its folio number, date and units, numbered when such allotments repeat. A
 transmission, which earlier versions could import only as a trade, also has an ID of its own, the
 same whether the statement prints its amount or not: its folio number, date, units and NAV, numbered
-by fund as the statement names it, then in order, when such transmissions repeat. The fund
-isn't part of any of these IDs, since one statement can omit a fund's ISIN or print another
-registrar code than another, and neither is the fund house, whose name changes when it's renamed.
-Two funds' equal rows in one folio, or two fund houses' folios with the same number and equal rows,
-are told apart by their order alone; another order can swap which equal activity each matches.
-Transmissions are told apart by their NAV, then by fund; when a statement adds another equal one,
-the add-on looks for each fund's transfer under the IDs of them all.
+when such transmissions repeat. The fund isn't part of any of these IDs, since one statement can
+omit a fund's ISIN or print another registrar code than another, and neither is the fund house,
+whose name changes when it's renamed. Two funds' equal rows in one folio, or two fund houses' folios
+with the same number and equal rows, are told apart by their order alone; another order can swap
+which equal activity each matches. Two funds' transmissions in a folio on one day are told apart by
+their NAV too; when that is also the same, their IDs could swap, so neither is imported.
 The trade, its cash and the bank account's side each have their own. Wealthfolio and the add-on
 match a row with the activity imported with its ID into the same account, even after
 you edit that activity, so equal transactions, such as the same purchase on one day in two folios,
@@ -518,8 +517,10 @@ in **See every transaction**. The import leaves out a transmission with no NAV a
 duty, STT or TDS attached. It also leaves out one that Wealthfolio's import could link with another
 gift or transmission the other way that can be imported, one whose other side can't be imported,
 equal ones between the same two folios that can't be told apart, and, in one account, two with
-matching figures whose descriptions name folios that don't match. A transmission whose row ID
-Wealthfolio has on a transfer of another fund is left out too, to check by hand. A transfer in Wealthfolio
+matching figures whose descriptions name folios that don't match. Two funds' transmissions in a
+folio on one day with the same units and NAV are left out, as their row IDs could swap from one
+statement to another, and so is a transmission whose row ID Wealthfolio has on a transfer of another
+fund; the warnings ask you to check that day's transfers by hand. A transfer in Wealthfolio
 equal to the import's row counts as imported before. One of these units on that day at another
 price or with a comment, or a purchase or sale of them, entered by hand, leaves the transmission out,
 and the warning names it. To add a transmission by hand, choose **Add Activity**, then **Transfer** and
@@ -542,7 +543,9 @@ section: a transmission in when it removes units, a transmission out when it add
 opposite units and amount, a blank amount counting as ₹0. A direction it names must agree with its
 units. When it finds a match, the add-on leaves out both rows, and a paired transmission's other
 side too, and asks you to verify them against the PDF. If Wealthfolio has the transmission, as this
-version's transfer or an older version's trade, the warning says what to delete. An earlier reversal
+version's transfer or an older version's trade, the warning says what to delete. A trade found only
+by the description the add-on saved with it may be matched with another row of the statement, so
+for that one the warning asks you to correct the day's activities by hand. An earlier reversal
 with the opposite figures, a transmission with a charge on its day, or more than one possible match
 leaves the reversal out, and its warning names the transmissions it may undo. Deleting either side
 of a linked transfer deletes both, so check both folios before deleting one.

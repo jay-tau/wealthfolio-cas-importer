@@ -3186,11 +3186,20 @@ describe("transmission", () => {
   });
 
   test("review round 3: equal NAVs, rows already left out, and a reversed side's saved transfer", () => {
-    // Two funds' equal transmissions with the same NAV too keep their IDs, placed by fund, in either order.
-    const ids = (...schemes) => Object.fromEntries(map(statement(...schemes)).transactions.map((t) => [t.scheme, t.activity.sourceRecordId]));
-    const listed = ids(scheme("A", [received()]), scheme("B", [received()]));
-    assert.notEqual(listed.A, listed.B);
-    assert.deepEqual(ids(scheme("B", [received()]), scheme("A", [received()])), listed);
+    // Two funds' transmissions of a folio with the same day, units and NAV too can't keep their IDs,
+    // so neither goes in; one fund's equal transmissions are the same activity, so both do.
+    const EQUAL = "Another fund's transmission in this folio on this day has the same units and NAV, and the add-on can't give them row IDs that stay the same on every statement, so neither is imported. Check this day's transfers in Wealthfolio against the PDF and add any that are missing by hand.";
+    const funds = map(statement(scheme("A", [received()]), scheme("B", [received()])));
+    assert.deepEqual(funds.transactions, []);
+    assert.deepEqual(summary(funds).warnings, [EQUAL, EQUAL]);
+    assert.deepEqual(funds.outcomes.map((o) => o.leftOut.kind), ["row", "row"]);
+    // Also when one of them is in a scheme the user left out, as both still count towards the IDs.
+    const unchosen = map(statement(scheme("A", [received()]), scheme("B", [received()])), { target: (f, s) => (s.isin === "INF-B" ? undefined : input().target(f, s)) });
+    assert.deepEqual(unchosen.transactions, []);
+    const one = map(statement(scheme("A", [received(), received()])));
+    assert.deepEqual(one.transactions.map((t) => t.activity.activityType), ["TRANSFER_IN", "TRANSFER_IN"]);
+    // Another NAV tells them apart.
+    assert.equal(map(statement(scheme("A", [received()]), scheme("B", [received({ nav: "20.0000", amount: "10000.00" })]))).transactions.length, 2);
     // A row left out for folios that don't match keeps no unrelated receipt in another account out.
     const THIRD = "77777777";
     const named = received({ description: "Transmission In from Folio No. 99999999" });

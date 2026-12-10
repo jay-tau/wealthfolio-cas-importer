@@ -82,12 +82,6 @@ export interface MappedTransaction {
   /** Fields of `activity` whose values stand in for ones the statement doesn't give. */
   standIns?: (keyof ActivityImport)[];
   /**
-   * #426: for a transmission's transfer equal to others of its folio, day, units and NAV, by its row
-   * ID, the row IDs of them all. A statement that adds another of them can move each one's place, and
-   * so its ID; `planImport` finds the transfer Wealthfolio has of its fund under any of these.
-   */
-  twins?: Record<string, string[]>;
-  /**
    * The funds whose rows don't add up that hold it back, its own or a merger's or gift's other side's:
    * it isn't checked or imported until the user chooses to import each with its difference.
    * Wealthfolio may have it already.
@@ -307,19 +301,12 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
     folio.schemes.map((scheme) => readScheme(folio, scheme, data.statement_period.from, input)),
   );
   for (const folio of data.folios) matchMergers(schemes.filter((s) => s.folio === folio));
-  // Before transfers are matched, so a segregated portfolio left out as its main fund's asset links with none.
+  // Before transfers are matched, so a segregated portfolio left out as its main fund's asset, or
+  // transmissions left out for their IDs, link with none.
   const wrongAsset = checkSegregated(schemes);
+  checkEqualTransmissions(schemes);
   matchGifts(schemes);
-  const { ids, legacy, twins } = rowIds(schemes);
-  /** `MappedTransaction.twins` for the transmissions among these entries. */
-  const twinsOf = (...entries: Entry[]) => {
-    const found = entries.flatMap((entry) => {
-      const group = twins.get(entry.row);
-      const id = entry.rows?.activity.sourceRecordId;
-      return group && id ? [[id, group] as const] : [];
-    });
-    return found.length ? { twins: Object.fromEntries(found) } : {};
-  };
+  const { ids, legacy } = rowIds(schemes);
   /** The ID releases up to 3.4.1 gave the row, which older imports may have saved it with. */
   const legacyId = (entry: Entry) => legacy.get(entry.scheme)![entry.index];
   for (const entry of schemes.flatMap((s) => s.entries)) {
@@ -373,7 +360,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           // An unmatched reversal keeps its own warning too, as the fund's problem doesn't say to check it,
           // and so does a redemption that a purchase a reversal undoes may have put back.
           const message = checked
-            ? withEarlierReversal(pairMessage(checked, target, legacyId(checked), twins.get(checked.row) ?? [ids.get(state)![checked.index]], input), entry, target, id, input)
+            ? withEarlierReversal(pairMessage(checked, target, legacyId(checked), ids.get(state)![checked.index], input), entry, target, id, input)
             : (entry.row.type === "REVERSAL" || entry.bounce) && entry.problem
               ? withEarlierReversal(entry.problem, entry, target, id, input)
               : (entry.putBackNotes?.join(" ") ?? earlierReversalNote(entry, target, id, input));
@@ -395,7 +382,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
       if (entry.attached) continue;
       if (entry.reverses) {
         const original = entry.reverses;
-        const message = withEarlierReversal(pairMessage(original, target!, legacyId(original), twins.get(original.row) ?? [ids.get(state)![original.index]], input), entry, target!, legacyId(entry), input);
+        const message = withEarlierReversal(pairMessage(original, target!, legacyId(original), ids.get(state)![original.index], input), entry, target!, legacyId(entry), input);
         warn([original.row, ...original.charges, ...rows], message);
         const leftOut = { kind: "reversal" as const, reason: message };
         counted.push({ entry: original, leftOut }, { entry, leftOut });
@@ -437,7 +424,6 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
             activity: number(into.rows!.activity),
           },
           ...heldBy(entry, into),
-          ...twinsOf(entry, into),
         };
         mapping.transactions.push(transaction);
         made.set(entry, transaction).set(into, transaction);
@@ -452,7 +438,6 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
           bank: bank && number(bank),
           ...(standIns && { standIns }),
           ...heldBy(entry),
-          ...twinsOf(entry),
         };
         mapping.transactions.push(transaction);
         made.set(entry, transaction);
@@ -1520,15 +1505,13 @@ const reversedMove = (entry: Entry) => !!(entry.reversedBy || entry.counterpart?
 
 /**
  * A matched reversal's warning, with what to do about a trade an earlier version imported for a
- * transmission it undoes. `id` is the row's legacy ID, `ownIds` its own and those of transmissions
- * equal to it, which need its NAV: without one, the add-on can't look for this version's transfer of
- * it, so the warning says what to do if Wealthfolio has one. With a NAV, they find it even when its
- * rows weren't built.
+ * transmission it undoes. `id` is the row's legacy ID, `ownId` its own, which needs its NAV: without
+ * one, the add-on can't look for this version's transfer of it, so the warning says what to do if
+ * Wealthfolio has one. With a NAV, its ID finds it even when its rows weren't built.
  */
-function pairMessage(original: Entry, target: SchemeTarget, id: string, ownIds: string[], input: MappingInput) {
+function pairMessage(original: Entry, target: SchemeTarget, id: string, ownId: string, input: MappingInput) {
   const priced = original.row.nav !== null && dec(original.row.nav).n > 0n;
-  // Under any ID of its equal transmissions, as another statement may have placed it elsewhere among them.
-  const recorded = original.kind === "transmission" && priced && ownIds.some((own) => !!input.hasRecord?.(target.accountId, own));
+  const recorded = original.kind === "transmission" && priced && !!input.hasRecord?.(target.accountId, ownId);
   const message = reversalMessage(original, input, recorded);
   const unknown = original.kind === "transmission" && !original.rows && !priced
     ? `The add-on can't tell whether Wealthfolio has this transmission's transfer from an earlier import. If it has, delete it only after confirming the fund and checking that it came from this transmission. ${LINKED_DELETE_NOTE}`
@@ -1650,13 +1633,13 @@ function mergerGroup(accountId: string, out: Entry, into: Entry) {
  * as the purchase casparser 1.4.1 read it as, so the rows after it keep their IDs.
  *
  * #426: so does a transmission, which earlier versions could import only as a trade: its folio, day,
- * signed units and NAV, and its place among such transmissions. A transmission is imported only with
- * a NAV, which tells two funds' equal transmissions of a day apart. Those with the same NAV too, such
- * as a fund's growth and IDCW options before their first payout, are placed by the fund as the
- * statement names it, then in the statement's order, so they don't swap IDs when a statement lists
- * them in another order; the confirmed fund isn't used, as it can change. The amount is left out, as
- * statements can print it or leave it blank. `legacy` keeps every row's ID as releases up to 3.4.1
- * gave it, which an earlier import of a transmission as a trade may have.
+ * signed units and NAV, and how many such transmissions come before it. A transmission is imported
+ * only with a NAV, which tells two funds' equal transmissions of a day apart; the confirmed fund isn't
+ * used, as it can change. Two funds' transmissions with the same NAV too, such as a fund's growth and
+ * IDCW options before their first payout, would swap IDs when a statement lists them in another
+ * order, so `checkEqualTransmissions` leaves them out. The amount is left out, as statements can print
+ * it or leave it blank. `legacy` keeps every row's ID as releases up to 3.4.1 gave it, which an
+ * earlier import of a transmission as a trade may have.
  */
 function rowIds(schemes: Scheme[]) {
   const ids = new Map<Scheme, string[]>();
@@ -1664,30 +1647,7 @@ function rowIds(schemes: Scheme[]) {
   const counts = new Map<string, number>();
   const allotments = new Map<string, number>();
   const value = (d: string | null) => (d === null ? "" : format(dec(d)));
-  const moveKey = (folio: CasFolio, row: CasTransaction) => [folio.folio.replace(/\s+/g, ""), row.date, value(row.units), value(row.nav)].join("|");
-  // Each transmission's place among the equal ones, by fund, then in the statement's order.
-  const places = new Map<CasTransaction, number>();
-  const equal = new Map<string, { row: CasTransaction; fund: string; at: number }[]>();
-  for (const state of schemes) {
-    for (const row of state.scheme.transactions) {
-      if (row.type !== "TRANSMISSION_IN" && row.type !== "TRANSMISSION_OUT") continue;
-      const key = moveKey(state.folio, row);
-      const rows = equal.get(key) ?? [];
-      equal.set(key, [...rows, { row, fund: statementFund(state), at: rows.length }]);
-    }
-  }
-  for (const rows of equal.values()) {
-    rows.sort((a, b) => (a.fund < b.fund ? -1 : a.fund > b.fund ? 1 : 0) || a.at - b.at);
-    rows.forEach(({ row }, place) => places.set(row, place));
-  }
-  const moveId = (key: string, place: number) => sha256(`cas-importer transmission ${key}|${place}`);
-  /** Each transmission equal to others, with the row IDs of them all. */
-  const twins = new Map<CasTransaction, string[]>();
-  for (const [key, rows] of equal) {
-    if (rows.length < 2) continue;
-    const group = rows.map((_, place) => moveId(key, place));
-    for (const { row } of rows) twins.set(row, group);
-  }
+  const transmissions = new Map<string, number>();
   /** How many rows before this one share its key, counting it in. */
   const next = (seen: Map<string, number>, key: string) => {
     const before = seen.get(key) ?? 0;
@@ -1703,13 +1663,44 @@ function rowIds(schemes: Scheme[]) {
       if (earlierKind(earlierType(row))) counts.set(key, count + 1);
       const old = sha256(`cas-importer row ${key}|${count}`);
       if (row.type === "BONUS" && noPayment(row.amount)) return [sha256(`cas-importer bonus ${where}|${next(allotments, where)}`), old];
-      if (row.type === "TRANSMISSION_IN" || row.type === "TRANSMISSION_OUT") return [moveId(moveKey(folio, row), places.get(row)!), old];
+      if (row.type === "TRANSMISSION_IN" || row.type === "TRANSMISSION_OUT") {
+        const moved = transmissionKey(folio, row);
+        return [sha256(`cas-importer transmission ${moved}|${next(transmissions, moved)}`), old];
+      }
       return [old, old];
     });
     ids.set(state, rows.map(([id]) => id));
     legacy.set(state, rows.map(([, old]) => old));
   }
-  return { ids, legacy, twins };
+  return { ids, legacy };
+}
+
+/** What a transmission's row ID hashes besides its place: its folio, day, signed units and NAV. */
+function transmissionKey(folio: CasFolio, row: CasTransaction) {
+  const value = (d: string | null) => (d === null ? "" : format(dec(d)));
+  return [folio.folio.replace(/\s+/g, ""), row.date, value(row.units), value(row.nav)].join("|");
+}
+
+/**
+ * #426: transmissions of two or more funds of a folio with the same day, units and NAV. Their row IDs
+ * go by their place, which another statement can change, as by listing them in another order or adding
+ * one; Wealthfolio would then take one fund's transfer for another's, or skip a row whose ID it has.
+ * So none of them is imported. Equal transmissions of one fund are the same activity, whichever ID
+ * each has.
+ */
+function checkEqualTransmissions(schemes: Scheme[]) {
+  const groups = new Map<string, Entry[]>();
+  for (const entry of schemes.flatMap((s) => s.entries)) {
+    if (entry.kind !== "transmission") continue;
+    const key = transmissionKey(entry.scheme.folio, entry.row);
+    groups.set(key, [...(groups.get(key) ?? []), entry]);
+  }
+  for (const group of groups.values()) {
+    if (new Set(group.map((entry) => statementFund(entry.scheme))).size < 2) continue;
+    for (const entry of group) {
+      entry.problem ??= "Another fund's transmission in this folio on this day has the same units and NAV, and the add-on can't give them row IDs that stay the same on every statement, so neither is imported. Check this day's transfers in Wealthfolio against the PDF and add any that are missing by hand.";
+    }
+  }
 }
 
 /** A PAN: five letters, four digits and a letter. */

@@ -1129,20 +1129,15 @@ describe("transmission", () => {
     const [t] = planMoves(statement(scheme("A", [received], { rta_code: "B" })), saved).planned;
     assert.equal(t.status, "invalid");
     assert.equal(t.problem,
-      "Wealthfolio has a transfer of another fund saved with this transmission's row ID, perhaps an equal transmission of another fund on this day, or this one imported before you confirmed another fund for it, so it isn't imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.");
+      "Wealthfolio has a transfer of another fund saved with this transmission's row ID, perhaps this one imported before you confirmed another fund for it, or an equal transmission of another fund on this day, so it isn't imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.");
     assert.deepEqual(importRows([t], () => true), []);
     // Its own fund's transfer is this transmission.
     assert.deepEqual(statuses(planMoves(alone, saved).planned), ["existing"]);
   });
 
-  test("a statement that adds an equal receipt of another fund finds each fund's saved transfer, and another fund's is held to check", () => {
-    // Fund Z's receipt is saved alone; a later statement adds fund A's equal receipt, placed before it.
-    const saved = importRows(planMoves(statement(scheme("Z", [received]))).planned, () => false).map(storedWithId);
-    const both = planMoves(statement(scheme("A", [received]), scheme("Z", [received])), saved).planned;
-    assert.deepEqual(both.map((t) => [t.transaction.scheme, t.status]), [["A", "new"], ["Z", "existing"]]);
-    assert.deepEqual(importRows(both, () => false).map((r) => [r.activityType, r.symbol]), [["TRANSFER_IN", "a"]]);
-    // Without fund Z in the statement, its transfer is under fund B's ID, which a pair can't take:
-    // held to check, though the pair's other side is in Wealthfolio.
+  test("another fund's transfer under a pair's row ID holds the pair, though its other side is in Wealthfolio", () => {
+    // Fund Z's receipt was saved alone; this statement lists fund B's equal pair instead, so B's
+    // receipt has the ID Z's transfer was saved with.
     const out = importRows(planMoves({ ...statement(), folios: [folio(PREVIOUS, scheme("B", [passed]))] }).planned, () => false).map(storedWithId);
     const z = importRows(planMoves({ ...statement(), folios: [folio(HEIR, scheme("Z", [received]))] }).planned, () => false).map(storedWithId);
     const [t] = planMoves({ ...statement(), folios: [folio(PREVIOUS, scheme("B", [passed])), folio(HEIR, scheme("B", [received]))] }, [...out, ...z]).planned;

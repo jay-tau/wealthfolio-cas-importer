@@ -315,7 +315,7 @@ export function planImport(
     // Stored group rows can make a new conversion fail the whole import.
     groups: new Set(existing.flatMap((a) => groupOf(a) ?? [])),
     likely: giftEntries(existing, funds, timeZone),
-    pending: new Map(),
+    pending: new Set(),
   };
   const unheld = planSome(mapping.transactions.filter((t) => !t.held), matching);
   const held = mapping.transactions.filter((t) => t.held);
@@ -338,9 +338,9 @@ const completeEarlier = (t: PlannedTransaction) => t.earlier?.every(
  * The transactions' hand entries and statuses, after both of `planImport`'s passes have matched
  * theirs, so a day's bonus allotments in held funds count towards one entered for them all.
  */
-function settle(planned: PlannedTransaction[], { existing, funds, timeZone, available, likely, records, pending }: Matching, availableBeforeHeld: Matching["available"]) {
-  // Unclaimed by any transmission of its fund once both passes are done, it isn't this one's to import over.
-  for (const [t, key] of pending) if (records.get(key)?.length) t.problem = FOREIGN_TRANSMISSION;
+function settle(planned: PlannedTransaction[], { existing, funds, timeZone, available, likely, pending }: Matching, availableBeforeHeld: Matching["available"]) {
+  // Over any problem its pair's sides gave it: importing it again or deleting one side won't do.
+  for (const t of pending) t.problem = FOREIGN_TRANSMISSION;
   // Activities rows of this import are matched with, and the row of each.
   const claims = new Map(planned.flatMap((t) => [...t.rows, ...(t.earlier ?? [])].flatMap((r) => (r.existingId ? [[r.existingId, t] as const] : []))));
   for (const t of planned) {
@@ -417,38 +417,17 @@ interface Matching {
   byId: ReadonlyMap<string, ActivityDetails>;
   groups: ReadonlySet<string>;
   likely: ReturnType<typeof giftEntries>;
-  /**
-   * #426: transmissions whose own row ID Wealthfolio has on a transfer of another fund, with that
-   * ID's key in `records`. Another transmission of the group can claim it; one no row claims is
-   * this transmission's under another fund.
-   */
-  pending: Map<PlannedTransaction, string>;
+  /** #426: transmissions whose row ID Wealthfolio has on a transfer of another fund. */
+  pending: Set<PlannedTransaction>;
 }
 
 /** `planImport` for some of the mapping's transactions. */
 function planSome(transactions: MappedTransaction[], { existing, checked, funds, timeZone, available, records, byId, groups, pending }: Matching) {
-  /**
-   * #426: the transfer Wealthfolio has of a transmission's fund under its row ID or those of the
-   * transmissions equal to it, its own first, as a statement that adds an equal one can place it
-   * elsewhere. Another fund's transfer under its own ID is left for that fund's transmission.
-   */
-  const takeTwin = (activity: ActivityImport, ids: string[]) => {
-    const fund = fundRef(activity.symbol!, activity.exchangeMic);
-    for (const id of ids) {
-      const found = records.get(recordKey(activity.accountId, id));
-      const at = found?.findIndex((saved) => {
-        const { assetId } = byId.get(saved)!;
-        return !!assetId && funds.get(assetId) === fund;
-      }) ?? -1;
-      if (at >= 0) return found!.splice(at, 1)[0];
-    }
-    return undefined;
-  };
   let position = 0;
   const planned: PlannedTransaction[] = transactions.map((transaction) => {
     let tradeFound = false;
     // #426: a transmission's ID found on a transfer of another fund.
-    let foreign: string | undefined;
+    let foreign = false;
     const moved = transferOf(transaction) === "transmission";
     const plan = (activity: ActivityImport, settled = false): PlannedRow => {
       // A held transaction's rows aren't checked: it isn't imported as it is.
@@ -457,12 +436,13 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
       // bank account was chosen; the bank's side never does: its deposits and withdrawals are the
       // bank's own rows.
       const keys = activity === transaction.cash ? cashIdentities(activity) : [{ key: rowIdentity(activity), type: undefined }];
-      const own = activity.sourceRecordId;
-      const twin = moved && !!own && !!activity.symbol?.trim();
-      const recorded = settled || !own ? undefined
-        : twin ? takeTwin(activity, [own, ...(transaction.twins?.[own] ?? []).filter((id) => id !== own)])
-        : records.get(recordKey(activity.accountId, own))?.shift();
-      if (twin && !settled && !recorded && records.get(recordKey(activity.accountId, own!))?.length) foreign = recordKey(activity.accountId, own!);
+      const found = settled || !activity.sourceRecordId ? undefined : records.get(recordKey(activity.accountId, activity.sourceRecordId))?.shift();
+      // #426: a transmission's ID on a transfer of another fund isn't this transmission.
+      const saved = found && byId.get(found)!;
+      const elsewhere = moved && !!saved && !!activity.symbol?.trim() &&
+        (!saved.assetId || funds.get(saved.assetId) !== fundRef(activity.symbol, activity.exchangeMic));
+      if (elsewhere) foreign = true;
+      const recorded = elsewhere ? undefined : found;
       const recordedType = recorded && byId.get(recorded)!.activityType;
       const deferCash = activity === transaction.cash && !tradeFound;
       const match = recorded || settled || deferCash ? undefined : keys.find(({ key }) => available.get(key)?.length);
@@ -496,7 +476,7 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
     const settled = rows.every((r) => r.existingId);
     if (transaction.bank) rows.push(plan(transaction.bank, settled));
     const t: PlannedTransaction = { transaction, rows, status: "new" };
-    if (foreign) pending.set(t, foreign);
+    if (foreign) pending.add(t);
     return t;
   });
 
@@ -590,12 +570,12 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
 }
 
 /**
- * #426: a transmission's ID names it by its folio, day, units and NAV, and its place among equal ones
- * by fund, so a transfer of another fund with it can be an equal transmission of another fund, or this
- * one imported before its fund was confirmed as another.
+ * #426: a transmission's ID names it by its folio, day, units and NAV, and its place among equal ones,
+ * so a transfer of another fund with it can be this one imported before its fund was confirmed as
+ * another, or an equal transmission of another fund that this statement doesn't list.
  */
 const FOREIGN_TRANSMISSION =
-  "Wealthfolio has a transfer of another fund saved with this transmission's row ID, perhaps an equal transmission of another fund on this day, or this one imported before you confirmed another fund for it, so it isn't imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.";
+  "Wealthfolio has a transfer of another fund saved with this transmission's row ID, perhaps this one imported before you confirmed another fund for it, or an equal transmission of another fund on this day, so it isn't imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.";
 const CHANGED_CONVERSION =
   "Wealthfolio has this conversion from an earlier import, changed since, so it isn't imported again. To import it as the statement has it, delete the conversion in Wealthfolio (deleting either row deletes both) and read the statement again.";
 const PART_OF_EARLIER =
