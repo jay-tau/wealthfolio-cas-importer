@@ -3263,7 +3263,7 @@ describe("transmission", () => {
 
   test("a transmission an earlier version imported as a trade is left out, saying how to reconcile it", () => {
     const action = (as, after) => `Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.`;
-    const reread = ", and read the statement again: unless something else keeps it out, Review then imports the transmission as a transfer";
+    const reread = ", and read the statement again: unless something else keeps it out, Review then offers the transmission for import as a transfer";
     const HELD = "Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported.";
     for (const [row, type, as, rows] of [
       [received(), "PURCHASE", "purchase", []],
@@ -3297,15 +3297,15 @@ describe("transmission", () => {
     const stamped = [received(), charge("2024-02-10", "STAMP_DUTY_TAX", "0.25")];
     const legacyStamped = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }, stamped[1]]))));
     assert.match(summary(map(statement(scheme("A", stamped)), indexed(legacyStamped))).warnings[0],
-      /^This transmission has stamp duty on its day, .* A saved Wealthfolio row may be the purchase .* came from this row, and read the statement again: unless something else keeps it out, Review then imports the transmission as a transfer\./);
+      /^This transmission has stamp duty on its day, .* A saved Wealthfolio row may be the purchase .* came from this row, and read the statement again: unless something else keeps it out, Review then offers the transmission for import as a transfer\./);
     // So does one whose pair's other side can't go in, here for its STT.
     const legacyIn = rowsOf(map({ ...statement(), folios: [folio(HEIR, scheme("A", [{ ...received(), type: "PURCHASE" }]))] }));
     const charged = map(twoFolios([bought, passed(), charge("2024-02-10", "STT_TAX", "0.25")], [received()]), indexed(legacyIn));
     assert.match(charged.warnings.find((w) => w.folio === HEIR).message,
-      /^Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported\. .* came from this row, and read the statement again: unless something else keeps it out, Review then imports the transmission as a transfer\./);
+      /^Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported\. .* came from this row, and read the statement again: unless something else keeps it out, Review then offers the transmission for import as a transfer\./);
     // Without that charge, the pair goes in once the earlier trade is deleted, so reading again is the advice.
     const plain = map(twoFolios([bought, passed()], [received()]), indexed(legacyIn));
-    assert.match(plain.warnings.find((w) => w.folio === HEIR).message, /came from this row, and read the statement again: unless something else keeps it out, Review then imports the transmission as a transfer\./);
+    assert.match(plain.warnings.find((w) => w.folio === HEIR).message, /came from this row, and read the statement again: unless something else keeps it out, Review then offers the transmission for import as a transfer\./);
     assert.equal(plain.warnings.find((w) => w.folio === PREVIOUS).message, "The other side of this transmission can't be imported, so neither side is.");
     // A reversed transmission's pair says so, with what to delete.
     const undo = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });

@@ -1495,7 +1495,7 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
     ? why
     : equal
       ? `, and then correct this day's transfers in Wealthfolio by hand${why}`
-      : ", and read the statement again: unless something else keeps it out, Review then imports the transmission as a transfer";
+      : ", and read the statement again: unless something else keeps it out, Review then offers the transmission for import as a transfer";
   return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. ${REVERSAL_CASH_NOTE}`;
 }
 

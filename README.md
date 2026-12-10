@@ -536,7 +536,7 @@ with the transmission's figures, or a purchase or sale of its units that day tha
 from a row of this folio naming transmission, the import leaves the transmission out. The warning says to check the PDF,
 delete that trade and its cash only after confirming the fund and that they came from this row, and
 read the statement again; unless something else keeps the transmission out, which Review then names,
-it imports it as a transfer. Unlink a cash transfer first and keep any row from your bank statement.
+it offers it for import as a transfer. Unlink a cash transfer first and keep any row from your bank statement.
 When the transmission is reversed or equal to another on that day, or another row of the statement is
 matched with that trade by a row ID that changed, the warning asks you to correct the day's
 activities by hand instead of reading the statement again.
