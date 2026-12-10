@@ -253,13 +253,13 @@ casparser 1.4.1 read as trades and now reads as bonus units, transmission or rev
 allotment without a payment, which no earlier version imported, has an ID of its own that reads a
 blank amount and ₹0 alike: its folio number, date and units, numbered when such allotments repeat. A
 transmission, which earlier versions could import only as a trade, also has an ID of its own, the
-same whether the statement prints its amount or not: its folio number, date, units and NAV, numbered
-when such transmissions repeat. The fund isn't part of any of these IDs, since one statement can
+same whether the statement prints its amount or not: its folio number, date, units and NAV. The fund
+isn't part of any of these IDs, since one statement can
 omit a fund's ISIN or print another registrar code than another, and neither is the fund house,
 whose name changes when it's renamed. Two funds' equal rows in one folio, or two fund houses' folios
 with the same number and equal rows, are told apart by their order alone; another order can swap
-which equal activity each matches. Two funds' transmissions in a folio on one day are told apart by
-their NAV too; when that is also the same, their IDs could swap, so neither is imported.
+which equal activity each matches. Transmissions in a folio on one day are told apart by their NAV
+too; equal ones could swap IDs from one statement to another, so none of them is imported.
 The trade, its cash and the bank account's side each have their own. Wealthfolio and the add-on
 match a row with the activity imported with its ID into the same account, even after
 you edit that activity, so equal transactions, such as the same purchase on one day in two folios,
@@ -517,10 +517,10 @@ in **See every transaction**. The import leaves out a transmission with no NAV a
 duty, STT or TDS attached. It also leaves out one that Wealthfolio's import could link with another
 gift or transmission the other way that can be imported, one whose other side can't be imported,
 equal ones between the same two folios that can't be told apart, and, in one account, two with
-matching figures whose descriptions name folios that don't match. Two funds' transmissions in a
-folio on one day with the same units and NAV are left out, as their row IDs could swap from one
-statement to another, and so is a transmission whose row ID Wealthfolio has on a transfer of another
-fund; the warnings ask you to check that day's transfers by hand. A transfer in Wealthfolio
+matching figures whose descriptions name folios that don't match. Transmissions in a folio on one
+day with the same units and NAV are left out, of one fund or several, as their row IDs could swap
+from one statement to another, and so is a transmission whose row ID Wealthfolio has on a transfer
+of another fund; the warnings ask you to check that day's transfers and correct them by hand. A transfer in Wealthfolio
 equal to the import's row counts as imported before. One of these units on that day at another
 price or with a comment, or a purchase or sale of them, entered by hand, leaves the transmission out,
 and the warning names it. To add a transmission by hand, choose **Add Activity**, then **Transfer** and

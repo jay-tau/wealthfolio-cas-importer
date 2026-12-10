@@ -284,6 +284,8 @@ interface Entry {
   partner?: Entry;
   /** The other side of a gift between two folios of this statement. */
   counterpart?: Entry;
+  /** #426: a transmission equal to another of its folio and day, whose row ID can change: `checkEqualTransmissions`. */
+  equalMoves?: boolean;
   rows?: {
     activity: ActivityImport;
     cash?: ActivityImport;
@@ -1483,7 +1485,11 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
   if (!byId && !byValue) {
     return `${found} Another row of this statement may be matched with that ${as} by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand: the reversal undoes the transmission.`;
   }
-  const after = reversedMove(entry) ? ": the reversal undoes the transmission" : ", and read the statement again to import the transmission as a transfer";
+  const after = reversedMove(entry)
+    ? ": the reversal undoes the transmission"
+    : entry.equalMoves
+      ? ", and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out"
+      : ", and read the statement again to import the transmission as a transfer";
   return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. ${REVERSAL_CASH_NOTE}`;
 }
 
@@ -1506,14 +1512,16 @@ const reversedMove = (entry: Entry) => !!(entry.reversedBy || entry.counterpart?
 /**
  * A matched reversal's warning, with what to do about a trade an earlier version imported for a
  * transmission it undoes. `id` is the row's legacy ID, `ownId` its own, which needs its NAV: without
- * one, the add-on can't look for this version's transfer of it, so the warning says what to do if
- * Wealthfolio has one. With a NAV, its ID finds it even when its rows weren't built.
+ * one, or for one equal to another, the add-on can't look for this version's transfer of it, so the
+ * warning says what to do if Wealthfolio has one. With a NAV, its ID finds it even when its rows
+ * weren't built.
  */
 function pairMessage(original: Entry, target: SchemeTarget, id: string, ownId: string, input: MappingInput) {
-  const priced = original.row.nav !== null && dec(original.row.nav).n > 0n;
+  // An equal transmission's ID can have been another's on an earlier statement.
+  const priced = original.row.nav !== null && dec(original.row.nav).n > 0n && !original.equalMoves;
   const recorded = original.kind === "transmission" && priced && !!input.hasRecord?.(target.accountId, ownId);
-  const message = reversalMessage(original, input, recorded);
-  const unknown = original.kind === "transmission" && !original.rows && !priced
+  const message = reversalMessage(original.equalMoves ? { ...original, rows: undefined } : original, input, recorded);
+  const unknown = original.kind === "transmission" && !priced
     ? `The add-on can't tell whether Wealthfolio has this transmission's transfer from an earlier import. If it has, delete it only after confirming the fund and checking that it came from this transmission. ${LINKED_DELETE_NOTE}`
     : undefined;
   const note = original.kind === "transmission" ? earlierTransmissionNote(original, target, id, input) : undefined;
@@ -1637,7 +1645,7 @@ function mergerGroup(accountId: string, out: Entry, into: Entry) {
  * only with a NAV, which tells two funds' equal transmissions of a day apart; the confirmed fund isn't
  * used, as it can change. Two funds' transmissions with the same NAV too, such as a fund's growth and
  * IDCW options before their first payout, would swap IDs when a statement lists them in another
- * order, so `checkEqualTransmissions` leaves them out. The amount is left out, as statements can print
+ * order, so `checkEqualTransmissions` leaves out every transmission equal to another. The amount is left out, as statements can print
  * it or leave it blank. `legacy` keeps every row's ID as releases up to 3.4.1 gave it, which an
  * earlier import of a transmission as a trade may have.
  */
@@ -1682,23 +1690,27 @@ function transmissionKey(folio: CasFolio, row: CasTransaction) {
 }
 
 /**
- * #426: transmissions of two or more funds of a folio with the same day, units and NAV. Their row IDs
- * go by their place, which another statement can change, as by listing them in another order or adding
- * one; Wealthfolio would then take one fund's transfer for another's, or skip a row whose ID it has.
- * So none of them is imported. Equal transmissions of one fund are the same activity, whichever ID
- * each has.
+ * #426: transmissions of a folio with the same day, units and NAV, which only a NAV makes importable.
+ * Their row IDs go by their place, which another statement can change, as by listing them in another
+ * order or adding one, or a reversal can make them differ; Wealthfolio would then take one's transfer
+ * for another's, or skip a row whose ID it has. So none of them is imported, and a reversed one's
+ * warning can't say whether Wealthfolio has its transfer.
  */
 function checkEqualTransmissions(schemes: Scheme[]) {
   const groups = new Map<string, Entry[]>();
   for (const entry of schemes.flatMap((s) => s.entries)) {
-    if (entry.kind !== "transmission") continue;
+    const { nav } = entry.row;
+    if (entry.kind !== "transmission" || nav === null || dec(nav).n <= 0n) continue;
     const key = transmissionKey(entry.scheme.folio, entry.row);
     groups.set(key, [...(groups.get(key) ?? []), entry]);
   }
   for (const group of groups.values()) {
-    if (new Set(group.map((entry) => statementFund(entry.scheme))).size < 2) continue;
+    if (group.length < 2) continue;
     for (const entry of group) {
-      entry.problem ??= "Another fund's transmission in this folio on this day has the same units and NAV, and the add-on can't give them row IDs that stay the same on every statement, so neither is imported. Check this day's transfers in Wealthfolio against the PDF and add any that are missing by hand.";
+      entry.equalMoves = true;
+      // A reversed one is left out with its reversal.
+      if (entry.reversedBy) continue;
+      entry.problem ??= "Another transmission in this folio on this day has the same units and NAV, and the add-on can't give such transmissions row IDs that stay the same on every statement, so none of them is imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.";
     }
   }
 }

@@ -3186,9 +3186,9 @@ describe("transmission", () => {
   });
 
   test("review round 3: equal NAVs, rows already left out, and a reversed side's saved transfer", () => {
-    // Two funds' transmissions of a folio with the same day, units and NAV too can't keep their IDs,
-    // so neither goes in; one fund's equal transmissions are the same activity, so both do.
-    const EQUAL = "Another fund's transmission in this folio on this day has the same units and NAV, and the add-on can't give them row IDs that stay the same on every statement, so neither is imported. Check this day's transfers in Wealthfolio against the PDF and add any that are missing by hand.";
+    // Transmissions of a folio with the same day, units and NAV too can't keep their IDs, of two funds
+    // or one, so none goes in.
+    const EQUAL = "Another transmission in this folio on this day has the same units and NAV, and the add-on can't give such transmissions row IDs that stay the same on every statement, so none of them is imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.";
     const funds = map(statement(scheme("A", [received()]), scheme("B", [received()])));
     assert.deepEqual(funds.transactions, []);
     assert.deepEqual(summary(funds).warnings, [EQUAL, EQUAL]);
@@ -3197,7 +3197,25 @@ describe("transmission", () => {
     const unchosen = map(statement(scheme("A", [received()]), scheme("B", [received()])), { target: (f, s) => (s.isin === "INF-B" ? undefined : input().target(f, s)) });
     assert.deepEqual(unchosen.transactions, []);
     const one = map(statement(scheme("A", [received(), received()])));
-    assert.deepEqual(one.transactions.map((t) => t.activity.activityType), ["TRANSFER_IN", "TRANSFER_IN"]);
+    assert.deepEqual([one.transactions, summary(one).warnings], [[], [EQUAL, EQUAL]]);
+    // Without a NAV, they aren't imported anyway, and say how to add them by hand.
+    const unpriced = map(statement(scheme("A", [received({ nav: null, amount: null })]), scheme("B", [received({ nav: null, amount: null })])));
+    assert.ok(summary(unpriced).warnings.every((w) => w.startsWith("This transmission has no NAV")));
+    // A reversed one is matched with its reversal, and its warning can't tell whether Wealthfolio has its transfer.
+    const undone = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
+    const [transferOfOne] = rowsOf(map(statement(scheme("A", [received()]))));
+    const reversedOne = map(statement(scheme("B", [received()]), scheme("A", [received(), undone])), indexed([transferOfOne]));
+    assert.deepEqual(reversedOne.transactions, []);
+    assert.deepEqual(summary(reversedOne).warnings, [
+      EQUAL,
+      "This transmission in has the opposite units and amount to the reversal, so neither row is imported. Check in the PDF that the reversal undoes this transmission in. It may undo one on an earlier statement. " +
+        `The add-on can't tell whether Wealthfolio has this transmission's transfer from an earlier import. If it has, delete it only after confirming the fund and checking that it came from this transmission. ${LINKED_DELETE}`,
+    ]);
+    // An earlier import's trade of one of them is to be cleaned up, but not by reading the statement again.
+    const legacyOne = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));
+    const cleanup = map(statement(scheme("A", [received()]), scheme("B", [received()])), indexed(legacyOne));
+    assert.match(summary(cleanup).warnings[0],
+      /^Another transmission in this folio .* A saved Wealthfolio row may be the purchase or cash from an earlier import of this transmission, .* came from this row, and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out\./);
     // Another NAV tells them apart.
     assert.equal(map(statement(scheme("A", [received()]), scheme("B", [received({ nav: "20.0000", amount: "10000.00" })]))).transactions.length, 2);
     // A row left out for folios that don't match keeps no unrelated receipt in another account out.
@@ -3224,10 +3242,8 @@ describe("transmission", () => {
     const ids = (mapping) => mapping.transactions.map((t) => t.activity.sourceRecordId);
     const [printed] = ids(map(statement(scheme("A", [received()]))));
     assert.deepEqual(ids(map(statement(scheme("A", [received({ amount: null })])))), [printed]);
-    // Equal transmissions of a day each have their own, in the statement's order.
-    const twice = ids(map(statement(scheme("A", [received(), received()]))));
-    assert.equal(twice[0], printed);
-    assert.notEqual(twice[1], printed);
+    // Equal transmissions of a day aren't imported: `checkEqualTransmissions`.
+    assert.deepEqual(ids(map(statement(scheme("A", [received(), received()])))), []);
     // Not the ID earlier versions gave the row when they imported it as a purchase.
     const [legacy] = ids(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));
     assert.notEqual(printed, legacy);
