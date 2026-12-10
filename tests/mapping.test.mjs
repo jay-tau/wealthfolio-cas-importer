@@ -3332,6 +3332,10 @@ describe("transmission", () => {
     const otherFund = rowsOf(map(statement(scheme("B", [{ ...received(), type: "PURCHASE" }]))));
     assert.equal(otherFund[0].sourceRecordId, rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))))[0].sourceRecordId);
     assert.deepEqual(map(statement(scheme("A", [received()])), indexed(otherFund)).transactions.map((t) => t.activity.activityType), ["TRANSFER_IN"]);
+    // Also when that fund isn't one of this statement's, as Review's fund map then lacks it.
+    const savedB = otherFund.map((row, i) => ({ ...row, id: `saved-${i}`, assetId: row.symbol || null, sourceRecordId: `${RECORD_PREFIX}${row.sourceRecordId}` }));
+    const onlyA = indexActivities(savedB, new Map([["INF-A", fundRef("INF-A", "XBOM")]]));
+    assert.deepEqual(map(statement(scheme("A", [received()])), { alreadyImported: onlyA.has, hasRecord: onlyA.hasRecord }).transactions.map((t) => t.activity.activityType), ["TRANSFER_IN"]);
     // A reversed transmission's pair says so, with what to delete.
     const undo = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
     const legacy = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));

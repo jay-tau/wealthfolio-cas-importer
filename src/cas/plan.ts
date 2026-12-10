@@ -289,14 +289,14 @@ export function indexActivities(existing: ActivityDetails[], funds: FundRefs) {
       cashIdentities(row).some(({ key }) => index.has(key)),
     /**
      * Whether the add-on recorded this ID in the account, on an activity of `fund` when it's given.
-     * An activity of no confirmed fund, such as a cash row, counts for any.
+     * An activity of no asset, such as a cash row, counts for any; one of an asset that isn't `fund`,
+     * confirmed for this statement or not, doesn't.
      */
     hasRecord: (accountId: string, id: string, fund?: string) =>
       (records.get(recordKey(accountId, id)) ?? []).some((saved) => {
         if (fund === undefined) return true;
         const { assetId } = byActivity.get(saved)!;
-        const of = assetId ? funds.get(assetId) : undefined;
-        return of === undefined || of === fund;
+        return !assetId || funds.get(assetId) === fund;
       }),
     index,
     records,
@@ -563,8 +563,12 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
     if (t.transaction.cash && !t.rows[0].existingId) takeAvailable(t.rows[1]);
     // Sent alone, one side of a gift or transmission between two folios would be a transfer with no other side.
     if (t.transaction.receiving && t.rows.some((r) => r.existingId) && !t.rows.every((r) => r.existingId)) {
-      // A side linked with a transfer elsewhere takes that transfer with it when deleted.
-      const linked = t.rows.some((r) => r.existingId && groupOf(byId.get(r.existingId)!));
+      // A side linked with a transfer elsewhere takes that transfer with it when deleted; a group left
+      // with one leg, once the other was deleted, links nothing.
+      const linked = t.rows.some((r) => {
+        const group = r.existingId && groupOf(byId.get(r.existingId)!);
+        return !!group && existing.some((a) => a.id !== r.existingId && groupOf(a) === group);
+      });
       t.problem = linked ? `${partOfGift(transferOf(t.transaction))} ${LINKED_SIDE}` : partOfGift(transferOf(t.transaction));
     }
   }

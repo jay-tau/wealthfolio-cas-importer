@@ -1056,9 +1056,13 @@ describe("transmission", () => {
       assert.deepEqual(statuses(half), ["invalid"]);
       assert.equal(half[0].problem, partly);
       // Linked with a transfer elsewhere, as the note for a transmission on its own suggests, deleting it deletes that one too.
-      const linkedHalf = planMoves(pair, [{ ...storedWithId(side), sourceGroupId: "linked-elsewhere" }]).planned;
+      const saved = { ...storedWithId(side), sourceGroupId: "linked-elsewhere" };
+      const elsewhere = { ...stored(side), id: "activity-elsewhere", accountId: "account-other", activityType: side.activityType === "TRANSFER_IN" ? "TRANSFER_OUT" : "TRANSFER_IN", sourceGroupId: "linked-elsewhere" };
+      const linkedHalf = planMoves(pair, [saved, elsewhere]).planned;
       assert.equal(linkedHalf[0].problem,
         `${partly} That side is linked with a transfer in another account, and Wealthfolio deletes both sides of a linked transfer, so check that one first, and unlink the two if it must be kept.`);
+      // A group left with this side alone, its other side deleted, links nothing.
+      assert.equal(planMoves(pair, [saved]).planned[0].problem, partly);
     }
   });
 
