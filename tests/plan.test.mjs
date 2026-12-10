@@ -1202,6 +1202,8 @@ describe("bonus allotments", () => {
     // A paid purchase of other units is an ordinary purchase; so is anything on another day, in another account or fund, or a sale.
     for (const change of [
       { quantity: "50.000", unitPrice: "25", amount: "1250.0000" },
+      { quantity: "50.000", fee: "0.50" },
+      { quantity: "50.000", tax: "0.05" },
       { date: "2024-01-11T00:00:00+00:00", unitPrice: "25" },
       { accountId: "elsewhere", unitPrice: "25" },
       { ...otherFund(stored(row)), unitPrice: "25" },
@@ -1220,6 +1222,19 @@ describe("bonus allotments", () => {
     const sent = bonuses(importRows(plan(two), () => false));
     const after = plan(two, [storedWithId(sent[0]), { ...stored(first), quantity: "10.000", unitPrice: "25", amount: "250.0000" }]);
     assert.deepEqual(statuses(after), ["new", "existing", "new"]);
+  });
+
+  test("an unbalanced fund holds its bonus, and a saved lot still matches after a partial adjustment", () => {
+    const data = allotted("10.000");
+    const [row] = bonuses(importRows(plan(data), () => false));
+    const edited = { ...storedWithId(row), quantity: "6.000", isUserModified: true };
+    assert.deepEqual(statuses(plan(data, [edited])), ["new", "existing"]);
+    assert.deepEqual(statuses(plan(data)), ["new", "new"], "Deleting the lot permits the overlapping statement to offer it again");
+
+    data.folios[0].schemes[1].close = "12.000";
+    assert.deepEqual(statuses(plan(data)), ["new", "held"]);
+    assert.deepEqual(bonuses(importRows(plan(data), () => true)), []);
+    assert.deepEqual(statuses(plan(data, [edited])), ["new", "existing"]);
   });
 
   test("allotments use gifts' date handling for manual entries, imports and edited imports", () => {

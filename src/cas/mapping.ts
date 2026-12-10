@@ -205,6 +205,9 @@ function earlierType(row: CasTransaction): TransactionType {
   return added ? "PURCHASE" : "REDEMPTION";
 }
 
+/** A BONUS row with missing or zero units still has no legacy kind for charge attribution or IDs. */
+const earlierKind = (type: TransactionType) => type === "BONUS" ? undefined : kindOf(type);
+
 /**
  * Charge rows, and the transactions each kind can belong to. A charge on a gift's or a segregated
  * portfolio's credit's day may be theirs, which their rows can't carry, so it keeps them out.
@@ -544,7 +547,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     const candidates = state.entries.filter((entry) => {
       if (entry.row.date !== charge.row.date || CHARGES[entry.row.type] || recordsNothing(entry.row)) return false;
       // A row retyped in 1.5.0 can still own the same charges.
-      const kind = kindOf(earlierType(entry.row));
+      const kind = earlierKind(earlierType(entry.row));
       return !kind || rule.kinds.includes(kind);
     });
     if (candidates.length === 0) {
@@ -748,12 +751,14 @@ const chargeNames = (charges: CasTransaction[]) => [...new Set(charges.map((char
 /**
  * #426: a bonus reversal, with fewer units, is matched with the one earlier bonus allotment of its
  * fund with the opposite units, and both are left out. Neither may have a payment, a blank amount and
- * ₹0 being the same, as casparser's gains report reads them, nor a charge. A partial reversal, one of
- * several allotments together, or one of an allotment on an earlier statement isn't matched: the
- * allotments are imported and the reversal is left out, saying which allotments it may undo.
+ * ₹0 being the same, as casparser's gains report reads them, nor a charge, and an exact lookalike
+ * that isn't imported keeps it out too. A partial or combined reversal, one with more than one
+ * possible allotment, or one of an allotment on an earlier statement isn't matched: the allotments are
+ * imported, and the reversal is left out with a warning that names them.
  */
 function matchBonusReversal(state: Scheme, reversal: Entry) {
-  const { units, amount } = reversal.row;
+  if (reversal.problem) return;
+  const { date, units, amount } = reversal.row;
   if (!noPayment(amount)) {
     reversal.problem = `This bonus reversal lists ${printed(amount!)}, which reversing bonus units allotted without a payment doesn't have, so it isn't imported. Check it and the allotment it undoes against the PDF.`;
     return;
@@ -763,19 +768,18 @@ function matchBonusReversal(state: Scheme, reversal: Entry) {
     return;
   }
   const opposite = format(neg(dec(units!)));
-  const matches = (entry: Entry) => entry.index < reversal.index && sameNumber(entry.row.units, opposite);
-  const earlierReversal = state.entries.find((entry) => entry.row.type === "REVERSAL" && matches(entry) && noPayment(entry.row.amount));
+  const earlier = state.entries.filter((entry) => entry.index < reversal.index && entry.row.date <= date);
+  const matches = (entry: Entry) => sameNumber(entry.row.units, opposite);
+  const earlierReversal = earlier.find((entry) => entry.row.type === "REVERSAL" && matches(entry) && noPayment(entry.row.amount));
   if (earlierReversal) {
     reversal.problem = `An earlier reversal, ${reversalLabel(earlierReversal.row)}, has opposite units and no amount either, so this row isn't imported. Check both reversals against the PDF before correcting the fund's bonus units in Wealthfolio.`;
     return;
   }
-  const allotments = state.entries.filter((entry) => entry.row.type === "BONUS" && entry.index < reversal.index);
-  // What `bonusRows` imports: an allotment with an amount, a charge or another problem is left out.
-  const imported = (entry: Entry) => !entry.problem && !entry.charges.length && noPayment(entry.row.amount) &&
-    entry.row.units !== null && dec(entry.row.units).n > 0n;
+  const allotments = earlier.filter((entry) => entry.row.type === "BONUS");
+  const eligible = (entry: Entry) => !entry.problem && !bonusProblem(entry);
   const candidates = allotments.filter((entry) => !entry.reversedBy && matches(entry));
-  // One left out can't be told from the one it undoes.
-  const unsafe = candidates.find((entry) => !imported(entry));
+  // A held lookalike can be the actual allotment the reversal undoes.
+  const unsafe = candidates.find((entry) => !eligible(entry));
   if (unsafe) {
     reversal.problem = `The bonus allotment ${reversalLabel(unsafe.row)} has opposite units but isn't imported, so this reversal isn't either. Check both rows against the PDF.`;
     return;
@@ -788,23 +792,15 @@ function matchBonusReversal(state: Scheme, reversal: Entry) {
   // Allotments an earlier reversal is already matched with.
   const claimed = allotments.filter((entry) => entry.reversedBy && matches(entry));
   for (const allotment of claimed) (allotment.alsoMatchedBy ??= []).push(reversal);
+  const named = (entries: Entry[]) => listed(entries.map((entry) => `${shownUnits(entry.row.units!)} ${reversalLabel(entry.row)}`));
   const reasons = [
-    ...(candidates.length ? [`${candidates.length} bonus allotments in the statement could be the one this reverses`] : []),
+    ...(candidates.length ? [`More than one bonus allotment has the opposite units (${named(candidates)})`] : []),
     ...claimed.map((allotment) => `The bonus allotment ${reversalLabel(allotment.row)} has opposite units, but the earlier reversal ${reversalLabel(allotment.reversedBy!.row)} is matched with it`),
   ];
-  // The allotments it may undo in part, or together, are imported unless a reversal is matched with them.
-  const others = allotments.filter((entry) => !entry.reversedBy && imported(entry));
-  const named = (entries: Entry[]) => listed(entries.map((entry) => `${reversalLabel(entry.row)} of ${shownUnits(entry.row.units!)}`));
-  const may = candidates.length
-    ? ""
-    : others.length === 1
-      ? ` It may undo part of the bonus allotment ${named(others)}, or an allotment on an earlier statement.`
-      : others.length
-        ? ` It may undo part of one of the bonus allotments ${named(others)}, several of them together, or an allotment on an earlier statement.`
-        : " It may undo an allotment on an earlier statement.";
-  const reason = reasons.length ? reasons.join(". ") : "No bonus allotment in the statement has the opposite units";
-  const after = candidates.length || others.length ? "After importing, in" : "In";
-  reversal.problem = `${reason}, so this reversal isn't imported.${may} Find in the PDF which bonus units it reverses. ${after} Wealthfolio's activities, lower the units of the bonus purchases at ₹0 it undoes, keeping their dates and ₹0 amounts, or delete one it undoes in full, only after checking that it belongs to this fund. A deleted allotment comes back if you import a statement that lists it again.`;
+  const others = candidates.length ? [] : allotments.filter((entry) => !entry.reversedBy && eligible(entry));
+  const possible = others.length ? ` It may undo bonus units allotted in this statement (${named(others)}).` : "";
+  const reason = reasons.length ? reasons.join(". ") : "No earlier bonus allotment has the opposite units";
+  reversal.problem = `${reason}, so this reversal isn't imported.${possible} Check the PDF for a partial or combined reversal or an allotment on an earlier statement. When you have the affected lots in Wealthfolio, lower their units in the Activities grid, keeping their dates and ₹0 amounts, or delete a lot the reversal undoes in full. The Buy form needs a positive price. A deleted allotment can be offered again when you import another statement that lists it.`;
 }
 
 /** Two printed numbers that are equal, or both missing. */
@@ -823,7 +819,7 @@ function equalOwner(entries: Entry[], charge: Entry, candidates: Entry[]): Entry
   const equal = candidates.every(
     ({ row }) => earlierType(row) === type && sameNumber(row.units, first.row.units) && sameNumber(row.amount, first.row.amount),
   );
-  if (!kindOf(type) || !equal) return undefined;
+  if (!earlierKind(type) || !equal) return undefined;
   const charges = entries.filter(({ row }) => row.type === charge.row.type && row.date === charge.row.date);
   const amount = charge.row.amount;
   if (charges.length !== candidates.length || amount === null || dec(amount).n <= 0n) return undefined;
@@ -1051,13 +1047,8 @@ function segregationRows(entry: Entry, target: SchemeTarget): NonNullable<Entry[
 const BONUS_NOTE =
   "A bonus allotment, imported at ₹0 with no cash: for tax, bonus units cost nothing and are held from their allotment.";
 
-/**
- * #426: bonus units, allotted without a payment, as a purchase with a zero total: a lot of their own,
- * dated on the allotment, at their cost for tax, so the ₹0 is no stand-in. No cash moves, and there's
- * no unit price, which Wealthfolio would save as the day's NAV of a fund priced by hand. An amount or
- * a charge can mean the row is a purchase, so such a row is left out.
- */
-function bonusRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"]> | string {
+/** Why a bonus row isn't imported: an amount or an attached charge can mean it's a paid purchase. */
+function bonusProblem(entry: Entry): string | undefined {
   const { row } = entry;
   if (entry.charges.length) {
     return `This bonus row has ${chargeNames(entry.charges)} on its day, which bonus units allotted without a payment don't have, so it isn't imported. Check it against the PDF.`;
@@ -1066,8 +1057,19 @@ function bonusRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"
   if (!noPayment(row.amount)) {
     return `This bonus row lists ${printed(row.amount!)}, which bonus units allotted without a payment don't have, so it isn't imported. Check it against the PDF. Unless Wealthfolio has it already, add it there as the PDF shows it: as a purchase, or as bonus units with a ₹0 amount and no price in Wealthfolio's activities.`;
   }
+  return undefined;
+}
+
+/**
+ * #426: bonus units, allotted without a payment, as a purchase with a zero total: a lot of their own,
+ * dated on the allotment, at their cost for tax, so the ₹0 is no stand-in. No cash moves, and there's
+ * no unit price, which Wealthfolio would save as the day's NAV of a fund priced by hand.
+ */
+function bonusRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"]> | string {
+  const problem = bonusProblem(entry);
+  if (problem) return problem;
   return {
-    activity: { ...baseRow(entry, target), ...assetOf(entry, target), activityType: "BUY", quantity: row.units, amount: "0" },
+    activity: { ...baseRow(entry, target), ...assetOf(entry, target), activityType: "BUY", quantity: entry.row.units!, amount: "0" },
     note: BONUS_NOTE,
   };
 }
@@ -1295,7 +1297,7 @@ function rowIds(schemes: Scheme[]) {
       const where = [folio.folio.replace(/\s+/g, ""), row.date, value(row.units)].join("|");
       const key = `${where}|${value(row.amount)}`;
       const count = counts.get(key) ?? 0;
-      if (kindOf(earlierType(row))) counts.set(key, count + 1);
+      if (earlierKind(earlierType(row))) counts.set(key, count + 1);
       if (row.type === "BONUS" && noPayment(row.amount)) {
         const before = allotments.get(where) ?? 0;
         allotments.set(where, before + 1);

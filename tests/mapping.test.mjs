@@ -1315,13 +1315,18 @@ describe("reversals", () => {
       assert.deepEqual(mapping.transactions.map((t) => t.rows), [[purchase]], description);
       assert.deepEqual(summary(mapping).warnings, [message], description);
     }
-    // Without an amount, there's still no bonus allotment to match.
+    // A no-payment reversal ignores regular purchases and SIPs of the opposite units.
     for (const amount of [null, "0.00"]) {
       const undone = { ...reversal, amount, description: "Bonus Reversal" };
-      const mapping = map(statement(scheme("A", [{ ...purchase, amount }, undone])));
-      assert.deepEqual(mapping.warnings.filter((w) => w.rows.includes(undone)).map((w) => w.message), [
-        "No bonus allotment in the statement has the opposite units, so this reversal isn't imported. It may undo an allotment on an earlier statement. Find in the PDF which bonus units it reverses. In Wealthfolio's activities, lower the units of the bonus purchases at ₹0 it undoes, keeping their dates and ₹0 amounts, or delete one it undoes in full, only after checking that it belongs to this fund. A deleted allotment comes back if you import a statement that lists it again.",
-      ], String(amount));
+      for (const type of ["PURCHASE", "PURCHASE_SIP"]) {
+        for (const paid of [purchase.amount, amount]) {
+          const trade = { ...purchase, type, amount: paid };
+          const mapping = map(statement(scheme("A", [trade, undone])));
+          assert.deepEqual(mapping.transactions.map((t) => t.rows), paid === purchase.amount ? [[trade]] : []);
+          assert.match(mapping.warnings.find((w) => w.rows.includes(undone)).message,
+            /^No earlier bonus allotment has the opposite units, so this reversal isn't imported\./);
+        }
+      }
     }
     for (const description of ["Redemption Transmission Out - Reversed", "Bonus Reversal", "Creation of units - Segregated Portfolio-Reversed"]) {
       const undone = { ...putBack, description };
@@ -2531,7 +2536,7 @@ describe("bonus allotments", () => {
   };
   const ids = (mapping) => mapping.transactions.map((t) => t.activity.sourceRecordId);
   const PAIR = "This bonus allotment has the opposite units to the reversal, and neither has a payment, so neither row is imported. Check in the PDF that the reversal undoes this allotment. It may undo an allotment on an earlier statement.";
-  const CLEANUP = "Find in the PDF which bonus units it reverses. After importing, in Wealthfolio's activities, lower the units of the bonus purchases at ₹0 it undoes, keeping their dates and ₹0 amounts, or delete one it undoes in full, only after checking that it belongs to this fund. A deleted allotment comes back if you import a statement that lists it again.";
+  const CLEANUP = "Check the PDF for a partial or combined reversal or an allotment on an earlier statement. When you have the affected lots in Wealthfolio, lower their units in the Activities grid, keeping their dates and ₹0 amounts, or delete a lot the reversal undoes in full. The Buy form needs a positive price. A deleted allotment can be offered again when you import another statement that lists it.";
   const paidBonus = (shown) =>
     `This bonus row lists ${shown}, which bonus units allotted without a payment don't have, so it isn't imported. Check it against the PDF. Unless Wealthfolio has it already, add it there as the PDF shows it: as a purchase, or as bonus units with a ₹0 amount and no price in Wealthfolio's activities.`;
 
@@ -2568,6 +2573,21 @@ describe("bonus allotments", () => {
     assert.notEqual(creditId(scheme("A", [bonus()])), creditId());
   });
 
+  test("an invalid bonus keeps its legacy charge candidacy and doesn't advance the dividend's ID", () => {
+    for (const units of [null, "0.000"]) {
+      const invalid = bonus(units, { amount: "250.00" });
+      const dividend = tx(invalid.date, "DIVIDEND_PAYOUT", "250.00", units);
+      const savedRows = (rows) => rowsOf(map(statement(scheme("A", rows)), { target: banked }));
+      assert.deepEqual(savedRows([invalid, dividend]), savedRows([dividend]));
+
+      const sold = tx(invalid.date, "REDEMPTION", "-300.00", "-30.000", "10.0000");
+      const stt = charge(invalid.date, "STT_TAX", "0.05");
+      const ambiguous = map(statement(scheme("A", [invalid, sold, stt], { open: "50.000" })));
+      assert.deepEqual(ambiguous.transactions, []);
+      assert.deepEqual(summary(ambiguous).warnings, Array(2).fill("Can't tell which of the 2 transactions on this day the ₹0.05 STT belongs to."));
+    }
+  });
+
   test("an allotment with an amount is left out, as it may be a purchase", () => {
     for (const [amount, shown] of [["250.00", "₹250"], ["0.004", "₹0.004"], ["-250.00", "-₹250"]]) {
       const mapping = map(statement(scheme("A", [bonus("10.000", { amount, nav: "25.0000" })])));
@@ -2578,7 +2598,7 @@ describe("bonus allotments", () => {
   });
 
   test("an allotment with a charge on its day is left out, as it may be a purchase", () => {
-    for (const amount of ["0.01", null]) {
+    for (const amount of ["0.01", "0.00", null]) {
       const stamp = charge("2024-01-10", "STAMP_DUTY_TAX", amount);
       const mapping = map(statement(scheme("A", [bonus(), stamp])));
       assert.deepEqual(mapping.transactions, []);
@@ -2612,6 +2632,7 @@ describe("bonus allotments", () => {
       [legacy.slice(2), saved],
       // Imported before the IDs.
       [legacy.map(({ sourceRecordId, ...row }) => row), matching],
+      [legacy.slice(1, 2).map(({ sourceRecordId, ...row }) => row), matching],
       [[], undefined],
     ]) {
       const mapping = map(statement(scheme("A", [paid])), { target: banked, ...indexed(rows) });
@@ -2624,6 +2645,21 @@ describe("bonus allotments", () => {
     const lot = rowsOf(map(statement(scheme("A", [bonus()]))));
     const whole = map(statement(scheme("A", [bonus()], { open: "5.000" })), { target: opening, ...indexed(lot) });
     assert.deepEqual(whole.warnings.map((w) => w.rows), [[]]);
+  });
+
+  test("an unchosen or wrongly assigned segregated fund is never checked for earlier bonus imports", () => {
+    const paid = bonus("5.000", { amount: "125.00", nav: "25.0000" });
+    const data = statement(scheme("A", []), scheme("S", [paid, bonus(), undo()], { scheme: "Made-up Fund - Segregated Portfolio 1" }));
+    for (const [target, kind] of [
+      [(f, s) => s.isin === "INF-S" ? undefined : input().target(f, s), "unchosen"],
+      [(f) => input().target(f, data.folios[0].schemes[0]), "scheme"],
+    ]) {
+      const unexpected = () => assert.fail("No lookup without a confirmed target");
+      const mapping = map(data, { target, hasRecord: unexpected, alreadyImported: unexpected });
+      assert.deepEqual(mapping.transactions, []);
+      assert.deepEqual(mapping.warnings.map((w) => w.rows), [[]]);
+      assert.deepEqual(mapping.outcomes.map((o) => o.leftOut.kind), Array(3).fill(kind));
+    }
   });
 
   test("a bonus reversal is matched with the one earlier allotment with its opposite units, a blank amount and ₹0 alike", () => {
@@ -2653,6 +2689,19 @@ describe("bonus allotments", () => {
     assert.deepEqual(map(statement(scheme("A", [bonus(), undo()]))).outcomes.map((o) => o.row.type), ["BONUS", "REVERSAL"]);
   });
 
+  test("a reversal can't claim a future allotment or one listed later on its day", () => {
+    const reversal = undo();
+    const later = bonus("10.000", { date: "2024-02-13" });
+    for (const rows of [[later, reversal], [reversal, later], [reversal, bonus("10.000", { date: reversal.date })]]) {
+      const mapping = map(statement(scheme("A", rows)));
+      assert.deepEqual(mapping.transactions.map((t) => t.rows), [[rows.find((row) => row.type === "BONUS")]]);
+      assert.deepEqual(mapping.warnings.find((w) => w.leftOut).message,
+        `No earlier bonus allotment has the opposite units, so this reversal isn't imported. ${CLEANUP}`);
+    }
+    const sameDay = bonus("10.000", { date: reversal.date });
+    assert.deepEqual(map(statement(scheme("A", [sameDay, reversal]))).transactions, []);
+  });
+
   test("a matched allotment that Wealthfolio has from an earlier import says to delete it", () => {
     const lot = rowsOf(map(statement(scheme("A", [bonus()]))));
     const found = `${PAIR} Wealthfolio has a possible match for this allotment's purchase at ₹0. Delete it only after confirming the fund and checking that it came from an earlier import of this allotment.`;
@@ -2678,6 +2727,13 @@ describe("bonus allotments", () => {
     assert.deepEqual(charged.warnings.filter((w) => w.leftOut).map((w) => [w.rows, w.message]), [
       [[undo(), stt], "This bonus reversal has STT on its day, which reversing bonus units allotted without a payment doesn't have, so it isn't imported. Check it and the allotment it undoes against the PDF."],
     ]);
+    const sold = tx(stt.date, "REDEMPTION", "-250.00", "-10.000", "25.00");
+    const unclear = map(statement(scheme("A", [bonus(), undo(), sold, stt])));
+    assert.deepEqual(unclear.transactions.map((t) => t.rows), [[bonus()]]);
+    assert.deepEqual(unclear.warnings.filter((w) => w.leftOut).map((w) => [w.rows, w.message]), [
+      [[undo(), stt], "Can't tell which of the 2 transactions on this day the ₹0.01 STT belongs to."],
+      [[sold, stt], "Can't tell which of the 2 transactions on this day the ₹0.01 STT belongs to."],
+    ]);
     // An allotment with a charge can't be told from the one it undoes, so an equal one isn't matched either.
     const stamp = charge("2024-01-10", "STAMP_DUTY_TAX", "0.01");
     const later = bonus("10.000", { date: "2024-01-20" });
@@ -2695,10 +2751,11 @@ describe("bonus allotments", () => {
       "The bonus allotment on 10 Jan 2024 (“Bonus”) has opposite units but isn't imported, so this reversal isn't either. Check both rows against the PDF.",
     ]);
     const partly = map(statement(scheme("A", [bonus("10.000", { amount: "250.00" }), undo("-4.000")])));
-    assert.match(partly.warnings.find((w) => w.rows[0].type === "REVERSAL").message, /^No bonus allotment in the statement has the opposite units, so this reversal isn't imported\. It may undo an allotment on an earlier statement\./);
+    assert.equal(partly.warnings.find((w) => w.rows[0].type === "REVERSAL").message,
+      `No earlier bonus allotment has the opposite units, so this reversal isn't imported. ${CLEANUP}`);
     // An allotment with no units isn't one either.
     const noUnits = map(statement(scheme("A", [bonus(null), undo("-4.000")])));
-    assert.match(noUnits.warnings.at(-1).message, /It may undo an allotment on an earlier statement\./);
+    assert.equal(noUnits.warnings.at(-1).message, `No earlier bonus allotment has the opposite units, so this reversal isn't imported. ${CLEANUP}`);
   });
 
   test("a partial, combined or unclear bonus reversal leaves the allotments in and says which it may undo", () => {
@@ -2707,24 +2764,24 @@ describe("bonus allotments", () => {
     const held = (mapping) => mapping.warnings.filter((w) => w.leftOut).map((w) => [w.rows, w.message]);
     const partial = map(statement(scheme("A", [ten, undo("-4.000")])));
     assert.deepEqual(partial.transactions.map((t) => t.rows), [[ten]]);
-    assert.deepEqual(held(partial), [[[undo("-4.000")], `No bonus allotment in the statement has the opposite units, so this reversal isn't imported. It may undo part of the bonus allotment on 10 Jan 2024 (“Bonus”) of 10.000 units, or an allotment on an earlier statement. ${CLEANUP}`]]);
+    assert.deepEqual(held(partial), [[[undo("-4.000")], `No earlier bonus allotment has the opposite units, so this reversal isn't imported. It may undo bonus units allotted in this statement (10.000 units on 10 Jan 2024 (“Bonus”)). ${CLEANUP}`]]);
     const combined = map(statement(scheme("A", [ten, five, undo("-15.000")])));
     assert.deepEqual(combined.transactions.map((t) => t.rows), [[ten], [five]]);
-    assert.deepEqual(held(combined), [[[undo("-15.000")], `No bonus allotment in the statement has the opposite units, so this reversal isn't imported. It may undo part of one of the bonus allotments on 10 Jan 2024 (“Bonus”) of 10.000 units and on 20 Jan 2024 (“Bonus”) of 5.000 units, several of them together, or an allotment on an earlier statement. ${CLEANUP}`]]);
+    assert.deepEqual(held(combined), [[[undo("-15.000")], `No earlier bonus allotment has the opposite units, so this reversal isn't imported. It may undo bonus units allotted in this statement (10.000 units on 10 Jan 2024 (“Bonus”) and 5.000 units on 20 Jan 2024 (“Bonus”)). ${CLEANUP}`]]);
     const equal = { ...ten, date: "2024-01-20" };
     const twice = map(statement(scheme("A", [ten, equal, undo()])));
     assert.deepEqual(twice.transactions.map((t) => t.rows), [[ten], [equal]]);
-    assert.deepEqual(held(twice), [[[undo()], `2 bonus allotments in the statement could be the one this reverses, so this reversal isn't imported. ${CLEANUP}`]]);
+    assert.deepEqual(held(twice), [[[undo()], `More than one bonus allotment has the opposite units (10.000 units on 10 Jan 2024 (“Bonus”) and 10.000 units on 20 Jan 2024 (“Bonus”)), so this reversal isn't imported. ${CLEANUP}`]]);
     // None in the statement: the allotment is on an earlier one, perhaps imported.
     const none = map(statement(scheme("A", [undo()], { open: "10.000" })));
-    assert.deepEqual(held(none), [[[undo()], `No bonus allotment in the statement has the opposite units, so this reversal isn't imported. It may undo an allotment on an earlier statement. ${CLEANUP.replace("After importing, in", "In")}`]]);
+    assert.deepEqual(held(none), [[[undo()], `No earlier bonus allotment has the opposite units, so this reversal isn't imported. ${CLEANUP}`]]);
     // A second reversal of a matched allotment is named in the pair and held.
     const again = undo("-10.000", { date: "2024-02-20" });
     const second = map(statement(scheme("A", [ten, undo(), again])));
     assert.deepEqual(second.transactions, []);
     assert.deepEqual(held(second), [
       [[ten, undo()], `${PAIR} The later reversal on 20 Feb 2024 (“Bonus Reversal”) also matches this bonus allotment and isn't imported.`],
-      [[again], `The bonus allotment on 10 Jan 2024 (“Bonus”) has opposite units, but the earlier reversal on 12 Feb 2024 (“Bonus Reversal”) is matched with it, so this reversal isn't imported. It may undo an allotment on an earlier statement. ${CLEANUP.replace("After importing, in", "In")}`],
+      [[again], `The bonus allotment on 10 Jan 2024 (“Bonus”) has opposite units, but the earlier reversal on 12 Feb 2024 (“Bonus Reversal”) is matched with it, so this reversal isn't imported. ${CLEANUP}`],
     ]);
     // An earlier reversal with the opposite units is held, and so is this one.
     const restore = undo("10.000", { date: "2024-02-01" });

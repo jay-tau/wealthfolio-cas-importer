@@ -1,7 +1,7 @@
 // The Review screen's dates, units, amounts and the purchase cost a user types.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { exchangeOf, figure, grouped, longDate, movements, ordinal, parseCost, quantity, rupees, shortDate, units } from "../src/lib/review-format.ts";
+import { exchangeOf, figure, grouped, longDate, movements, ordinal, parseCost, quantity, rupees, shortDate, STATEMENT_WORDS, units } from "../src/lib/review-format.ts";
 
 test("dates read as a day, a short month and a year", () => {
   assert.equal(longDate("2026-07-31"), "31 Jul 2026");
@@ -77,6 +77,7 @@ test("ordinals are words to tenth, then numbers with their suffix", () => {
 });
 
 test("a movement's plural puts the s on its noun", () => {
+  assert.equal(STATEMENT_WORDS.BONUS, "bonus allotment");
   assert.deepEqual(["purchase", "SIP purchase", "redemption", "cash dividend", "switch in", "switch out", "gift received", "sale"].map(movements),
     ["purchases", "SIP purchases", "redemptions", "cash dividends", "switches in", "switches out", "gifts received", "sales"]);
 });

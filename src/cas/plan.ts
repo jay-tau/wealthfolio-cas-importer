@@ -482,15 +482,15 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
     // A gift entered by hand has the same units on the same day, as a transfer or a trade. A
     // segregated portfolio's credits of a day may have been entered as one, so any units count, once
     // earlier imports have matched theirs. A bonus allotment may be a purchase or transfer in of its
-    // units, or of the day's allotments together, or one at no cost; a paid purchase of other units
-    // is an ordinary purchase, which mustn't keep it out, as nothing imports it anyway.
+    // units, or of the day's pending allotments together, or one at no cost.
     const credit = creditOf(t.transaction);
     for (const r of t.rows) {
       if ((!credit && !r.activity.activityType.startsWith("TRANSFER_")) || !r.activity.symbol?.trim()) continue;
       if (credit && r.existingId) continue;
       const together = credit === "bonus" ? format(allotted.get(allotment(r.activity))!) : undefined;
       const bonusLike = (a: ActivityDetails) => credit !== "bonus" ||
-        [amount(r.activity.quantity), together].includes(amount(a.quantity)) || (!amount(a.unitPrice, true) && !amount(a.amount, true));
+        [amount(r.activity.quantity), together].includes(amount(a.quantity)) ||
+        [a.unitPrice, a.amount, a.fee, a.tax].every((value) => !amount(value, true));
       // A UTC match reserved on another day must not hide this day's hand-entered row. An activity
       // with an ID from the add-on is an import of a statement row, not an entry by hand.
       const found = likely(r.activity, !!credit).filter((a) => !recordOf(a) && bonusLike(a) &&
