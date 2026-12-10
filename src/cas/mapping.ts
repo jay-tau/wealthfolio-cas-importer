@@ -318,7 +318,7 @@ export function mapStatement(data: CasData, input: MappingInput): Mapping {
     if (typeof rows === "string") entry.problem = rows;
     else if (entry.kind === "transmission" && !reversedMove(entry) && earlierTransmissionNote(entry, target, legacyId(entry), input)) {
       // `withEarlierReversal` adds what to do about it.
-      entry.problem = "Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported.";
+      entry.problem = HELD_FOR_TRADE;
     } else {
       if (entry.kind === "sell" && segregated(entry.scheme)) rows.note = [rows.note, SEGREGATED_PAYOUT].filter(Boolean).join(" ");
       entry.rows = identify(rows, entry, ids.get(entry.scheme)![entry.index]);
@@ -1480,7 +1480,7 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
     : byValue
       ? `Wealthfolio has a ${as} or cash matching this transmission, perhaps from an earlier import that read it as a ${as}.`
       : fromRow
-        ? `Wealthfolio has a ${as} of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a ${as}.`
+        ? `Wealthfolio has a ${as} of these units on this day that an earlier import saved from a transmission row of this folio, perhaps this one, which earlier versions of the add-on read as a ${as}.`
         : undefined;
   if (!found) return undefined;
   // Found by its description alone, it may be matched with another row by a row ID that shifted,
@@ -1489,9 +1489,12 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
   if (!byId && !byValue) {
     return `${found} Another row of this statement may be matched with that ${as} by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand${why}.`;
   }
+  // Reading the statement again imports it only when that trade alone keeps it out, or a problem of
+  // its fund's, which the fund's own warning says how to resolve.
+  const blocked = equal || (!!entry.problem && entry.problem !== HELD_FOR_TRADE);
   const after = reversedMove(entry)
     ? why
-    : equal
+    : blocked
       ? `, and then correct this day's transfers in Wealthfolio by hand${why}`
       : ", and read the statement again to import the transmission as a transfer";
   return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. ${REVERSAL_CASH_NOTE}`;
@@ -1509,6 +1512,9 @@ function savedFromRow(entry: Entry, target: SchemeTarget, input: MappingInput) {
     metadata: { folio: entry.scheme.folio.folio },
   });
 }
+
+/** Why a transmission is left out when an earlier import may have saved it as a trade: then alone. */
+const HELD_FOR_TRADE = "Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported.";
 
 /** A transmission a reversal undoes, or the other side of one: neither is imported. */
 const reversedMove = (entry: Entry) => !!(entry.reversedBy || entry.counterpart?.reversedBy);

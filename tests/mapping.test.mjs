@@ -3176,7 +3176,7 @@ describe("transmission", () => {
     assert.deepEqual(mapping.transactions, []);
     assert.deepEqual(summary(mapping).warnings, [
       "This transmission in has the opposite units and amount to the reversal, so neither row is imported. Check in the PDF that the reversal undoes this transmission in. It may undo one on an earlier statement. " +
-        "Wealthfolio has a purchase of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a purchase. Another row of this statement may be matched with that purchase by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand: the reversal undoes the transmission.",
+        "Wealthfolio has a purchase of these units on this day that an earlier import saved from a transmission row of this folio, perhaps this one, which earlier versions of the add-on read as a purchase. Another row of this statement may be matched with that purchase by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand: the reversal undoes the transmission.",
     ]);
     assert.deepEqual(asked.map((a) => [a.activityType, a.quantity, a.date, a.symbol]), [["TRANSFER_IN", "500.000", "2024-02-10", "INF-A"]]);
     // A transmission that may be imported is left to the plan, which knows what else is matched with that trade.
@@ -3226,7 +3226,7 @@ describe("transmission", () => {
     const savedTrade = (activity) => activity.activityType === "TRANSFER_IN";
     const blankBoth = map(statement(scheme("A", [received({ amount: null }), received({ amount: null })])), { savedTrade });
     assert.deepEqual(summary(blankBoth).warnings, Array(2).fill(
-      `${EQUAL} Wealthfolio has a purchase of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a purchase. Another row of this statement may be matched with that purchase by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand, as the add-on leaves this transmission out.`,
+      `${EQUAL} Wealthfolio has a purchase of these units on this day that an earlier import saved from a transmission row of this folio, perhaps this one, which earlier versions of the add-on read as a purchase. Another row of this statement may be matched with that purchase by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand, as the add-on leaves this transmission out.`,
     ));
     // Another NAV tells them apart.
     assert.equal(map(statement(scheme("A", [received()]), scheme("B", [received({ nav: "20.0000", amount: "10000.00" })]))).transactions.length, 2);
@@ -3293,6 +3293,11 @@ describe("transmission", () => {
         assert.deepEqual(whole.warnings.slice(1).map((w) => [w.rows, w.message]), note ? [[[row], note]] : [], `${type} ${found.length}`);
       }
     }
+    // Left out for another reason too, such as a charge, it isn't imported by reading the statement again.
+    const stamped = [received(), charge("2024-02-10", "STAMP_DUTY_TAX", "0.25")];
+    const legacyStamped = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }, stamped[1]]))));
+    assert.match(summary(map(statement(scheme("A", stamped)), indexed(legacyStamped))).warnings[0],
+      /^This transmission has stamp duty on its day, .* A saved Wealthfolio row may be the purchase .* came from this row, and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out\./);
     // A reversed transmission's pair says so, with what to delete.
     const undo = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
     const legacy = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));

@@ -537,9 +537,9 @@ from a row of this folio naming transmission, the import leaves the transmission
 delete that trade and its cash only after confirming the fund and that they came from this row, and
 read the statement again to import the transmission as a transfer. Unlink a cash transfer first and
 keep any row from your bank statement. When the transmission stays left out for another reason,
-such as a reversal or an equal transmission on that day, or the trade was found only by its saved
-description, the warning asks you to correct the day's activities by hand instead of reading the
-statement again.
+such as a reversal, an equal transmission on that day or a charge, or when another row of the
+statement is matched with that trade by a row ID that changed, the warning asks you to correct the
+day's activities by hand instead of reading the statement again.
 
 A reversal that names transmission is matched with one earlier transmission in the fund's statement
 section: a transmission in when it removes units, a transmission out when it adds them, with the
