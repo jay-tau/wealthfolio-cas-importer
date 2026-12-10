@@ -314,7 +314,7 @@ export function planImport(
   };
   const unheld = planSome(mapping.transactions.filter((t) => !t.held), matching);
   const held = mapping.transactions.filter((t) => t.held);
-  // Unheld transactions check for hand entries among the activities their pass leaves available.
+  // Use the unheld pass's availability for hand entries with the same UTC day.
   const availableBeforeHeld = unheld.length && held.length
     ? new Map([...available].map(([key, ids]) => [key, [...ids]]))
     : available;
