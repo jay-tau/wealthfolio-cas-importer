@@ -1210,7 +1210,7 @@ function pairGifts(schemes: Scheme[], fails: (entry: Entry) => boolean, input: M
     const problem = reversed
       ? `A reversal undoes the other side of this ${word}, in folio ${reversed.scheme.folio.folio}, so neither side is imported. Check both folios against the PDF. If Wealthfolio has this ${word} as a linked transfer, deleting either side deletes both.`
       : failed.length
-        ? `The other side of this ${word} can't be imported, so neither side is.`
+        ? otherSideFails(word)
         : confirmedFund(out.scheme) !== confirmedFund(into.scheme)
           ? `The two sides of this ${word} are confirmed as different Wealthfolio assets, so neither side is imported. Choose Change beside each and confirm the same fund for both.`
           : out.scheme.target!.accountId === into.scheme.target!.accountId
@@ -1491,8 +1491,9 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
   }
   // Reading the statement again imports it only when that trade alone keeps it out, or a problem of
   // its fund's, which the fund's own warning says how to resolve; a pair's other side must be able to
-  // go in too.
-  const own = (side: Entry) => !!side.problem && side.problem !== HELD_FOR_TRADE;
+  // go in too. A side left out only for an earlier trade, or for its other side, goes in once that's
+  // resolved.
+  const own = (side: Entry) => !!side.problem && side.problem !== HELD_FOR_TRADE && side.problem !== otherSideFails(transferWord(side));
   const other = entry.counterpart;
   const blocked = equal || own(entry) || (!!other && (own(other) || !!other.scheme.problem));
   const after = reversedMove(entry)
@@ -1518,6 +1519,8 @@ function savedFromRow(entry: Entry, target: SchemeTarget, input: MappingInput) {
 
 /** Why a transmission is left out when an earlier import may have saved it as a trade: then alone. */
 const HELD_FOR_TRADE = "Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported.";
+/** Why a gift's or transmission's side is left out when its other side can't go in. */
+const otherSideFails = (word: string) => `The other side of this ${word} can't be imported, so neither side is.`;
 
 /** A transmission a reversal undoes, or the other side of one: neither is imported. */
 const reversedMove = (entry: Entry) => !!(entry.reversedBy || entry.counterpart?.reversedBy);

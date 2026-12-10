@@ -3303,6 +3303,10 @@ describe("transmission", () => {
     const charged = map(twoFolios([bought, passed(), charge("2024-02-10", "STT_TAX", "0.25")], [received()]), indexed(legacyIn));
     assert.match(charged.warnings.find((w) => w.folio === HEIR).message,
       /^Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported\. .* came from this row, and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out\./);
+    // Without that charge, the pair goes in once the earlier trade is deleted, so reading again is the advice.
+    const plain = map(twoFolios([bought, passed()], [received()]), indexed(legacyIn));
+    assert.match(plain.warnings.find((w) => w.folio === HEIR).message, /came from this row, and read the statement again to import the transmission as a transfer\./);
+    assert.equal(plain.warnings.find((w) => w.folio === PREVIOUS).message, "The other side of this transmission can't be imported, so neither side is.");
     // A reversed transmission's pair says so, with what to delete.
     const undo = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
     const legacy = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));
