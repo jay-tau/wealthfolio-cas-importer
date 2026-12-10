@@ -2,7 +2,7 @@ import type { ActivityDetails, ActivityImport, ActivityType, AddonContext } from
 import { Explained } from "../lib/explained.ts";
 import { errorSentence, isDuplicateActivity } from "../lib/host-errors.ts";
 import { grouped, quantity } from "../lib/review-format.ts";
-import { abs, add, cmp, dec, type Dec, div, format, isZero, neg } from "./decimal.ts";
+import { abs, add, cmp, dec, type Dec, div, format, inRustDecimal, isZero, mul, neg } from "./decimal.ts";
 import type { FundAsset, MappedTransaction, Mapping } from "./mapping.ts";
 import type { CasData, CasFolio, CasScheme } from "./types.ts";
 
@@ -76,9 +76,8 @@ const rowsOfTransaction = (t: MappedTransaction) =>
   [t.activity, t.cash, t.bank, t.arriving?.activity, t.receiving?.activity].filter((row) => row !== undefined);
 
 /**
- * The rows for checkImport and the import, in the order `planImport` reads its results: those of
- * every transaction that isn't held. Each transaction's transfers stay together, so Wealthfolio's
- * import links each pair, not two transactions' legs with the same day and amount.
+ * The rows for checkImport, in the order `planImport` reads its results: those of every transaction
+ * that isn't held. The plan then decides which transactions can be sent to the import.
  */
 export const rowsOf = (mapping: Mapping) => mapping.transactions.flatMap((t) => (t.held ? [] : rowsOfTransaction(t)));
 
@@ -403,18 +402,97 @@ function settle(planned: PlannedTransaction[], { existing, funds, timeZone, avai
       }
     }
   }
-  for (const t of planned) {
-    const settled = t.rows.filter((r) => r.activity !== t.transaction.bank).every((r) => r.existingId);
-    t.status = t.problem || t.rows.some((r) => r.errors.length)
-      ? "invalid"
-      : settled || completeEarlier(t)
-        ? "existing"
-        : t.transaction.held
-          ? "held"
-          : t.rows.some((r) => r.existingId || r.flagged)
-            ? "duplicate"
-            : "new";
-  }
+  // #1, #426, #435: Wealthfolio's import links the transfers it saves together, never one with a saved
+  // transfer, so a gift or transmission is left out only when the import may send one it could link
+  // with one of its transfers: a new transaction, or a possible duplicate the user may import anyway.
+  // Both are left out, as either may not be the other's side. One Wealthfolio has, or one left out
+  // here, as a possible hand entry say, keeps no other out.
+  const open = planned.filter((t) => mayBeSent(t) && movesOf(t.transaction).length);
+  const rivalled = open.flatMap((t) => {
+    const rivals = open.filter((other) => other !== t && movesOf(t.transaction).some((a) => movesOf(other.transaction).some((b) => couldLink(a, b))));
+    return rivals.length ? [[t, rivals] as const] : [];
+  });
+  for (const [t, rivals] of rivalled) t.problem = rivalReason(t.transaction, rivals.map((r) => r.transaction));
+  for (const t of planned) t.status = statusOf(t);
+}
+
+/** A transaction's status, from its problem, its rows and what Wealthfolio has of them. */
+function statusOf(t: PlannedTransaction): Status {
+  const settled = t.rows.filter((r) => r.activity !== t.transaction.bank).every((r) => r.existingId);
+  return t.problem || t.rows.some((r) => r.errors.length)
+    ? "invalid"
+    : settled || completeEarlier(t)
+      ? "existing"
+      : t.transaction.held
+        ? "held"
+        : t.rows.some((r) => r.existingId || r.flagged)
+          ? "duplicate"
+          : "new";
+}
+
+/**
+ * Whether the import may send a transaction, before rival transfers are left out: a new one, or a
+ * possible duplicate the user may import anyway, which a merger never is.
+ */
+function mayBeSent(t: PlannedTransaction) {
+  const status = statusOf(t);
+  return status === "new" || (status === "duplicate" && !t.transaction.arriving);
+}
+
+/** A gift's or transmission's transfer of units. The add-on's cash transfers have no symbol. */
+export const isUnitTransfer = (row: ActivityImport) =>
+  (row.activityType === "TRANSFER_IN" || row.activityType === "TRANSFER_OUT") && !!row.symbol?.trim();
+
+const movesOf = (t: MappedTransaction) => rowsOfTransaction(t).filter(isUnitTransfer);
+
+/**
+ * Whether Wealthfolio's import could link two transfers of units if it saved both, as Wealthfolio
+ * 3.13.1's `link_imported_transfer_pairs` does: a transfer in and a transfer out of two accounts, on
+ * one day, in one currency, with one symbol, whatever the exchange, and one value. Symbols compare
+ * trimmed and in any case, a blank currency becomes the account's, and a value rust_decimal can't
+ * hold exactly may round to any other, so no link Wealthfolio could make is missed.
+ */
+export function couldLink(a: ActivityImport, b: ActivityImport) {
+  const same = (x: string | undefined, y: string | undefined) => (x ?? "").trim().toUpperCase() === (y ?? "").trim().toUpperCase();
+  if (!isUnitTransfer(a) || !isUnitTransfer(b) || a.activityType === b.activityType || a.accountId === b.accountId) return false;
+  if (linkDay(a.date) !== linkDay(b.date) || !same(a.symbol, b.symbol)) return false;
+  if (a.currency?.trim() && b.currency?.trim() && !same(a.currency, b.currency)) return false;
+  const [x, y] = [linkValue(a), linkValue(b)];
+  if (!x || !y) return false;
+  return x === "inexact" || y === "inexact" || cmp(x, y) === 0;
+}
+
+/** The day Wealthfolio's import links a transfer on: a date as written, at any time and offset; a `Date` by its UTC day, as it's sent. */
+const linkDay = (date: ActivityImport["date"]) => (typeof date === "string" && /^\d{4}-\d{2}-\d{2}/.test(date) ? date.slice(0, 10) : day(date));
+
+/**
+ * The value Wealthfolio's import links a transfer by: its amount, or else units × price. Undefined
+ * without one, or when it's zero, as such a transfer isn't linked; "inexact" when rust_decimal can't
+ * hold it or its figures exactly.
+ */
+function linkValue(row: ActivityImport): Dec | "inexact" | undefined {
+  const figure = (value: ActivityImport["amount"]) => (value === null || value === undefined || value === "" ? undefined : dec(String(value)));
+  const total = figure(row.amount);
+  const figures = total ? [total] : [figure(row.quantity), figure(row.unitPrice)];
+  if (figures.some((f) => f === undefined)) return undefined;
+  const value = total ?? mul(figures[0]!, figures[1]!);
+  if (![...figures, value].every((f) => inRustDecimal(f!))) return "inexact";
+  return isZero(value) ? undefined : value;
+}
+
+/**
+ * #1, #426, #435: why a gift or transmission is left out when Wealthfolio's import could link one of
+ * its transfers with one of `rivals`' the other way, which the import may send with it.
+ */
+function rivalReason(transaction: MappedTransaction, rivals: MappedTransaction[]) {
+  const kind = transferOf(transaction);
+  const kinds = new Set(rivals.map(transferOf));
+  const alike = kinds.size === 1 && kinds.has(kind);
+  const other = alike ? `another ${kind}` : kinds.size === 1 ? `a ${[...kinds][0]}` : "another transfer";
+  const link = transaction.receiving
+    ? `Wealthfolio's import could link a side of this ${kind} with ${other} the other way on this day, with the same symbol and value, that isn't its other side, so neither side is imported.`
+    : `Wealthfolio's import could link this ${kind} with ${other} the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported.`;
+  return `${link} Check ${alike ? `these ${kind}s` : "these transfers"} against the PDF, and enter by hand any that Wealthfolio doesn't have.`;
 }
 
 /** What `planSome` matches transactions with, shared by each call: what one matches, the next doesn't. */

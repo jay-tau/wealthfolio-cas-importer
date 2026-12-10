@@ -66,6 +66,19 @@ export function cmp(a: Dec, b: Dec): number {
 
 export const isZero = (a: Dec) => a.n === 0n;
 
+/**
+ * Whether rust_decimal, which Wealthfolio computes in, holds `a` exactly: without trailing zeros, at
+ * most 28 decimals of an integer under 2^96.
+ */
+export function inRustDecimal(a: Dec) {
+  let { n, scale } = a;
+  while (scale > 0 && n % 10n === 0n) {
+    n /= 10n;
+    scale--;
+  }
+  return scale <= 28 && (n < 0n ? -n : n) < 1n << 96n;
+}
+
 /** Without trailing zeros, like rust_decimal's `normalize()`. */
 export function format(a: Dec): string {
   let { n, scale } = a;

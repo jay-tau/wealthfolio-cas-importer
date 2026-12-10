@@ -10,6 +10,7 @@ import {
   bankDay,
   bankMatches,
   closingUnits,
+  couldLink,
   engineTimeZone,
   entryDays,
   fundRef,
@@ -1007,6 +1008,152 @@ describe("gifts", () => {
         assert.deepEqual(mapStatement(pair, input), mapping, "a second read keeps the pair skipped");
       }
     }
+  });
+});
+
+describe("transfers Wealthfolio's import could link", () => {
+  // #435: the folios are made up.
+  const [GIVER, RECEIVER, THIRD] = ["11111111", "33333333", "55555555"];
+  const folio = (number, ...schemes) => ({ folio: number, amc: "Made-up Mutual Fund", name: null, PAN: "ABCDE1234F", KYC: null, PANKYC: null, schemes });
+  /** A gift of 10 units at NAV 100 on one day, naming `other` as the folio on its other side. */
+  const gift = (type, other) => tx("2024-06-03", type, type === "GIFT_OUT" ? "-1000.00" : "1000.00", type === "GIFT_OUT" ? "-10.000" : "10.000", "100.0000", {
+    description: `Gifting of units, folio ${other}`, gift_folio: other,
+  });
+  /** Two unrelated gifts of one fund: out of one folio to a folio the statement doesn't have, and into another from one. */
+  const unrelated = { ...statement(), folios: [folio(GIVER, scheme("A", [gift("GIFT_OUT", "99999999")])), folio(RECEIVER, scheme("A", [gift("GIFT_IN", "88888888")]))] };
+  /** A gift between two folios, and an unrelated gift into a third. */
+  const paired = {
+    ...statement(),
+    folios: [folio(GIVER, scheme("A", [gift("GIFT_OUT", RECEIVER)])), folio(RECEIVER, scheme("A", [gift("GIFT_IN", GIVER)])), folio(THIRD, scheme("A", [gift("GIFT_IN", "88888888")]))],
+  };
+  /** Each folio in its own account, with Wealthfolio's answer for the rows from `checker`. */
+  const planTransfers = (data, existing = [], checker = check, only = () => true) => {
+    const funds = fundsOf(data);
+    const activities = indexActivities(existing, funds);
+    const mapping = mapStatement(data, {
+      target: (f, s) => (only(f) ? { ...target(f, s), accountId: `account-${f.folio}`, openingCovered: true } : undefined),
+      alreadyImported: activities.has,
+      hasRecord: activities.hasRecord,
+    });
+    return planImport(mapping, existing, checker(rowsOf(mapping)), funds);
+  };
+  const outcomes = (planned) => planned.map((t) => [t.transaction.folio, t.status]);
+  const sent = (planned) => importRows(planned, () => false).map((r) => [r.activityType, r.accountId]);
+  /** A purchase of the gift's units on its day in `folio`'s account, entered by hand. */
+  const entered = (number) => stored({
+    accountId: `account-${number}`, activityType: "BUY", date: "2024-06-03", symbol: "a", exchangeMic: "XBOM", quantity: "10.000", unitPrice: "100", amount: "1000", currency: "INR",
+  });
+  const RIVAL =
+    "Wealthfolio's import could link this gift with another gift the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Check these gifts against the PDF, and enter by hand any that Wealthfolio doesn't have.";
+  const RIVAL_PAIR =
+    "Wealthfolio's import could link a side of this gift with another gift the other way on this day, with the same symbol and value, that isn't its other side, so neither side is imported. Check these gifts against the PDF, and enter by hand any that Wealthfolio doesn't have.";
+
+  test("a gift left out as a possible hand entry keeps no other out, while two sendable gifts both stay out", () => {
+    const both = planTransfers(unrelated);
+    assert.deepEqual(both.map((t) => [t.transaction.folio, t.status, t.problem]), [[GIVER, "invalid", RIVAL], [RECEIVER, "invalid", RIVAL]]);
+    assert.deepEqual(sent(both), []);
+    // The receiving account has a purchase of those units that day, entered by hand. The plan
+    // leaves out that gift and sends the other.
+    const purchase = entered(RECEIVER);
+    const withPurchase = planTransfers(unrelated, [purchase]);
+    assert.deepEqual(outcomes(withPurchase), [[GIVER, "new"], [RECEIVER, "invalid"]]);
+    assert.deepEqual(withPurchase[1].handEntry, { kind: "gift", ids: [purchase.id], names: "a purchase of these units at ₹100 a unit" });
+    assert.equal(withPurchase[1].problem, handEnteredReason(withPurchase[1].handEntry));
+    assert.deepEqual(sent(withPurchase), [["TRANSFER_OUT", `account-${GIVER}`]]);
+    // So with one in the giving account.
+    const sale = { ...entered(GIVER), activityType: "SELL" };
+    assert.deepEqual(outcomes(planTransfers(unrelated, [sale])), [[GIVER, "invalid"], [RECEIVER, "new"]]);
+  });
+
+  test("a gift Wealthfolio has keeps no other out, as the import links only what it saves together", () => {
+    // Imported before the receiving folio was chosen, by this version or one without row IDs.
+    const [given] = importRows(planTransfers(unrelated, [], check, (f) => f.folio === GIVER), () => false);
+    for (const saved of [storedWithId(given), stored(given)]) {
+      const planned = planTransfers(unrelated, [saved]);
+      assert.deepEqual(outcomes(planned), [[GIVER, "existing"], [RECEIVER, "new"]]);
+      assert.deepEqual(sent(planned), [["TRANSFER_IN", `account-${RECEIVER}`]]);
+    }
+  });
+
+  test("a possible duplicate the user may import anyway is a rival; a row Wealthfolio refuses isn't", () => {
+    const flagged = (rows) => check(rows).map((r) => (r.accountId === `account-${RECEIVER}` ? { ...r, duplicateOfId: "activity-elsewhere" } : r));
+    const duplicate = planTransfers(unrelated, [], flagged);
+    assert.deepEqual(duplicate.map((t) => [t.transaction.folio, t.status, t.problem]), [[GIVER, "invalid", RIVAL], [RECEIVER, "invalid", RIVAL]]);
+    assert.deepEqual(importRows(duplicate, () => true), []);
+    const refused = planTransfers(unrelated, [], (rows) => check(rows, { [rows.find((r) => r.accountId === `account-${RECEIVER}`).lineNumber]: "Not allowed." }));
+    assert.deepEqual(outcomes(refused), [[GIVER, "new"], [RECEIVER, "invalid"]]);
+    assert.equal(refused[1].problem, undefined);
+  });
+
+  test("a paired gift with a rival is left out whole, and keeps no other out if it may have been entered by hand", () => {
+    const both = planTransfers(paired);
+    assert.deepEqual(both.map((t) => [t.transaction.folio, t.transaction.receiving?.folio, t.status, t.problem]), [
+      [GIVER, RECEIVER, "invalid", RIVAL_PAIR],
+      [THIRD, undefined, "invalid", RIVAL],
+    ]);
+    // A hand entry in the receiving side's account keeps the pair out, and the other gift goes in.
+    const pairLeftOut = planTransfers(paired, [entered(RECEIVER)]);
+    assert.deepEqual(outcomes(pairLeftOut), [[GIVER, "invalid"], [THIRD, "new"]]);
+    assert.match(pairLeftOut[0].problem, /^Wealthfolio has a purchase of these units at ₹100 a unit on this day, perhaps entered by hand/);
+    assert.deepEqual(sent(pairLeftOut), [["TRANSFER_IN", `account-${THIRD}`]]);
+    // One in the third folio's account keeps that gift out, and the pair goes in.
+    const singleLeftOut = planTransfers(paired, [entered(THIRD)]);
+    assert.deepEqual(outcomes(singleLeftOut), [[GIVER, "new"], [THIRD, "invalid"]]);
+    assert.deepEqual(sent(singleLeftOut), [["TRANSFER_OUT", `account-${GIVER}`], ["TRANSFER_IN", `account-${RECEIVER}`]]);
+  });
+
+  test("whatever Wealthfolio has or says about each side, the import never sends two transfers it could link from two transactions", () => {
+    const conditions = ["none", "entered", "saved", "duplicate", "refused"];
+    for (const data of [unrelated, paired]) {
+      const folios = data.folios.map((f) => f.folio);
+      const rows = planTransfers(data).flatMap((t) => t.rows.map((r) => r.activity));
+      const combos = folios.reduce((all) => all.flatMap((combo) => conditions.map((c) => [...combo, c])), [[]]);
+      for (const combo of combos) {
+        const of = (row) => combo[folios.indexOf(row.accountId.slice("account-".length))];
+        const existing = rows.flatMap((row) => {
+          if (of(row) === "saved") return [storedWithId(row)];
+          return of(row) === "entered" ? [stored({ ...row, activityType: row.activityType === "TRANSFER_IN" ? "BUY" : "SELL", amount: "1000" })] : [];
+        });
+        const checker = (checked) => check(checked, Object.fromEntries(checked.filter((r) => of(r) === "refused").map((r) => [r.lineNumber, "Not allowed."])))
+          .map((r) => (of(r) === "duplicate" ? { ...r, duplicateOfId: "activity-elsewhere" } : r));
+        const planned = planTransfers(data, existing, checker);
+        // Possible duplicates imported anyway, as the user may choose.
+        const sends = planned.flatMap((t) => importRows([t], (d) => d.status === "duplicate").map((row) => ({ t, row })));
+        for (const a of sends) assert.ok(sends.every((b) => a.t === b.t || !couldLink(a.row, b.row)), combo.join());
+      }
+    }
+  });
+
+  test("the import could link a transfer in and out of two accounts on one day, with one symbol, currency and value", () => {
+    const out = { activityType: "TRANSFER_OUT", accountId: "a", date: "2024-06-03", symbol: "INF1", exchangeMic: "XBOM", currency: "INR", quantity: "10.000", unitPrice: "100.0000" };
+    const into = { ...out, activityType: "TRANSFER_IN", accountId: "b" };
+    assert.ok(couldLink(out, into));
+    assert.ok(couldLink(into, out));
+    for (const change of [
+      // The value, units × price, or an amount when there is one.
+      { quantity: "20", unitPrice: "50" },
+      { quantity: "1", unitPrice: "1", amount: "1000.00" },
+      // Symbols compared trimmed and in any case, whatever the exchange.
+      { symbol: " inf1 ", exchangeMic: "XNSE" },
+      // A blank currency is the account's.
+      { currency: "" },
+      // The day as written, whatever the time.
+      { date: "2024-06-03T23:30:00-05:00" },
+    ]) {
+      assert.ok(couldLink(out, { ...into, ...change }), JSON.stringify(change));
+    }
+    for (const change of [
+      { accountId: "a" }, { activityType: "TRANSFER_OUT" }, { activityType: "BUY" }, { date: "2024-06-04" }, { symbol: "INF2" }, { symbol: " " },
+      { currency: "USD" }, { unitPrice: "100.0001" }, { unitPrice: "0" }, { unitPrice: null }, { quantity: undefined }, { amount: "0" },
+    ]) {
+      assert.ok(!couldLink(out, { ...into, ...change }), JSON.stringify(change));
+    }
+    // A figure or value rust_decimal can't hold exactly may round to any other.
+    assert.ok(couldLink({ ...out, quantity: "1.000000000000001", unitPrice: "1.000000000000001" }, { ...into, quantity: "1.000000000000002", unitPrice: "1" }));
+    assert.ok(couldLink({ ...out, quantity: "100000000000000000000000000000", unitPrice: "1" }, into));
+    assert.ok(couldLink({ ...out, quantity: "10.0000000000000000000000000001" }, into));
+    // Trailing zeros don't count.
+    assert.ok(!couldLink({ ...out, quantity: "20.000000000000000000000000000000", unitPrice: "100" }, into));
   });
 });
 

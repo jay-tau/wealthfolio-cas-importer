@@ -1,7 +1,7 @@
 import type { Account, ActivityDetails, ActivityImport } from "@wealthfolio/addon-sdk";
 import { isProposed } from "../lib/new-accounts.ts";
 import { type AccountPlan, asked, changesNothing, type Choices, replacesSnapshot, snapshotOf, undecided } from "./holdings.ts";
-import type { PlannedTransaction } from "./plan.ts";
+import { couldLink, isUnitTransfer, type PlannedTransaction } from "./plan.ts";
 
 // Last checks of what an import or a holdings save is about to write, against what the review
 // approved. Wealthfolio checks each activity row, but not whether a batch contradicts itself or the
@@ -93,7 +93,8 @@ const sameRow = (a: ActivityImport, b: ActivityImport) =>
  * Checks the transactions about to be imported, before any account is created for them: exactly the
  * `expected` ones, none `excluded` (saved already, or found in Wealthfolio), each new or a possible
  * duplicate the user chose to import anyway, which alone is forced in. Each sends the rows the review
- * planned for it: only its trade when its cash goes to a chosen bank entry, sent with that entry.
+ * planned for it: only its trade when its cash goes to a chosen bank entry, sent with that entry. No
+ * transfer of units goes with one of another transaction that Wealthfolio's import could link it with.
  */
 export function checkParts(
   parts: readonly SentPart[],
@@ -122,6 +123,12 @@ export function checkParts(
   const missing = expected.find((t) => !sent.has(t));
   if (missing) bug(`The transaction at line ${missing.transaction.activity.lineNumber} is missing from the batch.`);
   checkRows(parts.flatMap((p) => p.rows));
+  // #435: Wealthfolio could link a gift's or transmission's transfer with the wrong one.
+  const moves = parts.flatMap(({ t, rows }) => rows.filter(isUnitTransfer).map((row) => ({ t, row })));
+  for (const a of moves) {
+    const other = moves.find((b) => b.t !== a.t && couldLink(a.row, b.row));
+    if (other) bug(`Line ${a.row.lineNumber} is a transfer Wealthfolio's import could link with line ${other.row.lineNumber}, another transaction's.`);
+  }
 }
 
 /** A bank entry chosen for a transaction's cash, with the ID approved for it. */

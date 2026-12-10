@@ -126,6 +126,30 @@ test("an import sends exactly the transactions approved, each with the rows revi
   fails(() => checkParts([parts[0], { t: sameIds, rows: sends(sameIds) }], new Map([[plain, approved.get(plain)], [sameIds, { importAnyway: false }]]), [plain, sameIds]), /^Line 20 has another row's account and statement row ID\.$/);
 });
 
+test("no transfer of units goes with another transaction's that Wealthfolio's import could link it with", () => {
+  // #435: a gift on its own, out of one account or into another, at line `line`.
+  const gift = (line, accountId, activityType) => {
+    const activity = row(line, accountId, activityType, { symbol: "INFZ90K01FC8", quantity: "10", unitPrice: "100", amount: undefined, sourceRecordId: `statement-row-${line}` });
+    return {
+      transaction: { amc: "Fictiva Mutual Fund", folio: "91234567", scheme: "Fictiva Flexi Cap Fund", rows: [], activity },
+      rows: [{ activity, errors: [], warnings: [], flagged: false }],
+      status: "new",
+    };
+  };
+  const approve = (...ts) => new Map(ts.map((t) => [t, { importAnyway: false }]));
+  const batch = (...ts) => ts.map((t) => ({ t, rows: sends(t) }));
+  const [out, into] = [gift(1, "funds-1", "TRANSFER_OUT"), gift(2, "funds-2", "TRANSFER_IN")];
+  fails(() => checkParts(batch(out, into), approve(out, into), [out, into]), /^Line 1 is a transfer Wealthfolio's import could link with line 2, another transaction's\.$/);
+  // A gift between two folios sends both sides, which are each other's.
+  const pair = { ...out, transaction: { ...out.transaction, receiving: { folio: "92345678", scheme: "Fictiva Flexi Cap Fund", rows: [], activity: into.transaction.activity } }, rows: [...out.rows, ...into.rows] };
+  checkParts(batch(pair), approve(pair), [pair]);
+  // Another day, or one account: Wealthfolio's import links neither.
+  const later = gift(2, "funds-2", "TRANSFER_IN");
+  later.transaction.activity.date = "2025-04-02";
+  const here = gift(2, "funds-1", "TRANSFER_IN");
+  for (const other of [later, here]) checkParts(batch(out, other), approve(out, other), [out, other]);
+});
+
 test("a bank entry goes with one transaction's cash, between its trade's account and the bank's", () => {
   const banked = purchase(10, { bank: "bank-1" });
   const entry = { id: "entry-1", accountId: "bank-1" };
