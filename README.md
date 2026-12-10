@@ -205,14 +205,14 @@ add-on still uses these values the same way as printed NAVs. The price can diffe
 for that day. For a fund priced by hand, it also becomes the fund's price for that day. The add-on
 treats the amount used to derive a NAV as the amount before charges.
 
-Review leaves out bonus units and units received or passed on by transmission. If the add-on can
-match a reversal to one earlier purchase, redemption or switch by units and amount, it leaves
-out both rows. A reversal has to name a switch for the add-on to match them. If a merger reversal
-matches one half of a conversion, Review also leaves out the other half. Review holds a conversion
-when an unmatched reversal could affect one of its legs on the same day. Check reversals by hand
-when there's no unique match, when an earlier reversal is already matched with the trade, when
-they may undo an earlier reversal, when they move units in the same direction as the named trade
-or switch, or when they reverse a bonus allotment, transmission,
+Review leaves out units received or passed on by transmission, and imports bonus units as
+[Bonus units](#bonus-units) says. If the add-on can match a reversal to one earlier purchase,
+redemption or switch by units and amount, it leaves out both rows. A reversal has to name a switch
+for the add-on to match them. If a merger reversal matches one half of a conversion, Review also
+leaves out the other half. Review holds a conversion when an unmatched reversal could affect one of
+its legs on the same day. Check reversals by hand when there's no unique match, when an earlier
+reversal is already matched with the trade, when they may undo an earlier reversal, when they move
+units in the same direction as the named trade or switch, or when they reverse a transmission,
 segregated credit or reinvested dividend. Review treats “Account Closed OR Transferred” as a possible
 failed purchase and leaves out any earlier purchase that could match it. For a match by figures,
 verify which trade the reversal undoes against the PDF. Confirm the fund and the saved rows before
@@ -226,8 +226,9 @@ out; TDS with a redemption, a switch out or a dividend. Bonus units and units re
 transmission can also be candidates for stamp duty. Units passed on by transmission can be
 candidates for STT or TDS. When casparser 1.4.1 would have read a reversal as a trade, it can take
 that trade's charges. Other reversals, gifts, segregated credits and unreadable rows can be
-candidates for any charge. A gift or segregated credit with a charge on its day is left out.
-With more than one candidate, the add-on leaves them out unless casparser 1.4.1 would have read
+candidates for any charge. A gift, segregated credit or bonus allotment with an attached charge is
+left out, even if the charge has a blank or zero amount. With more than one candidate, the add-on
+leaves them out unless casparser 1.4.1 would have read
 them as the same type that can create an activity, they have the same units and amount, and the day has one
 charge of that kind for each, all for the same positive amount. Then each gets one, in the
 statement's order.
@@ -245,7 +246,9 @@ save. Removing the last line keeps the total, which can be typed again.
 Importing the same statement again, or an overlapping one, adds only what's new. Each activity
 carries an ID made from its statement row: a hash of the folio number, the date, the units and the
 amount, numbered when equal transaction rows repeat. That count keeps the positions of rows
-casparser 1.4.1 read as trades and now reads as bonus units, transmission or reversals. The fund
+casparser 1.4.1 read as trades and now reads as bonus units, transmission or reversals. A bonus
+allotment without a payment, which no earlier version imported, has an ID of its own that reads a
+blank amount and ₹0 alike: its folio number, date and units, numbered when such allotments repeat. The fund
 isn't part of it, since one statement can omit a fund's ISIN or print another
 registrar code than another, and neither is the fund house, whose name changes when it's renamed.
 Two funds' equal rows in one folio, or two fund houses' folios with the same number and equal rows,
@@ -506,6 +509,43 @@ The import leaves out a credit with a nonzero amount, whose meaning isn't known,
 STT or TDS on its day, which may be its own. It also leaves out the day's new credits when Wealthfolio
 has a purchase or transfer in of the fund in that account on that day that an earlier import doesn't
 account for, such as one entered by hand, perhaps for several credits at once, and names it.
+
+### Bonus units
+
+casparser can label a row that adds units and says "bonus" as `BONUS`. The add-on imports an
+allotment with a blank or zero amount and no attached charge as a purchase on the allotment day.
+The purchase adds the printed units as a lot at ₹0, with no unit price and no cash. That reflects
+the allotment's tax cost and date, so **See every transaction** shows the ₹0 without a stand-in
+label. If two statements show the same allotment with a blank amount on one and ₹0 on the other,
+the allotment keeps its row ID.
+
+The import leaves out bonus rows with a nonzero amount or an attached charge. Check the PDF to see
+whether it shows an allotment or a paid purchase. Use Wealthfolio's Activities grid to add a bonus
+lot with a blank price and an amount of 0. The Buy form needs a positive price. Add-on versions
+through 3.4.1 could import a bonus row with valid trade figures as a purchase with cash. When the
+import finds a possible match for that purchase or cash by row ID or value, the warning explains how
+to check it. If you confirm it came from a bonus allotment, change the purchase to ₹0 with a blank
+price, clear any stamp duty it carries in its tax and charges, and remove the matching import cash. Unlink a cash transfer first and keep any row from your
+bank statement. Keep the purchase and cash if the PDF shows a paid purchase.
+
+Review also names possible hand entries in the same account and fund on that day. An unmatched
+purchase or transfer in can hold a new allotment when it matches that allotment's units, the total of
+the day's pending allotments, or has zero cost.
+
+For a "Bonus Reversal" that takes units away, the add-on looks for one earlier, unpaired bonus
+allotment in the fund's statement section with the opposite units. Both rows must have a blank or
+zero amount and no attached charge. When it finds a match, it leaves out both rows and asks you to
+verify the pair against the PDF. If it finds a saved match for the allotment, it flags a possible
+earlier import. An earlier reversal with the opposite units and a blank or zero amount blocks the
+match. So does an earlier, unpaired allotment with the opposite units if its row has an import
+problem. A reversal that removes units and names a sale of bonus units is left out for manual review.
+
+If the add-on cannot make a match, it leaves out the reversal. The warning can name earlier
+allotments, for example when a reversal might undo part of one allotment or several allotments
+together. Eligible allotments with no matched reversal can still be imported. After checking the
+PDF, lower the affected units in Wealthfolio's Activities grid, keeping the dates and ₹0 amounts,
+or delete a lot the reversal undoes in full. A later import can offer a deleted allotment again if
+the statement lists it.
 
 ## Summary and depository statements
 

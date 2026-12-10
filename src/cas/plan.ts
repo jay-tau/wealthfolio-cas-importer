@@ -63,9 +63,9 @@ export interface PlannedTransaction {
   handEntry?: HandEntry;
 }
 
-/** Wealthfolio activities that may be a gift or a segregated portfolio's credit entered by hand. */
+/** Wealthfolio activities that may be a gift, a segregated portfolio's credit or a bonus allotment entered by hand. */
 export interface HandEntry {
-  kind: "credit" | "gift";
+  kind: "credit" | "gift" | "bonus";
   /** The activities' IDs, in the order `names` names them. */
   ids: string[];
   /** The activities, as the note names them: "a purchase of 3,067.468 units of this fund". */
@@ -294,7 +294,7 @@ const messages = (record: Record<string, string[]> | undefined, skip?: string) =
 /**
  * `checked` is checkImport's answer for `rowsOf(mapping)`. Transactions that aren't held are planned
  * first, so each keeps the activities it matches with the held ones left out; the held ones then
- * match what's left, the same way.
+ * match what's left, the same way. Hand entries and statuses come after both.
  */
 export function planImport(
   mapping: Mapping,
@@ -312,11 +312,83 @@ export function planImport(
     groups: new Set(existing.flatMap((a) => groupOf(a) ?? [])),
     likely: giftEntries(existing, funds, timeZone),
   };
-  const plans = new Map<MappedTransaction, PlannedTransaction>();
-  for (const held of [false, true]) {
-    for (const t of planSome(mapping.transactions.filter((t) => !!t.held === held), matching)) plans.set(t.transaction, t);
-  }
+  const unheld = planSome(mapping.transactions.filter((t) => !t.held), matching);
+  const held = mapping.transactions.filter((t) => t.held);
+  // Use the unheld pass's availability for hand entries with the same UTC day.
+  const availableBeforeHeld = unheld.length && held.length
+    ? new Map([...available].map(([key, ids]) => [key, [...ids]]))
+    : available;
+  const planned = unheld.concat(planSome(held, matching));
+  settle(planned, matching, availableBeforeHeld);
+  const plans = new Map(planned.map((t) => [t.transaction, t]));
   return mapping.transactions.map((t) => plans.get(t)!);
+}
+
+/** A merger whose rows from an earlier SELL + BUY import Wealthfolio has, all with prices. */
+const completeEarlier = (t: PlannedTransaction) => t.earlier?.every(
+  (r) => r.existingId && (!r.activity.symbol?.trim() || r.activity.unitPrice !== undefined),
+);
+
+/**
+ * The transactions' hand entries and statuses, after both of `planImport`'s passes have matched
+ * theirs, so a day's bonus allotments in held funds count towards one entered for them all.
+ */
+function settle(planned: PlannedTransaction[], { funds, available, likely }: Matching, availableBeforeHeld: Matching["available"]) {
+  // #426: count a fund's pending bonus units by account and day, keeping the two passes' subtotals.
+  const unheldAllotments = new Map<string, Dec>();
+  const heldAllotments = new Map<string, Dec>();
+  const allotment = (row: ActivityImport) => JSON.stringify([row.accountId, fundRef(row.symbol!, row.exchangeMic), day(row.date)]);
+  for (const t of planned) {
+    const [{ activity, existingId }] = t.rows;
+    if (creditOf(t.transaction) !== "bonus" || existingId) continue;
+    const allotted = t.transaction.held ? heldAllotments : unheldAllotments;
+    const key = allotment(activity);
+    allotted.set(key, add(allotted.get(key) ?? dec("0"), dec(String(activity.quantity))));
+  }
+  for (const t of planned) {
+    // A gift entered by hand has the same units on the same day, as a transfer or a trade. A
+    // segregated portfolio's credits of a day may have been entered as one, so any units count. A
+    // bonus can be entered at no cost, by itself, or as a day's total across one or both passes.
+    const credit = creditOf(t.transaction);
+    const candidates = t.transaction.held ? available : availableBeforeHeld;
+    const allotted = t.transaction.held ? heldAllotments : unheldAllotments;
+    const otherAllotments = t.transaction.held ? unheldAllotments : heldAllotments;
+    for (const r of t.rows) {
+      if ((!credit && !r.activity.activityType.startsWith("TRANSFER_")) || !r.activity.symbol?.trim()) continue;
+      if (credit && r.existingId) continue;
+      const bonusQuantities: string[] = [];
+      if (credit === "bonus") {
+        const key = allotment(r.activity);
+        const subtotal = allotted.get(key)!;
+        const other = otherAllotments.get(key);
+        bonusQuantities.push(amount(r.activity.quantity), format(subtotal));
+        if (other) bonusQuantities.push(format(add(subtotal, other)));
+      }
+      const bonusLike = (a: ActivityDetails) => credit !== "bonus" ||
+        bonusQuantities.includes(amount(a.quantity)) ||
+        [a.unitPrice, a.amount, a.fee, a.tax].every((value) => !amount(value, true));
+      // A UTC match reserved on another day must not hide this day's hand-entered row. An activity
+      // with an ID from the add-on is an import of a statement row, not an entry by hand.
+      const found = likely(r.activity, !!credit).filter((a) => !recordOf(a) && bonusLike(a) &&
+        (candidates.get(activityIdentity(a, funds)!)?.includes(a.id) || day(a.date) !== day(r.activity.date)));
+      if (found.length && !t.problem) {
+        t.handEntry = handEntry(found, credit ?? "gift");
+        t.problem = handEnteredReason(t.handEntry);
+      }
+    }
+  }
+  for (const t of planned) {
+    const settled = t.rows.filter((r) => r.activity !== t.transaction.bank).every((r) => r.existingId);
+    t.status = t.problem || t.rows.some((r) => r.errors.length)
+      ? "invalid"
+      : settled || completeEarlier(t)
+        ? "existing"
+        : t.transaction.held
+          ? "held"
+          : t.rows.some((r) => r.existingId || r.flagged)
+            ? "duplicate"
+            : "new";
+  }
 }
 
 /** What `planSome` matches transactions with, shared by each call: what one matches, the next doesn't. */
@@ -333,7 +405,7 @@ interface Matching {
 }
 
 /** `planImport` for some of the mapping's transactions. */
-function planSome(transactions: MappedTransaction[], { existing, checked, funds, timeZone, available, records, byId, groups, likely }: Matching) {
+function planSome(transactions: MappedTransaction[], { existing, checked, funds, timeZone, available, records, byId, groups }: Matching) {
   let position = 0;
   const planned: PlannedTransaction[] = transactions.map((transaction) => {
     let tradeFound = false;
@@ -348,10 +420,10 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
       const recordedType = recorded && byId.get(recorded)!.activityType;
       const deferCash = activity === transaction.cash && !tradeFound;
       const match = recorded || settled || deferCash ? undefined : keys.find(({ key }) => available.get(key)?.length);
-      // Keep untouched imported dates; gifts and segregated credits entered or edited in the form must match their engine day.
+      // Keep untouched imported dates; gifts, segregated credits and bonus allotments entered or edited in the form must match their engine day.
       const ids = match && available.get(match.key)!;
       const at = ids?.findIndex((id) => !activity.symbol?.trim() ||
-        (!activity.activityType.startsWith("TRANSFER_") && transaction.rows[0]?.type !== "SEGREGATION") ||
+        (!activity.activityType.startsWith("TRANSFER_") && !creditOf(transaction)) ||
         giftDay(byId.get(id)!, timeZone) === day(activity.date)) ?? -1;
       const row: PlannedRow = {
         activity,
@@ -449,9 +521,6 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
       if (!groupOf(out) || groupOf(out) !== groupOf(into)) t.problem = UNLINKED_GIFT;
     }
   }
-  const completeEarlier = (t: PlannedTransaction) => t.earlier?.every(
-    (r) => r.existingId && (!r.activity.symbol?.trim() || r.activity.unitPrice !== undefined),
-  );
   for (const t of mergers) {
     const earlier = t.earlier;
     if (!earlier) continue;
@@ -469,36 +538,6 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
       }
     }
   }
-  for (const t of planned) {
-    // A gift entered by hand has the same units on the same day, as a transfer or a trade. A
-    // segregated portfolio's credits of a day may have been entered as one, so any units count, once
-    // earlier imports have matched theirs.
-    const segregation = t.transaction.rows[0]?.type === "SEGREGATION";
-    for (const r of t.rows) {
-      if ((!segregation && !r.activity.activityType.startsWith("TRANSFER_")) || !r.activity.symbol?.trim()) continue;
-      if (segregation && r.existingId) continue;
-      // A UTC match reserved on another day must not hide this day's hand-entered row. An activity
-      // with an ID from the add-on is an import of a statement row, not an entry by hand.
-      const found = likely(r.activity, segregation).filter((a) => !recordOf(a) &&
-        (available.get(activityIdentity(a, funds)!)?.includes(a.id) || day(a.date) !== day(r.activity.date)));
-      if (found.length && !t.problem) {
-        t.handEntry = handEntry(found, segregation);
-        t.problem = handEnteredReason(t.handEntry);
-      }
-    }
-  }
-  for (const t of planned) {
-    const settled = t.rows.filter((r) => r.activity !== t.transaction.bank).every((r) => r.existingId);
-    t.status = t.problem || t.rows.some((r) => r.errors.length)
-      ? "invalid"
-      : settled || completeEarlier(t)
-        ? "existing"
-        : t.transaction.held
-          ? "held"
-          : t.rows.some((r) => r.existingId || r.flagged)
-            ? "duplicate"
-            : "new";
-  }
   return planned;
 }
 
@@ -513,12 +552,19 @@ const PART_OF_GIFT =
   "Wealthfolio has one side of this gift from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the gift, delete that side in Wealthfolio and read the statement again.";
 const UNLINKED_GIFT =
   "Wealthfolio has both sides of this gift, but they aren't linked to each other, so the receiving account doesn't have the giver's costs and purchase dates. Link the two transfers in Wealthfolio, or delete both and read the statement again.";
-const handEntry = (found: ActivityDetails[], segregation: boolean): HandEntry => ({
-  kind: segregation ? "credit" : "gift",
+/**
+ * Units credited without a payment, imported as a purchase at ₹0: a segregated portfolio's credit
+ * or a bonus allotment. Earlier versions left both out, so they may have been entered by hand.
+ */
+const creditOf = ({ rows: [row] }: MappedTransaction): "credit" | "bonus" | undefined =>
+  row?.type === "SEGREGATION" ? "credit" : row?.type === "BONUS" ? "bonus" : undefined;
+
+const handEntry = (found: ActivityDetails[], kind: HandEntry["kind"]): HandEntry => ({
+  kind,
   ids: found.map((a) => a.id),
   names: found.map((a) => {
     const type = { BUY: "purchase", SELL: "sale", TRANSFER_IN: "transfer in", TRANSFER_OUT: "transfer out" }[a.activityType as string];
-    const what = segregation ? `${a.quantity ? `${quantity("unit", amount(a.quantity))} of ` : ""}this fund` : "these units";
+    const what = kind !== "gift" ? `${a.quantity ? `${quantity("unit", amount(a.quantity))} of ` : ""}this fund` : "these units";
     // A price per unit, with all its decimals, as the statement's NAVs are written.
     const price = a.unitPrice ? ` at ₹${grouped(amount(a.unitPrice))} a unit` : "";
     return `a ${type} of ${what}${price}${a.comment?.trim() ? ` ("${a.comment.trim()}")` : ""}`;
@@ -527,10 +573,10 @@ const handEntry = (found: ActivityDetails[], segregation: boolean): HandEntry =>
 
 /** Why `count` statement transactions are left out for the same activities, perhaps entered by hand. */
 export function handEnteredReason({ kind, ids, names }: HandEntry, count = 1) {
-  const subject = count > 1 ? `these ${kind}s` : `this ${kind}`;
-  const outcome = count > 1
-    ? `these ${count} ${kind === "credit" ? "credits of segregated units" : "gifts"} aren't imported`
-    : `this ${kind === "credit" ? "credit of segregated units" : "gift"} isn't imported`;
+  const noun = kind === "bonus" ? "allotment" : kind;
+  const subject = count > 1 ? `these ${noun}s` : `this ${noun}`;
+  const [one, many] = { credit: ["credit of segregated units", "credits of segregated units"], gift: ["gift", "gifts"], bonus: ["bonus allotment", "bonus allotments"] }[kind];
+  const outcome = count > 1 ? `these ${count} ${many} aren't imported` : `this ${one} isn't imported`;
   const action = ids.length > 1
     ? "keep the activities, or delete them and any cash that came with them and read the statement again"
     : "keep the activity, or delete it and any cash that came with it and read the statement again";

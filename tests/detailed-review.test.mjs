@@ -1774,6 +1774,24 @@ const copyOf = (units) => `a purchase of ${units} units of this fund at ₹0 a u
 const oneCreditByHand = (units) =>
   `Wealthfolio has ${copyOf(units)} on this day, perhaps entered by hand, so this credit of segregated units isn't imported. If that's how this credit was entered, keep the activity, or delete it and any cash that came with it and read the statement again to import this credit from the statement.`;
 
+test("a bonus allotment's zero-cost note appears only in See every transaction", async () => {
+  const { run } = setup({ entries: [], change(data) {
+    const [folio] = data.folios;
+    const [fund] = folio.schemes;
+    const bonus = { ...fund.transactions[0], type: "BONUS", description: "Bonus", amount: null, nav: null, units: "10.000", balance: "10.000" };
+    data.folios = [{ ...folio, schemes: [{ ...fund, transactions: [bonus], open: "0", close: bonus.balance, close_calculated: bonus.balance }] }];
+    return data;
+  } });
+  await run.flush();
+  assert.match(footer(run)[0], /Import 1 transaction/);
+  const note = /A bonus allotment, imported at ₹0 with no cash/;
+  assert.doesNotMatch(textOf(run.tree), note);
+  assert.deepEqual(leftOutLines(run), []);
+  const [row] = await shownTable(run);
+  assert.match(row.at(-1), note);
+  assert.doesNotMatch(row.join(" "), /stand-in/);
+});
+
 test("equal credits left out for the same purchases entered by hand share one numbered line that counts them, and each table note says this credit without the stand-in note (#353, #365)", async () => {
   const { run, activities, byHand } = segregatedSetup();
   activities.push(byHand("copy-large", "3067.468"), byHand("copy-small", "0.013"));

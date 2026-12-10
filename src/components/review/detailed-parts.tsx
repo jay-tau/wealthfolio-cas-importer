@@ -296,8 +296,9 @@ export function NotIncludedDetailed({
  * Describe the rows held after a figures match. A sale can match an explicit reversal or a later
  * purchase with the opposite units and amount.
  */
-function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean; switch: boolean }[]) {
-  const purchases = pairs.filter((p) => !p.sale && !p.merger && !p.switch).length;
+function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean; switch: boolean; bonus: boolean }[]) {
+  const purchases = pairs.filter((p) => !p.sale && !p.merger && !p.switch && !p.bonus).length;
+  const bonuses = pairs.filter((p) => p.bonus).length;
   const sales = pairs.filter((p) => p.sale && p.sure).length;
   const maybe = pairs.filter((p) => p.sale && !p.sure).length;
   const switches = pairs.filter((p) => p.switch).length;
@@ -307,6 +308,7 @@ function reversalWords(pairs: { sale: boolean; sure: boolean; merger: boolean; s
     sales === 1 ? "a sale and a reversal that may undo it" : sales ? `${sales} sales and reversals that may undo them` : "",
     switches === 1 ? "a switch and a reversal that may undo it" : switches ? `${switches} switches and reversals that may undo them` : "",
     mergers === 1 ? "a merger row and a reversal that may undo it" : mergers ? `${mergers} merger rows and reversals that may undo them` : "",
+    bonuses === 1 ? "a bonus allotment and a reversal that may undo it" : bonuses ? `${bonuses} bonus allotments and reversals that may undo them` : "",
     maybe === 1 ? "a sale and a later row that may reverse it" : maybe ? `${maybe} sales and later rows that may reverse them` : "",
   ].filter(Boolean);
 }
@@ -325,6 +327,7 @@ export function breakdownParts(b: Breakdown) {
       sure: reversals[i + 1]?.row.row.type === "REVERSAL",
       switch: type === "SWITCH_IN" || type === "SWITCH_OUT",
       merger: type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER",
+      bonus: type === "BONUS",
     }];
   });
   const others = b.leftOut.length - reversals.length;
