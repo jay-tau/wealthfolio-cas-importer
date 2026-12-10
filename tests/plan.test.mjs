@@ -1249,6 +1249,19 @@ describe("bonus allotments", () => {
     assert.deepEqual(bonuses(importRows(planned, () => true)), []);
   });
 
+  test("a day's bonus subtotal entered for just the held or unheld allotments still counts", () => {
+    const data = allotted("6.000", "4.000");
+    data.folios.push({ ...data.folios[0], folio: "F2", schemes: [scheme("B", [bonus("5.000"), bonus("7.000")], { close: "13.000", close_calculated: "12.000" })] });
+    const [first] = bonuses(rowsOf(map(data)));
+    for (const [units, price, amount, expected] of [
+      ["10.000", "25", "250.00", ["new", "invalid", "invalid", "held", "held"]],
+      ["12.000", "20", "240.00", ["new", "new", "new", "invalid", "invalid"]],
+    ]) {
+      const saved = { ...stored(first), quantity: units, unitPrice: price, amount };
+      assert.deepEqual(statuses(plan(data, [saved])), expected, units);
+    }
+  });
+
   test("allotments use gifts' date handling for manual entries, imports and edited imports", () => {
     for (const [timeZone, date, otherDay] of [
       ["Asia/Kolkata", "2024-01-10T20:30:00+00:00", "2024-01-11"],
@@ -1270,6 +1283,27 @@ describe("bonus allotments", () => {
       }
     }
   });
+});
+
+test("a held purchase cannot hide a possible hand entry for an unheld gift, credit or bonus", () => {
+  const paid = tx("2024-02-16", "PURCHASE", "250.00", "10.000", "25.0000");
+  const existing = rowsOf(map(statement(scheme("A", [paid])))).map((row) => ({ ...stored(row), sourceSystem: "MANUAL" }));
+  for (const [row, kind] of [
+    [tx(paid.date, "GIFT_IN", "500.00", "10.000", "50.0000"), "gift"],
+    [tx(paid.date, "SEGREGATION", null, "11.000"), "credit"],
+    [tx(paid.date, "BONUS", null, "10.000"), "bonus"],
+  ]) {
+    const name = kind === "credit" ? "Made-up Fund - Segregated Portfolio 1" : "Made-up Fund";
+    const data = statement(scheme("A", [row], { scheme: name }));
+    data.folios.push({ ...data.folios[0], folio: "F2", schemes: [scheme("A", [paid], { scheme: name, close: "11.000", close_calculated: "10.000" })] });
+    assert.deepEqual(statuses(plan(data)), ["new", "held"], kind);
+    const planned = plan(data, existing);
+    assert.deepEqual(statuses(planned), ["invalid", "existing"], kind);
+    assert.equal(planned[0].handEntry.kind, kind);
+    assert.deepEqual(planned[0].handEntry.ids, [existing[0].id]);
+    assert.equal(planned[1].rows[0].existingId, existing[0].id);
+    assert.deepEqual(importRows(planned, () => true), []);
+  }
 });
 
 describe("bank account", () => {
