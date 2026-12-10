@@ -429,6 +429,18 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
     // #426: a transmission's ID found on a transfer of another fund.
     let foreign = false;
     const moved = transferOf(transaction) === "transmission";
+    // #426: a transmission with another fund's transfer under either side's ID, or a trade an earlier
+    // version saved for either side, takes no activity by its values on either side, as another row of
+    // the statement may be that activity's.
+    const held = moved && [transaction.activity, transaction.receiving?.activity].some((leg) => {
+      if (!leg?.symbol?.trim() || !leg.sourceRecordId) return false;
+      const first = records.get(recordKey(leg.accountId, leg.sourceRecordId))?.[0];
+      if (first) {
+        const { assetId } = byId.get(first)!;
+        return !assetId || funds.get(assetId) !== fundRef(leg.symbol, leg.exchangeMic);
+      }
+      return !!earlierTrade(leg, existing, funds, timeZone);
+    });
     const plan = (activity: ActivityImport, settled = false): PlannedRow => {
       // A held transaction's rows aren't checked: it isn't imported as it is.
       const result = transaction.held ? undefined : checked[position++];
@@ -443,12 +455,9 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
         (!saved.assetId || funds.get(saved.assetId) !== fundRef(activity.symbol, activity.exchangeMic));
       if (elsewhere) foreign = true;
       const recorded = elsewhere ? undefined : found;
-      // Nor does it take an activity by its values when it's another fund's, or an earlier version
-      // saved it as a trade, as another row may be that activity's.
-      const traded = moved && !found && !settled && !!activity.symbol?.trim() && !!earlierTrade(activity, existing, funds, timeZone);
       const recordedType = recorded && byId.get(recorded)!.activityType;
       const deferCash = activity === transaction.cash && !tradeFound;
-      const match = recorded || settled || deferCash || elsewhere || traded ? undefined : keys.find(({ key }) => available.get(key)?.length);
+      const match = recorded || settled || deferCash || held ? undefined : keys.find(({ key }) => available.get(key)?.length);
       // Keep untouched imported dates; gifts, transmissions, segregated credits and bonus allotments entered or edited in the form must match their engine day.
       const ids = match && available.get(match.key)!;
       const at = ids?.findIndex((id) => !activity.symbol?.trim() ||
@@ -638,7 +647,8 @@ function addonMetadata(a: ActivityDetails) {
 /**
  * #426: the purchase or sale that releases up to 3.4.1 may have imported for a transmission's
  * `activity`, which casparser 1.4.1 read as a trade: one the add-on imported into its account, of its
- * fund, units and day, from a row of its folio whose description names transmission. Its row ID can
+ * fund, units, day and price (its NAV, when both have one), from a row of its folio whose description
+ * names transmission. Its row ID can
  * differ from the one `mapStatement` looks for, as when this statement prints the row's amount and
  * that one didn't.
  */
@@ -649,10 +659,13 @@ function earlierTrade(activity: ActivityImport, existing: ActivityDetails[], fun
   // Statements print a folio's number with or without spaces around its check digits.
   const folioKey = (folio: unknown) => (typeof folio === "string" ? folio.replace(/\s+/g, "") : undefined);
   const folio = folioKey((activity.metadata as { folio?: string } | undefined)?.folio);
+  const price = amount(activity.unitPrice, true);
   return existing.find((a) => {
     const saved = addonMetadata(a);
+    const paid = amount(a.unitPrice, true);
     return a.accountId === activity.accountId && a.activityType === type && !!a.assetId && funds.get(a.assetId) === fund &&
       entryDays(a, timeZone).includes(day(activity.date)) && amount(a.quantity) === amount(activity.quantity) &&
+      (!price || !paid || price === paid) &&
       !!recordOf(a) && !!folio && folioKey(saved?.folio) === folio && typeof saved?.description === "string" && /transmission/i.test(saved.description);
   });
 }

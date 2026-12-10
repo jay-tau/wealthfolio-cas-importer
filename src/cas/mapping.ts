@@ -1463,21 +1463,21 @@ function earlierBonusNote(entry: Entry, target: SchemeTarget, id: string, input:
  * #426: what to do about the trade an earlier version may have imported for a transmission. casparser
  * 1.4.1 read one as a purchase or a redemption, and the add-on imported it, with cash, when it had
  * a payment's figures. Its ID is the one `rowIds` keeps in `legacy`. A match by value, its trade's or
- * its cash's, is only a possible one. A reversed transmission, or the other side of one, isn't
- * imported again, and neither is one equal to another of its day, or the other side of one; for
- * these, the trade is also found by the description saved with it, as this statement may print the
- * row's amount otherwise. For a transmission that may be imported, `planImport` looks for that trade,
- * as it knows whether another row of the statement is matched with it.
+ * its cash's, is only a possible one. The trade is also found by the description saved with it, as
+ * this statement may print the row's amount otherwise; another row of the statement may then be
+ * matched with it by a shifted row ID, which mapping can't tell, so that note asks for correcting the
+ * day's activities by hand. A reversed transmission, or the other side of one, isn't imported again,
+ * and neither is one equal to another of its day, or the other side of one.
  */
 function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string, input: MappingInput): string | undefined {
+  // A row with units of the wrong sign was never this kind of trade.
+  if (entry.row.units === null || dec(entry.row.units).n * (receives(entry) ? 1n : -1n) <= 0n) return undefined;
   const type = earlierType(entry.row);
   const kind = kindOf(type);
   if ((kind !== "buy" && kind !== "sell") || type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER") return undefined;
   const { amount } = entry.row;
-  // Neither a reversed transmission nor one equal to another is imported, so the plan never looks.
   const equal = !!(entry.equalMoves || entry.counterpart?.equalMoves);
-  // Nor is one left out for a reason of its own or its fund's; one that may be imported is the plan's.
-  const fromRow = (reversedMove(entry) || equal || !!entry.problem || !!entry.scheme.problem) && savedFromRow(entry, target, input);
+  const fromRow = savedFromRow(entry, target, input);
   // Without a payment's figures here, the row may still have printed them when it was imported.
   if ((amount === null || dec(amount).n * (kind === "sell" ? -1n : 1n) <= 0n) && !fromRow) return undefined;
   const { accountId, bankAccountId } = target;
@@ -1520,6 +1520,7 @@ function savedFromRow(entry: Entry, target: SchemeTarget, input: MappingInput) {
     ...assetOf(entry, target),
     activityType: receives(entry) ? "TRANSFER_IN" : "TRANSFER_OUT",
     quantity: units.replace(/^-/, ""),
+    ...(entry.row.nav !== null && dec(entry.row.nav).n > 0n && { unitPrice: entry.row.nav }),
     metadata: { folio: entry.scheme.folio.folio },
   });
 }

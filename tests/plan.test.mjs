@@ -1175,6 +1175,38 @@ describe("transmission", () => {
     assert.equal(traded[1].rows[0].existingId, byHand.id);
   });
 
+  test("a pair held for one side takes no activity by its values on either side, and an earlier trade must have the row's NAV", () => {
+    const THIRD = "66666666";
+    // The giver's and a third folio's in one account, the heir's in another.
+    const accounts = (f) => (f.folio === HEIR ? "account-2" : "account-1");
+    const planWith = (data, existing) => {
+      const funds = fundsOf(data);
+      const activities = indexActivities(existing, funds);
+      const mapping = mapStatement(data, {
+        target: (f, s) => ({ ...target(f, s), accountId: accounts(f), openingCovered: true }),
+        alreadyImported: activities.has,
+        hasRecord: activities.hasRecord,
+      });
+      return planImport(mapping, existing, check(rowsOf(mapping)), funds);
+    };
+    const thirdOut = tx("2024-02-10", "TRANSMISSION_OUT", "-550.00", "-10.000", "55.0000", { description: "Transmission Out" });
+    const data = { ...statement(), folios: [folio(PREVIOUS, scheme("A", [passed])), folio(HEIR, scheme("A", [received])), folio(THIRD, scheme("A", [thirdOut]))] };
+    // Fund B's transfer under the heir's row ID, and the third folio's transfer out entered by hand at
+    // the giver's figures.
+    const otherFund = importRows(planWith({ ...statement(), folios: [folio(HEIR, scheme("B", [received]))] }, []), () => false).map(storedWithId);
+    const [giverRow] = importRows(planWith({ ...statement(), folios: [folio(PREVIOUS, scheme("A", [passed]))] }, []), () => false);
+    const byHand = stored(giverRow);
+    const planned = planWith(data, [...otherFund, byHand]);
+    assert.deepEqual(statuses(planned), ["invalid", "invalid"]);
+    assert.match(planned[0].problem, /^Wealthfolio has a transfer of another fund saved with this transmission's row ID/);
+    assert.equal(planned[1].handEntry.ids[0], byHand.id);
+    assert.deepEqual(importRows(planned, () => true), []);
+    // A trade an earlier version saved at another NAV isn't this transmission's.
+    const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE", nav: "55.0000", amount: "550.00" }]))).planned, () => false)
+      .map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
+    assert.deepEqual(statuses(planMoves(statement(scheme("A", [{ ...received, amount: null }])), legacy).planned), ["new"]);
+  });
+
   test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {
     // As releases up to 3.4.1 imported the row: casparser 1.4.1's purchase, with a transfer from the bank account.
     const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }])), [], "bank-1").planned, () => false);

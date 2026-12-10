@@ -2943,6 +2943,9 @@ describe("transmission", () => {
     }
     const wrongSign = map(statement(scheme("A", [received({ units: "-500.000" })])));
     assert.deepEqual(messages(wrongSign), [["F1", true, "This row has no units, or units with the wrong sign."]]);
+    // Its units' sign says no earlier trade of it, whatever Wealthfolio has.
+    const turned = map(statement(scheme("A", [received({ units: "-500.000", amount: null })])), { savedTrade: () => true });
+    assert.deepEqual(messages(turned), [["F1", true, "This row has no units, or units with the wrong sign."]]);
   });
 
   test("both sides in different accounts are one transfer, which Wealthfolio links, by either side's folio", () => {
@@ -3179,10 +3182,14 @@ describe("transmission", () => {
         "Wealthfolio has a purchase of these units on this day that an earlier import saved from a transmission row of this folio, perhaps this one, which earlier versions of the add-on read as a purchase. Another row of this statement may be matched with that purchase by its row ID, as when this statement prints the transmission's amount otherwise, so check the PDF and this day's activities in Wealthfolio, and correct them by hand: the reversal undoes the transmission.",
     ]);
     assert.deepEqual(asked.map((a) => [a.activityType, a.quantity, a.date, a.symbol]), [["TRANSFER_IN", "500.000", "2024-02-10", "INF-A"]]);
-    // A transmission that may be imported is left to the plan, which knows what else is matched with that trade.
+    // One that could be imported is held too, before transfers are matched, so it's no rival of another;
+    // as another row may be matched with that trade, the note asks for hand correction.
     asked.length = 0;
-    assert.deepEqual(map(statement(scheme("A", [received({ amount: null })])), { savedTrade }).transactions.map((t) => t.activity.activityType), ["TRANSFER_IN"]);
-    assert.deepEqual(asked, []);
+    const alone = map(statement(scheme("A", [received({ amount: null })])), { savedTrade });
+    assert.deepEqual(alone.transactions, []);
+    assert.match(summary(alone).warnings[0],
+      /^Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported\. Wealthfolio has a purchase of these units on this day that an earlier import saved from a transmission row of this folio, perhaps this one, .* correct them by hand, as the add-on leaves this transmission out\.$/);
+    assert.deepEqual(asked.map((a) => [a.activityType, a.quantity, a.unitPrice]), [["TRANSFER_IN", "500.000", "10.0000"], ["TRANSFER_IN", "500.000", "10.0000"]]);
   });
 
   test("review round 3: equal NAVs, rows already left out, and a reversed side's saved transfer", () => {
