@@ -1048,18 +1048,18 @@ describe("transfers Wealthfolio's import could link", () => {
   const RIVAL_PAIR =
     "Wealthfolio's import could link a side of this gift with another gift the other way on this day, with the same symbol and value, that isn't its other side, so neither side is imported. Check these gifts against the PDF, and enter by hand any that Wealthfolio doesn't have.";
 
-  test("a gift held as a possible hand entry keeps no other out, and both stay out when the import sends both", () => {
+  test("a gift left out as a possible hand entry keeps no other out, while two sendable gifts both stay out", () => {
     const both = planTransfers(unrelated);
     assert.deepEqual(both.map((t) => [t.transaction.folio, t.status, t.problem]), [[GIVER, "invalid", RIVAL], [RECEIVER, "invalid", RIVAL]]);
     assert.deepEqual(sent(both), []);
-    // The receiving account has a purchase of those units that day, entered by hand: that gift is
-    // held for it, and the other goes in.
+    // The receiving account has a purchase of those units that day, entered by hand. The plan
+    // leaves out that gift and sends the other.
     const purchase = entered(RECEIVER);
-    const held = planTransfers(unrelated, [purchase]);
-    assert.deepEqual(outcomes(held), [[GIVER, "new"], [RECEIVER, "invalid"]]);
-    assert.deepEqual(held[1].handEntry, { kind: "gift", ids: [purchase.id], names: "a purchase of these units at ₹100 a unit" });
-    assert.equal(held[1].problem, handEnteredReason(held[1].handEntry));
-    assert.deepEqual(sent(held), [["TRANSFER_OUT", `account-${GIVER}`]]);
+    const withPurchase = planTransfers(unrelated, [purchase]);
+    assert.deepEqual(outcomes(withPurchase), [[GIVER, "new"], [RECEIVER, "invalid"]]);
+    assert.deepEqual(withPurchase[1].handEntry, { kind: "gift", ids: [purchase.id], names: "a purchase of these units at ₹100 a unit" });
+    assert.equal(withPurchase[1].problem, handEnteredReason(withPurchase[1].handEntry));
+    assert.deepEqual(sent(withPurchase), [["TRANSFER_OUT", `account-${GIVER}`]]);
     // So with one in the giving account.
     const sale = { ...entered(GIVER), activityType: "SELL" };
     assert.deepEqual(outcomes(planTransfers(unrelated, [sale])), [[GIVER, "invalid"], [RECEIVER, "new"]]);
@@ -1085,21 +1085,21 @@ describe("transfers Wealthfolio's import could link", () => {
     assert.equal(refused[1].problem, undefined);
   });
 
-  test("a gift between two folios is left out whole when one of its sides has a rival, and keeps none out when held", () => {
+  test("a paired gift with a rival is left out whole, and keeps no other out if it may have been entered by hand", () => {
     const both = planTransfers(paired);
     assert.deepEqual(both.map((t) => [t.transaction.folio, t.transaction.receiving?.folio, t.status, t.problem]), [
       [GIVER, RECEIVER, "invalid", RIVAL_PAIR],
       [THIRD, undefined, "invalid", RIVAL],
     ]);
-    // A hand entry in the receiving side's account holds the pair, and the other gift goes in.
-    const pairHeld = planTransfers(paired, [entered(RECEIVER)]);
-    assert.deepEqual(outcomes(pairHeld), [[GIVER, "invalid"], [THIRD, "new"]]);
-    assert.match(pairHeld[0].problem, /^Wealthfolio has a purchase of these units at ₹100 a unit on this day, perhaps entered by hand/);
-    assert.deepEqual(sent(pairHeld), [["TRANSFER_IN", `account-${THIRD}`]]);
-    // One in the third folio's account holds that gift, and the pair goes in.
-    const singleHeld = planTransfers(paired, [entered(THIRD)]);
-    assert.deepEqual(outcomes(singleHeld), [[GIVER, "new"], [THIRD, "invalid"]]);
-    assert.deepEqual(sent(singleHeld), [["TRANSFER_OUT", `account-${GIVER}`], ["TRANSFER_IN", `account-${RECEIVER}`]]);
+    // A hand entry in the receiving side's account keeps the pair out, and the other gift goes in.
+    const pairLeftOut = planTransfers(paired, [entered(RECEIVER)]);
+    assert.deepEqual(outcomes(pairLeftOut), [[GIVER, "invalid"], [THIRD, "new"]]);
+    assert.match(pairLeftOut[0].problem, /^Wealthfolio has a purchase of these units at ₹100 a unit on this day, perhaps entered by hand/);
+    assert.deepEqual(sent(pairLeftOut), [["TRANSFER_IN", `account-${THIRD}`]]);
+    // One in the third folio's account keeps that gift out, and the pair goes in.
+    const singleLeftOut = planTransfers(paired, [entered(THIRD)]);
+    assert.deepEqual(outcomes(singleLeftOut), [[GIVER, "new"], [THIRD, "invalid"]]);
+    assert.deepEqual(sent(singleLeftOut), [["TRANSFER_OUT", `account-${GIVER}`], ["TRANSFER_IN", `account-${RECEIVER}`]]);
   });
 
   test("whatever Wealthfolio has or says about each side, the import never sends two transfers it could link from two transactions", () => {

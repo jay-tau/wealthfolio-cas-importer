@@ -1110,7 +1110,7 @@ function matchGifts(schemes: Scheme[]) {
     }
     // #426: sides with matching figures in one account whose descriptions name folios that don't
     // match: as external transfers they could replace the units' costs and dates, so neither goes in.
-    // In two accounts, the import could link them, so `planImport` leaves them out as rivals.
+    // In two accounts, `planImport` leaves them out if they could be linked in the same import.
     const unsure = !gift.counterpart && gifts.find((g) =>
       !g.counterpart && across(gift, g) && figures(gift, g) && !names(gift, g) && (namedFolios(gift).length > 0 || namedFolios(g).length > 0) &&
       g.scheme.target!.accountId === gift.scheme.target!.accountId);

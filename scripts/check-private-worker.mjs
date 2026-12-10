@@ -92,16 +92,22 @@ function countStatement(data, kind) {
     const rows = rowsOf(mapping);
     // #435: what the import sends, as the plan has it with no activities and every row passing
     // Wealthfolio's check: it leaves out a gift or transmission that Wealthfolio's import could link
-    // with another transaction's transfer, a row left out for a reason of its own.
+    // with another transaction's transfer. Count the refused statement rows as left out.
     const planned = planImport(mapping, [], rows.map((row) => ({ ...row, isValid: true })), new Map());
     const refused = new Set(planned.filter((t) => t.status === "invalid").map((t) => t.transaction));
-    for (const row of rowsOf({ ...mapping, transactions: mapping.transactions.filter((t) => !refused.has(t)) })) add(`rows.${row.activityType}`);
+    const offered = {
+      ...mapping,
+      transactions: mapping.transactions.filter((t) => !refused.has(t)),
+      outcomes: mapping.outcomes.filter(({ transaction }) => !refused.has(transaction)),
+    };
+    const offeredRows = rowsOf(offered);
+    for (const row of offeredRows) add(`rows.${row.activityType}`);
     add("heldTransactions", mapping.transactions.filter((t) => t.held).length);
     for (const { leftOut, transaction } of mapping.outcomes) {
       if (leftOut) add(`leftOut.${leftOut.kind}`);
       else if (refused.has(transaction)) add("leftOut.row");
     }
-    for (const [key, count] of Object.entries(ruleCounts(mapping, rows))) add(key, count);
+    for (const [key, count] of Object.entries(ruleCounts(offered, offeredRows))) add(key, count);
   } else {
     const holdings = readHoldings(data);
     for (const source of holdings.sources) for (const holding of source.holdings) add(`holdings.${holding.kind}`);

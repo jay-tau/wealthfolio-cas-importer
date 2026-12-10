@@ -2035,7 +2035,7 @@ describe("gifts", () => {
 
   test("gifts that only look alike aren't paired, and stay out when Wealthfolio could link them", () => {
     // Neither names the other's folio, or one names a third folio.
-    // #435: `planImport` leaves them out, as the import sends both.
+    // #435: `planImport` leaves them out because the import could send both.
     for (const [out, into] of [[giftOut({ gift_folio: null }), giftIn({ gift_folio: null })], [giftOut({ gift_folio: "99999999" }), giftIn()]]) {
       const mapping = map(twoFolios([purchase, out], [into]));
       assert.deepEqual(mapping.transactions.map((t) => [t.activity.activityType, !!t.receiving]), [["BUY", false], ["TRANSFER_OUT", false], ["TRANSFER_IN", false]]);

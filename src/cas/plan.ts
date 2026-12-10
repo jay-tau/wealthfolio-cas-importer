@@ -76,9 +76,8 @@ const rowsOfTransaction = (t: MappedTransaction) =>
   [t.activity, t.cash, t.bank, t.arriving?.activity, t.receiving?.activity].filter((row) => row !== undefined);
 
 /**
- * The rows for checkImport and the import, in the order `planImport` reads its results: those of
- * every transaction that isn't held. Each transaction's transfers stay together, so Wealthfolio's
- * import links each pair, not two transactions' legs with the same day and amount.
+ * The rows for checkImport, in the order `planImport` reads its results: those of every transaction
+ * that isn't held. The plan then decides which transactions can be sent to the import.
  */
 export const rowsOf = (mapping: Mapping) => mapping.transactions.flatMap((t) => (t.held ? [] : rowsOfTransaction(t)));
 
@@ -440,9 +439,11 @@ function mayBeSent(t: PlannedTransaction) {
   return status === "new" || (status === "duplicate" && !t.transaction.arriving);
 }
 
-/** A transaction's transfers of units: a gift's or a transmission's, or both sides of one. Cash has no symbol. */
-const movesOf = (t: MappedTransaction) =>
-  rowsOfTransaction(t).filter((row) => (row.activityType === "TRANSFER_IN" || row.activityType === "TRANSFER_OUT") && !!row.symbol?.trim());
+/** A gift's or transmission's transfer of units. The add-on's cash transfers have no symbol. */
+export const isUnitTransfer = (row: ActivityImport) =>
+  (row.activityType === "TRANSFER_IN" || row.activityType === "TRANSFER_OUT") && !!row.symbol?.trim();
+
+const movesOf = (t: MappedTransaction) => rowsOfTransaction(t).filter(isUnitTransfer);
 
 /**
  * Whether Wealthfolio's import could link two transfers of units if it saved both, as Wealthfolio
@@ -453,8 +454,8 @@ const movesOf = (t: MappedTransaction) =>
  */
 export function couldLink(a: ActivityImport, b: ActivityImport) {
   const same = (x: string | undefined, y: string | undefined) => (x ?? "").trim().toUpperCase() === (y ?? "").trim().toUpperCase();
-  if ([a.activityType, b.activityType].sort().join() !== "TRANSFER_IN,TRANSFER_OUT" || a.accountId === b.accountId) return false;
-  if (linkDay(a.date) !== linkDay(b.date) || !a.symbol?.trim() || !same(a.symbol, b.symbol)) return false;
+  if (!isUnitTransfer(a) || !isUnitTransfer(b) || a.activityType === b.activityType || a.accountId === b.accountId) return false;
+  if (linkDay(a.date) !== linkDay(b.date) || !same(a.symbol, b.symbol)) return false;
   if (a.currency?.trim() && b.currency?.trim() && !same(a.currency, b.currency)) return false;
   const [x, y] = [linkValue(a), linkValue(b)];
   if (!x || !y) return false;

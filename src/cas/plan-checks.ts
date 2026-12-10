@@ -1,7 +1,7 @@
 import type { Account, ActivityDetails, ActivityImport } from "@wealthfolio/addon-sdk";
 import { isProposed } from "../lib/new-accounts.ts";
 import { type AccountPlan, asked, changesNothing, type Choices, replacesSnapshot, snapshotOf, undecided } from "./holdings.ts";
-import { couldLink, type PlannedTransaction } from "./plan.ts";
+import { couldLink, isUnitTransfer, type PlannedTransaction } from "./plan.ts";
 
 // Last checks of what an import or a holdings save is about to write, against what the review
 // approved. Wealthfolio checks each activity row, but not whether a batch contradicts itself or the
@@ -123,8 +123,8 @@ export function checkParts(
   const missing = expected.find((t) => !sent.has(t));
   if (missing) bug(`The transaction at line ${missing.transaction.activity.lineNumber} is missing from the batch.`);
   checkRows(parts.flatMap((p) => p.rows));
-  // #435: a gift's or transmission's transfer, which Wealthfolio would link with the wrong one.
-  const moves = parts.flatMap(({ t, rows }) => rows.filter((row) => !!row.symbol?.trim()).map((row) => ({ t, row })));
+  // #435: Wealthfolio could link a gift's or transmission's transfer with the wrong one.
+  const moves = parts.flatMap(({ t, rows }) => rows.filter(isUnitTransfer).map((row) => ({ t, row })));
   for (const a of moves) {
     const other = moves.find((b) => b.t !== a.t && couldLink(a.row, b.row));
     if (other) bug(`Line ${a.row.lineNumber} is a transfer Wealthfolio's import could link with line ${other.row.lineNumber}, another transaction's.`);
