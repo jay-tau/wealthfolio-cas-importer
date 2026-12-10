@@ -2622,7 +2622,7 @@ describe("bonus allotments", () => {
     // As released versions imported it: casparser 1.4.1's purchase, with a transfer from the bank account.
     const legacy = rowsOf(map(statement(scheme("A", [{ ...paid, type: "PURCHASE" }])), { target: banked }));
     assert.deepEqual(legacy.map((r) => r.activityType), ["BUY", "TRANSFER_IN", "TRANSFER_OUT"]);
-    const action = "If the PDF shows bonus units, change that purchase in Wealthfolio's activities to a ₹0 amount with no price, and delete its cash, only after confirming the fund and checking that those rows came from this row. If it shows a purchase, keep them. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.";
+    const action = "If the PDF shows bonus units, change that purchase in Wealthfolio's activities to a ₹0 amount with no price and no tax or charges, and delete its cash, only after confirming the fund and checking that those rows came from this row. If it shows a purchase, keep them. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.";
     const saved = `A saved Wealthfolio row may be the purchase or cash from an earlier import of this bonus row, which earlier versions of the add-on read as a purchase. ${action}`;
     const matching = `Wealthfolio has a purchase or cash matching this bonus row, perhaps from an earlier import that read it as a purchase. ${action}`;
     for (const [rows, note] of [

@@ -1171,7 +1171,7 @@ function earlierBonusNote(entry: Entry, target: SchemeTarget, id: string, input:
     : typeof rows !== "string" && (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)))
       ? "Wealthfolio has a purchase or cash matching this bonus row, perhaps from an earlier import that read it as a purchase."
       : undefined;
-  return found && `${found} If the PDF shows bonus units, change that purchase in Wealthfolio's activities to a ₹0 amount with no price, and delete its cash, only after confirming the fund and checking that those rows came from this row. If it shows a purchase, keep them. ${REVERSAL_CASH_NOTE}`;
+  return found && `${found} If the PDF shows bonus units, change that purchase in Wealthfolio's activities to a ₹0 amount with no price and no tax or charges, and delete its cash, only after confirming the fund and checking that those rows came from this row. If it shows a purchase, keep them. ${REVERSAL_CASH_NOTE}`;
 }
 
 /** A reversal's warning, with what to delete when an earlier import added the reversal as a trade; the cash note last. */

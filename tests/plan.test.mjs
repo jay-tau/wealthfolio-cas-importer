@@ -1237,6 +1237,18 @@ describe("bonus allotments", () => {
     assert.deepEqual(statuses(plan(data, [edited])), ["new", "existing"]);
   });
 
+  test("the day's allotments entered as one keep out an allotment beside one in a held fund", () => {
+    // Two folios of one fund in one account; the second's rows don't add up, so it's planned on its own.
+    const data = allotted("6.000");
+    data.folios.push({ ...data.folios[0], folio: "F2", schemes: [scheme("B", [bonus("4.000")], { close: "5.000", close_calculated: "4.000" })] });
+    assert.deepEqual(statuses(plan(data)), ["new", "new", "held"]);
+    const [first] = bonuses(importRows(plan(data), () => false));
+    const planned = plan(data, [{ ...stored(first), quantity: "10.000", unitPrice: "25", amount: "250.0000" }]);
+    assert.deepEqual(statuses(planned), ["new", "invalid", "invalid"]);
+    assert.equal(planned[1].problem, handEntered("a purchase of 10.000 units of this fund at ₹25 a unit"));
+    assert.deepEqual(bonuses(importRows(planned, () => true)), []);
+  });
+
   test("allotments use gifts' date handling for manual entries, imports and edited imports", () => {
     for (const [timeZone, date, otherDay] of [
       ["Asia/Kolkata", "2024-01-10T20:30:00+00:00", "2024-01-11"],

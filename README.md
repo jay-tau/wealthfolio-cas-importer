@@ -525,7 +525,7 @@ lot with a blank price and an amount of 0. The Buy form needs a positive price. 
 through 3.4.1 could import a bonus row with valid trade figures as a purchase with cash. When the
 import finds a possible match for that purchase or cash by row ID or value, the warning explains how
 to check it. If you confirm it came from a bonus allotment, change the purchase to ₹0 with a blank
-price and remove the matching import cash. Unlink a cash transfer first and keep any row from your
+price, clear any stamp duty it carries in its tax and charges, and remove the matching import cash. Unlink a cash transfer first and keep any row from your
 bank statement. Keep the purchase and cash if the PDF shows a paid purchase.
 
 Review also names possible hand entries in the same account and fund on that day. An unmatched

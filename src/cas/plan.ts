@@ -294,7 +294,7 @@ const messages = (record: Record<string, string[]> | undefined, skip?: string) =
 /**
  * `checked` is checkImport's answer for `rowsOf(mapping)`. Transactions that aren't held are planned
  * first, so each keeps the activities it matches with the held ones left out; the held ones then
- * match what's left, the same way.
+ * match what's left, the same way. Hand entries and statuses come after both.
  */
 export function planImport(
   mapping: Mapping,
@@ -312,11 +312,67 @@ export function planImport(
     groups: new Set(existing.flatMap((a) => groupOf(a) ?? [])),
     likely: giftEntries(existing, funds, timeZone),
   };
-  const plans = new Map<MappedTransaction, PlannedTransaction>();
-  for (const held of [false, true]) {
-    for (const t of planSome(mapping.transactions.filter((t) => !!t.held === held), matching)) plans.set(t.transaction, t);
-  }
+  const planned = [false, true].flatMap((held) => planSome(mapping.transactions.filter((t) => !!t.held === held), matching));
+  // Once every transaction, held or not, has its matches: a day's bonus allotments count together.
+  settle(planned, matching);
+  const plans = new Map(planned.map((t) => [t.transaction, t]));
   return mapping.transactions.map((t) => plans.get(t)!);
+}
+
+/** A merger whose rows from an earlier SELL + BUY import Wealthfolio has, all with prices. */
+const completeEarlier = (t: PlannedTransaction) => t.earlier?.every(
+  (r) => r.existingId && (!r.activity.symbol?.trim() || r.activity.unitPrice !== undefined),
+);
+
+/**
+ * The transactions' hand entries and statuses, after both of `planImport`'s passes have matched
+ * theirs, so a day's bonus allotments in held funds count towards one entered for them all.
+ */
+function settle(planned: PlannedTransaction[], { funds, available, likely }: Matching) {
+  // #426: the units of a fund's bonus allotments of a day in an account that Wealthfolio doesn't have, together.
+  const allotted = new Map<string, Dec>();
+  const allotment = (row: ActivityImport) => JSON.stringify([row.accountId, fundRef(row.symbol!, row.exchangeMic), day(row.date)]);
+  for (const t of planned) {
+    const [{ activity, existingId }] = t.rows;
+    if (creditOf(t.transaction) !== "bonus" || existingId) continue;
+    const key = allotment(activity);
+    allotted.set(key, add(allotted.get(key) ?? dec("0"), dec(String(activity.quantity))));
+  }
+  for (const t of planned) {
+    // A gift entered by hand has the same units on the same day, as a transfer or a trade. A
+    // segregated portfolio's credits of a day may have been entered as one, so any units count, once
+    // earlier imports have matched theirs. A bonus allotment may be a purchase or transfer in of its
+    // units, or of the day's pending allotments together, or one at no cost.
+    const credit = creditOf(t.transaction);
+    for (const r of t.rows) {
+      if ((!credit && !r.activity.activityType.startsWith("TRANSFER_")) || !r.activity.symbol?.trim()) continue;
+      if (credit && r.existingId) continue;
+      const together = credit === "bonus" ? format(allotted.get(allotment(r.activity))!) : undefined;
+      const bonusLike = (a: ActivityDetails) => credit !== "bonus" ||
+        [amount(r.activity.quantity), together].includes(amount(a.quantity)) ||
+        [a.unitPrice, a.amount, a.fee, a.tax].every((value) => !amount(value, true));
+      // A UTC match reserved on another day must not hide this day's hand-entered row. An activity
+      // with an ID from the add-on is an import of a statement row, not an entry by hand.
+      const found = likely(r.activity, !!credit).filter((a) => !recordOf(a) && bonusLike(a) &&
+        (available.get(activityIdentity(a, funds)!)?.includes(a.id) || day(a.date) !== day(r.activity.date)));
+      if (found.length && !t.problem) {
+        t.handEntry = handEntry(found, credit ?? "gift");
+        t.problem = handEnteredReason(t.handEntry);
+      }
+    }
+  }
+  for (const t of planned) {
+    const settled = t.rows.filter((r) => r.activity !== t.transaction.bank).every((r) => r.existingId);
+    t.status = t.problem || t.rows.some((r) => r.errors.length)
+      ? "invalid"
+      : settled || completeEarlier(t)
+        ? "existing"
+        : t.transaction.held
+          ? "held"
+          : t.rows.some((r) => r.existingId || r.flagged)
+            ? "duplicate"
+            : "new";
+  }
 }
 
 /** What `planSome` matches transactions with, shared by each call: what one matches, the next doesn't. */
@@ -333,7 +389,7 @@ interface Matching {
 }
 
 /** `planImport` for some of the mapping's transactions. */
-function planSome(transactions: MappedTransaction[], { existing, checked, funds, timeZone, available, records, byId, groups, likely }: Matching) {
+function planSome(transactions: MappedTransaction[], { existing, checked, funds, timeZone, available, records, byId, groups }: Matching) {
   let position = 0;
   const planned: PlannedTransaction[] = transactions.map((transaction) => {
     let tradeFound = false;
@@ -449,9 +505,6 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
       if (!groupOf(out) || groupOf(out) !== groupOf(into)) t.problem = UNLINKED_GIFT;
     }
   }
-  const completeEarlier = (t: PlannedTransaction) => t.earlier?.every(
-    (r) => r.existingId && (!r.activity.symbol?.trim() || r.activity.unitPrice !== undefined),
-  );
   for (const t of mergers) {
     const earlier = t.earlier;
     if (!earlier) continue;
@@ -468,50 +521,6 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
         available.get(activityIdentity(a, funds)!)!.push(a.id);
       }
     }
-  }
-  // #426: the units of a fund's bonus allotments of a day in an account that Wealthfolio doesn't have, together.
-  const allotted = new Map<string, Dec>();
-  const allotment = (row: ActivityImport) => JSON.stringify([row.accountId, fundRef(row.symbol!, row.exchangeMic), day(row.date)]);
-  for (const t of planned) {
-    const [{ activity, existingId }] = t.rows;
-    if (creditOf(t.transaction) !== "bonus" || existingId) continue;
-    const key = allotment(activity);
-    allotted.set(key, add(allotted.get(key) ?? dec("0"), dec(String(activity.quantity))));
-  }
-  for (const t of planned) {
-    // A gift entered by hand has the same units on the same day, as a transfer or a trade. A
-    // segregated portfolio's credits of a day may have been entered as one, so any units count, once
-    // earlier imports have matched theirs. A bonus allotment may be a purchase or transfer in of its
-    // units, or of the day's pending allotments together, or one at no cost.
-    const credit = creditOf(t.transaction);
-    for (const r of t.rows) {
-      if ((!credit && !r.activity.activityType.startsWith("TRANSFER_")) || !r.activity.symbol?.trim()) continue;
-      if (credit && r.existingId) continue;
-      const together = credit === "bonus" ? format(allotted.get(allotment(r.activity))!) : undefined;
-      const bonusLike = (a: ActivityDetails) => credit !== "bonus" ||
-        [amount(r.activity.quantity), together].includes(amount(a.quantity)) ||
-        [a.unitPrice, a.amount, a.fee, a.tax].every((value) => !amount(value, true));
-      // A UTC match reserved on another day must not hide this day's hand-entered row. An activity
-      // with an ID from the add-on is an import of a statement row, not an entry by hand.
-      const found = likely(r.activity, !!credit).filter((a) => !recordOf(a) && bonusLike(a) &&
-        (available.get(activityIdentity(a, funds)!)?.includes(a.id) || day(a.date) !== day(r.activity.date)));
-      if (found.length && !t.problem) {
-        t.handEntry = handEntry(found, credit ?? "gift");
-        t.problem = handEnteredReason(t.handEntry);
-      }
-    }
-  }
-  for (const t of planned) {
-    const settled = t.rows.filter((r) => r.activity !== t.transaction.bank).every((r) => r.existingId);
-    t.status = t.problem || t.rows.some((r) => r.errors.length)
-      ? "invalid"
-      : settled || completeEarlier(t)
-        ? "existing"
-        : t.transaction.held
-          ? "held"
-          : t.rows.some((r) => r.existingId || r.flagged)
-            ? "duplicate"
-            : "new";
   }
   return planned;
 }
