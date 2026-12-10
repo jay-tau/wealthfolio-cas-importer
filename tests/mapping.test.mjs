@@ -3298,6 +3298,11 @@ describe("transmission", () => {
     const legacyStamped = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }, stamped[1]]))));
     assert.match(summary(map(statement(scheme("A", stamped)), indexed(legacyStamped))).warnings[0],
       /^This transmission has stamp duty on its day, .* A saved Wealthfolio row may be the purchase .* came from this row, and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out\./);
+    // So is one whose pair's other side can't go in, here for its STT.
+    const legacyIn = rowsOf(map({ ...statement(), folios: [folio(HEIR, scheme("A", [{ ...received(), type: "PURCHASE" }]))] }));
+    const charged = map(twoFolios([bought, passed(), charge("2024-02-10", "STT_TAX", "0.25")], [received()]), indexed(legacyIn));
+    assert.match(charged.warnings.find((w) => w.folio === HEIR).message,
+      /^Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported\. .* came from this row, and then correct this day's transfers in Wealthfolio by hand, as the add-on leaves this transmission out\./);
     // A reversed transmission's pair says so, with what to delete.
     const undo = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
     const legacy = rowsOf(map(statement(scheme("A", [{ ...received(), type: "PURCHASE" }]))));
