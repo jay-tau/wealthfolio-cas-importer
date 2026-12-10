@@ -30,6 +30,7 @@ import {
   sameUnits,
   savedSincePlanned,
   statementDay,
+  transmissionTrades,
 } from "../cas/plan";
 import {
   bankMovements,
@@ -730,6 +731,7 @@ export function DetailedImport({
       alreadyImported: activities.has,
       hasRecord: activities.hasRecord,
       entered: (row) => entered(row).length > 0,
+      savedTrade: transmissionTrades(existing, funds, timeZone),
     });
     const rows = rowsOf(mapping);
     // Wealthfolio checks rows against their account, so rows for an account still to create are

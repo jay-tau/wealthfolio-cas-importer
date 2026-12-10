@@ -2162,7 +2162,7 @@ describe("gifts", () => {
     for (const type of ["TRANSFER_IN", "TRANSFER_OUT"]) {
       const entered = map(twoFolios([purchase, giftOut()], [giftIn()]), { ...oneAccount, entered: (activity) => activity.activityType === type });
       assert.deepEqual(messages(entered).map(([, , m]) => m), Array(2).fill(
-        `${message} Wealthfolio has a transfer or trade of these units on this day, which changes their cost and purchase dates: delete it, with its other side or cash.`,
+        `${message} Wealthfolio has a transfer or trade of these units on this day, which may be one of these rows entered another way, and which changes their cost and purchase dates. Check it against the PDF, and delete it, with its other side or cash, only after confirming its fund, folio and figures.`,
       ));
     }
   });
@@ -3155,6 +3155,34 @@ describe("transmission", () => {
     // Neither naming a folio, they stay two external transfers, as agreed for unnamed sides.
     const unnamed = map(twoFolios([bought, passed()], [received({ description: "Transmission In" })]), { target: (f, s) => ({ ...input().target(f, s), accountId: "account-1" }) });
     assert.deepEqual(unnamed.transactions.map((t) => [t.activity.activityType, t.activity.isExternal ?? ""]), [["BUY", ""], ["TRANSFER_OUT", true], ["TRANSFER_IN", true]]);
+  });
+
+  test("a row whose other side is reversed, or whose units have the wrong sign, links with no transfer", () => {
+    const THIRD = "66666666";
+    const undoIn = tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal" });
+    const unnamed = received({ description: "Transmission In" });
+    const data = { ...twoFolios([bought, passed()], [received(), undoIn]), folios: [...twoFolios([bought, passed()], [received(), undoIn]).folios, folio(THIRD, scheme("A", [unnamed]))] };
+    const mapping = map(data);
+    assert.deepEqual(mapping.transactions.filter((t) => t.folio === THIRD).map((t) => [t.activity.activityType, t.activity.isExternal]), [["TRANSFER_IN", true]]);
+    const turned = map(twoFolios([bought, passed({ units: "500.000" })], [unnamed]));
+    assert.deepEqual(turned.transactions.filter((t) => t.folio === HEIR).map((t) => [t.activity.activityType, t.activity.isExternal]), [["TRANSFER_IN", true]]);
+  });
+
+  test("a reversed pair names a trade an earlier import saved from the row, found by its description, whatever amount it printed", () => {
+    const undoIn = tx("2024-02-20", "REVERSAL", null, "-500.000", "10.0000", { description: "Transmission In Reversal" });
+    const asked = [];
+    const savedTrade = (activity) => (asked.push(activity), activity.activityType === "TRANSFER_IN" && activity.metadata.folio === "F1");
+    const mapping = map(statement(scheme("A", [received({ amount: null }), undoIn])), { savedTrade });
+    assert.deepEqual(mapping.transactions, []);
+    assert.deepEqual(summary(mapping).warnings, [
+      "This transmission in has the opposite units and amount to the reversal, so neither row is imported. Check in the PDF that the reversal undoes this transmission in. It may undo one on an earlier statement. " +
+        "Wealthfolio has a purchase of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a purchase. Check the PDF, then delete that purchase and its cash only after confirming the fund and checking that those rows came from this row: the reversal undoes the transmission. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.",
+    ]);
+    assert.deepEqual(asked.map((a) => [a.activityType, a.quantity, a.date, a.symbol]), [["TRANSFER_IN", "500.000", "2024-02-10", "INF-A"]]);
+    // A transmission that may be imported is left to the plan, which knows what else is matched with that trade.
+    asked.length = 0;
+    assert.deepEqual(map(statement(scheme("A", [received({ amount: null })])), { savedTrade }).transactions.map((t) => t.activity.activityType), ["TRANSFER_IN"]);
+    assert.deepEqual(asked, []);
   });
 
   test("a segregated portfolio left out as its main fund's asset links with no transfer", () => {

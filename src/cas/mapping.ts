@@ -43,6 +43,12 @@ export interface MappingInput {
    * `giftEntries` in `plan.ts`. Asked about gifts left out because both sides go to one account.
    */
   entered?(activity: ActivityImport): boolean;
+  /**
+   * #426: whether the add-on saved a purchase or sale of a transmission's units from its row, as
+   * releases up to 3.4.1 did, found by the description it saved: `transmissionTrades` in `plan.ts`.
+   * `activity` is the transmission's transfer, with its folio in `metadata`.
+   */
+  savedTrade?(activity: ActivityImport): boolean;
 }
 
 export interface MappedTransaction {
@@ -1055,8 +1061,12 @@ function matchGifts(schemes: Scheme[]) {
   const gifts = schemes.filter((s) => s.target).flatMap((s) => s.entries.filter(isTransfer));
   const opposite = (a: Entry, b: Entry) => receives(a) !== receives(b) && a.row.date === b.row.date;
   // A row that can't go in links with nothing: one a reversal undoes, one in a fund left out whole,
-  // or one with a charge on its day. It still pairs with its other side, which it then takes with it.
-  const importable = (entry: Entry) => !entry.reversedBy && !entry.scheme.problem && !entry.charges.length;
+  // one with a charge on its day or units with the wrong sign, or one whose other side can't go in.
+  // It still pairs with its other side, which it then takes with it.
+  const valid = (entry: Entry) =>
+    !entry.reversedBy && !entry.scheme.problem && !entry.charges.length &&
+    entry.row.units !== null && dec(entry.row.units).n * (receives(entry) ? 1n : -1n) > 0n;
+  const importable = (entry: Entry) => valid(entry) && (!entry.counterpart || valid(entry.counterpart));
   // The import compares symbols without exchanges: two accounts, one day, symbol and value.
   const linkable = (a: Entry, b: Entry) => {
     const [x, y] = [giftValue(a), giftValue(b)];
@@ -1194,7 +1204,7 @@ function pairGifts(schemes: Scheme[], fails: (entry: Entry) => boolean, input: M
           ? `The two sides of this ${word} are confirmed as different Wealthfolio assets, so neither side is imported. Choose Change beside each and confirm the same fund for both.`
           : out.scheme.target!.accountId === into.scheme.target!.accountId
             ? [out, into].some((side) => side.rows && input.entered?.(side.rows.activity))
-              ? `Both sides of this ${word} go to the same Wealthfolio account, so its units stay there and neither side is imported. Wealthfolio has a transfer or trade of these units on this day, which changes their cost and purchase dates: delete it, with its other side or cash.`
+              ? `Both sides of this ${word} go to the same Wealthfolio account, so its units stay there and neither side is imported. Wealthfolio has a transfer or trade of these units on this day, which may be one of these rows entered another way, and which changes their cost and purchase dates. Check it against the PDF, and delete it, with its other side or cash, only after confirming its fund, folio and figures.`
               : `Both sides of this ${word} go to the same Wealthfolio account, so its units stay there and neither side is imported.`
             : undefined;
     for (const side of [out, into]) {
@@ -1432,14 +1442,18 @@ function earlierBonusNote(entry: Entry, target: SchemeTarget, id: string, input:
  * 1.4.1 read one as a purchase or a redemption, and the add-on imported it, with cash, when it had
  * a payment's figures. Its ID is the one `rowIds` keeps in `legacy`. A match by value, its trade's or
  * its cash's, is only a possible one. A reversed transmission, or the other side of one, isn't
- * imported again.
+ * imported again; for one, the trade is also found by the description saved with it, as this
+ * statement may print the row's amount otherwise. For a transmission that may be imported, `planImport`
+ * looks for that trade, as it knows whether another row of the statement is matched with it.
  */
 function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string, input: MappingInput): string | undefined {
   const type = earlierType(entry.row);
   const kind = kindOf(type);
   if ((kind !== "buy" && kind !== "sell") || type === "SWITCH_IN_MERGER" || type === "SWITCH_OUT_MERGER") return undefined;
   const { amount } = entry.row;
-  if (amount === null || dec(amount).n * (kind === "sell" ? -1n : 1n) <= 0n) return undefined;
+  const fromRow = reversedMove(entry) && savedFromRow(entry, target, input);
+  // Without a payment's figures here, the row may still have printed them when it was imported.
+  if ((amount === null || dec(amount).n * (kind === "sell" ? -1n : 1n) <= 0n) && !fromRow) return undefined;
   const { accountId, bankAccountId } = target;
   const hasRecord = input.hasRecord ?? (() => false);
   const bank = BANKED.has(type) && bankAccountId && hasRecord(bankAccountId, `${id}:bank`);
@@ -1449,9 +1463,24 @@ function earlierTransmissionNote(entry: Entry, target: SchemeTarget, id: string,
     ? `A saved Wealthfolio row may be the ${as} or cash from an earlier import of this transmission, which earlier versions of the add-on read as a ${as}.`
     : typeof rows !== "string" && (input.alreadyImported(rows.activity) || (rows.cash && input.alreadyImported(rows.cash)))
       ? `Wealthfolio has a ${as} or cash matching this transmission, perhaps from an earlier import that read it as a ${as}.`
-      : undefined;
+      : fromRow
+        ? `Wealthfolio has a ${as} of these units on this day that an earlier import saved from this transmission's row, which earlier versions of the add-on read as a ${as}.`
+        : undefined;
   const after = reversedMove(entry) ? ": the reversal undoes the transmission" : ", and read the statement again to import the transmission as a transfer";
   return found && `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row${after}. ${REVERSAL_CASH_NOTE}`;
+}
+
+/** Whether `MappingInput.savedTrade` finds the trade the add-on saved from this transmission's row. */
+function savedFromRow(entry: Entry, target: SchemeTarget, input: MappingInput) {
+  const { units } = entry.row;
+  if (!input.savedTrade || units === null) return false;
+  return input.savedTrade({
+    ...baseRow(entry, target),
+    ...assetOf(entry, target),
+    activityType: receives(entry) ? "TRANSFER_IN" : "TRANSFER_OUT",
+    quantity: units.replace(/^-/, ""),
+    metadata: { folio: entry.scheme.folio.folio },
+  });
 }
 
 /** A transmission a reversal undoes, or the other side of one: neither is imported. */

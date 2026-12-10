@@ -1113,6 +1113,16 @@ describe("transmission", () => {
     assert.deepEqual(importRows(planned, () => false), []);
   });
 
+  test("a pair with one side in Wealthfolio names a trade saved for the other side too", () => {
+    const blank = { ...pair, folios: [pair.folios[0], folio(HEIR, scheme("A", [{ ...received, amount: null }]))] };
+    const [out] = importRows(planMoves(pair).planned, () => false);
+    const legacy = importRows(planMoves({ ...statement(), folios: [folio(HEIR, scheme("A", [{ ...received, type: "PURCHASE" }]))] }).planned, () => false);
+    const saved = [storedWithId(out), ...legacy.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }))];
+    const [t] = planMoves(blank, saved).planned;
+    assert.equal(t.status, "invalid");
+    assert.match(t.problem, /^Wealthfolio has one side of this transmission from an earlier import but not the other, .* Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row/);
+  });
+
   test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {
     // As releases up to 3.4.1 imported the row: casparser 1.4.1's purchase, with a transfer from the bank account.
     const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }])), [], "bank-1").planned, () => false);

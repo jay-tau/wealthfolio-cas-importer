@@ -341,9 +341,10 @@ function settle(planned: PlannedTransaction[], { existing, funds, timeZone, avai
   // Activities rows of this import are matched with, and the row of each.
   const claims = new Map(planned.flatMap((t) => [...t.rows, ...(t.earlier ?? [])].flatMap((r) => (r.existingId ? [[r.existingId, t] as const] : []))));
   for (const t of planned) {
-    if (t.problem || transferOf(t.transaction) !== "transmission") continue;
+    if (transferOf(t.transaction) !== "transmission") continue;
     const trade = t.rows.map((r) => !r.existingId && earlierTrade(r.activity, existing, funds, timeZone)).find(Boolean);
-    if (trade) t.problem = savedAsTrade(trade, !!claims.get(trade.id));
+    // Also when one side of a pair is in Wealthfolio already, so both are named at once.
+    if (trade) t.problem = [t.problem, savedAsTrade(trade, !!claims.get(trade.id))].filter(Boolean).join(" ");
   }
   // #426: count a fund's pending bonus units by account and day, keeping the two passes' subtotals.
   const unheldAllotments = new Map<string, Dec>();
@@ -629,6 +630,10 @@ function earlierTrade(activity: ActivityImport, existing: ActivityDetails[], fun
       !!recordOf(a) && !!folio && folioKey(saved?.folio) === folio && typeof saved?.description === "string" && /transmission/i.test(saved.description);
   });
 }
+
+/** `MappingInput.savedTrade`: whether `earlierTrade` finds a trade saved from a transmission's row. */
+export const transmissionTrades = (existing: ActivityDetails[], funds: FundRefs, timeZone: string) =>
+  (activity: ActivityImport) => !!earlierTrade(activity, existing, funds, timeZone);
 
 /**
  * Why a transmission isn't imported when `earlierTrade` found the trade an earlier import saved for it.
