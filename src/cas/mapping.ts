@@ -1072,12 +1072,14 @@ const namedFolios = (entry: Entry) =>
 function matchGifts(schemes: Scheme[]) {
   const gifts = schemes.filter((s) => s.target).flatMap((s) => s.entries.filter(isTransfer));
   const opposite = (a: Entry, b: Entry) => receives(a) !== receives(b) && a.row.date === b.row.date;
-  // A row that can't go in links with nothing: one a reversal undoes, one in a fund left out whole,
+  // A row that can't go in links with nothing: one a reversal undoes, one in a fund left out whole or held back,
   // one with a problem of its own, such as a charge on its day or a pairing it can't make, units with
   // the wrong sign, or one whose other side can't go in. It still pairs with its other side, which it
   // then takes with it.
+  // A fund whose rows don't add up holds its rows back until the user chooses to import it with the
+  // difference, which maps the statement again.
   const valid = (entry: Entry) =>
-    !entry.reversedBy && !entry.scheme.problem && !entry.problem && !entry.charges.length &&
+    !entry.reversedBy && !entry.scheme.problem && !heldBack(entry.scheme) && !entry.problem && !entry.charges.length &&
     entry.row.units !== null && dec(entry.row.units).n * (receives(entry) ? 1n : -1n) > 0n;
   // A pair in one account, or confirmed as two assets, is left out whole in `pairGifts`.
   const pairable = ({ scheme, counterpart }: Entry) =>

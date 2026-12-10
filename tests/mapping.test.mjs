@@ -3264,6 +3264,19 @@ describe("transmission", () => {
       /^This transmission has no NAV, .* Wealthfolio has a purchase of these units on this day that an earlier import saved from a transmission row of this folio, perhaps this one, .* correct them by hand, as the add-on leaves this transmission out\./);
   });
 
+  test("a transmission held back with its fund's rows, until the user imports them anyway, keeps no gift out", () => {
+    const THIRD = "99999999";
+    const giftOut = tx("2024-02-10", "GIFT_OUT", "-5000.00", "-500.000", "10.0000", { description: "Gifting of units" });
+    const data = { ...statement(), folios: [folio(PREVIOUS, scheme("A", [received({ description: "Transmission In" })], { close: "1" })), folio(THIRD, scheme("A", [giftOut]))] };
+    const accounts = (importUnbalanced) => ({ target: (f, s) => ({ ...input().target(f, s), accountId: f.folio === THIRD ? "account-B" : "account-A", importUnbalanced }) });
+    const held = map(data, accounts(false));
+    assert.deepEqual(held.transactions.map((t) => [t.folio, t.activity.activityType, !!t.held]), [[PREVIOUS, "TRANSFER_IN", true], [THIRD, "TRANSFER_OUT", false]]);
+    // Imported with its difference, it could be linked with that gift, so both stay out.
+    const answered = map(data, accounts(true));
+    assert.deepEqual(answered.transactions, []);
+    assert.ok(answered.warnings.filter((w) => w.leftOut && !w.unbalanced).every((w) => /could link this/.test(w.message)));
+  });
+
   test("a segregated portfolio left out as its main fund's asset links with no transfer", () => {
     const segregated = { scheme: "Made-up Fund - Segregated Portfolio 1 - Direct Plan - Growth" };
     const data = { ...statement(), folios: [folio(PREVIOUS, scheme("M", [bought]), scheme("S", [passed()], segregated)), folio(HEIR, scheme("M", [received({ description: "Transmission In" })]))] };
