@@ -19,12 +19,17 @@ export const shortDate = (iso: string) => longDate(iso).replace(/ \d{4}$/, "");
 export const STATEMENT_WORDS: Record<string, string> = {
   PURCHASE: "purchase", PURCHASE_SIP: "SIP purchase", REDEMPTION: "redemption", SWITCH_IN: "switch in", SWITCH_IN_MERGER: "switch in",
   SWITCH_OUT: "switch out", SWITCH_OUT_MERGER: "switch out", DIVIDEND_PAYOUT: "cash dividend", DIVIDEND_REINVEST: "reinvested dividend",
-  BONUS: "bonus allotment",
+  BONUS: "bonus allotment", TRANSMISSION_IN: "transmission in", TRANSMISSION_OUT: "transmission out",
 };
 
-/** A movement's plural: "purchases", "SIP purchases", "switches in", "gifts received". */
-export const movements = (word: string) =>
-  word.startsWith("switch ") ? word.replace("switch ", "switches ") : word.startsWith("gift ") ? word.replace("gift ", "gifts ") : `${word}s`;
+/** A movement's plural: "purchases", "SIP purchases", "switches in", "gifts received", "transmissions in". */
+export const movements = (word: string) => {
+  const [first, ...rest] = word.split(" ");
+  // Only the noun before "in", "out", "received" or "given" takes the plural.
+  const noun = ["switch", "gift", "transmission"].includes(first) && rest.length ? first : undefined;
+  if (!noun) return `${word}s`;
+  return [noun === "switch" ? "switches" : `${noun}s`, ...rest].join(" ");
+};
 
 const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
 /** "first" to "tenth", then "11th", "21st", "22nd", "23rd". */

@@ -78,6 +78,9 @@ test("ordinals are words to tenth, then numbers with their suffix", () => {
 
 test("a movement's plural puts the s on its noun", () => {
   assert.equal(STATEMENT_WORDS.BONUS, "bonus allotment");
-  assert.deepEqual(["purchase", "SIP purchase", "redemption", "cash dividend", "switch in", "switch out", "gift received", "sale"].map(movements),
-    ["purchases", "SIP purchases", "redemptions", "cash dividends", "switches in", "switches out", "gifts received", "sales"]);
+  assert.deepEqual([STATEMENT_WORDS.TRANSMISSION_IN, STATEMENT_WORDS.TRANSMISSION_OUT], ["transmission in", "transmission out"]);
+  assert.deepEqual(
+    ["purchase", "SIP purchase", "redemption", "cash dividend", "switch in", "switch out", "gift received", "sale", "transmission in", "transmission out", "bonus allotment", "trade"].map(movements),
+    ["purchases", "SIP purchases", "redemptions", "cash dividends", "switches in", "switches out", "gifts received", "sales", "transmissions in", "transmissions out", "bonus allotments", "trades"],
+  );
 });

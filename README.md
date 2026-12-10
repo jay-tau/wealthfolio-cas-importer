@@ -121,8 +121,9 @@ the statement is read, one Review screen shows, in this order:
   possible duplicate's "On this statement:" line names its folio ("3 Jul 2026 · Purchase · Fictiva
   Liquid Fund, folio 7712045 · …"). The question about rows that don't add up is for that part of
   the folio. If the same fund is listed twice in one folio and both need an answer, each gets its
-  own question. Skipping one leaves out its remaining transactions. A merger or gift with another
-  fund on the statement is imported as a pair only after **Import with this difference** for each
+  own question. Skipping one leaves out its remaining transactions. A merger with another fund on
+  the statement, or a gift or transmission with another folio, is imported as a pair only after
+  **Import with this difference** for each
   side whose rows don't add up. When another folio being imported lists a fund named the same, the
   card names its folio in the same places ("Fictiva Credit Risk Fund's
   transactions in folio 7712045 don't add up"), as do its summary in the bar and, once skipped, its
@@ -205,15 +206,17 @@ add-on still uses these values the same way as printed NAVs. The price can diffe
 for that day. For a fund priced by hand, it also becomes the fund's price for that day. The add-on
 treats the amount used to derive a NAV as the amount before charges.
 
-Review leaves out units received or passed on by transmission, and imports bonus units as
-[Bonus units](#bonus-units) says. If the add-on can match a reversal to one earlier purchase,
-redemption or switch by units and amount, it leaves out both rows. A reversal has to name a switch
-for the add-on to match them. If a merger reversal matches one half of a conversion, Review also
-leaves out the other half. Review holds a conversion when an unmatched reversal could affect one of
-its legs on the same day. Check reversals by hand when there's no unique match, when an earlier
-reversal is already matched with the trade, when they may undo an earlier reversal, when they move
-units in the same direction as the named trade or switch, or when they reverse a transmission,
-segregated credit or reinvested dividend. Review treats “Account Closed OR Transferred” as a possible
+Review imports units received or passed on by transmission as [Transmission](#transmission) says,
+and bonus units as [Bonus units](#bonus-units) says. If the add-on can match a reversal to one
+earlier purchase, redemption or switch by units and amount, it leaves out both rows. A reversal has
+to name a switch for the add-on to match them. If a merger reversal matches one half of a
+conversion, Review also leaves out the other half. Review holds a conversion when an unmatched
+reversal could affect one of its legs on the same day. Check reversals by hand when there's no
+unique match, when an earlier reversal is already matched with the trade, when they may undo an
+earlier reversal, when they move units in the same direction as the named trade or switch, or when
+they reverse a reinvested dividend. Reversals of bonus units, transmissions and segregated credits
+are matched as [Bonus units](#bonus-units), [Transmission](#transmission) and
+[Segregated portfolios](#segregated-portfolios) say. Review treats “Account Closed OR Transferred” as a possible
 failed purchase and leaves out any earlier purchase that could match it. For a match by figures,
 verify which trade the reversal undoes against the PDF. Confirm the fund and the saved rows before
 deleting any past imports. Unlink a linked transfer before deleting either side and keep any row
@@ -226,8 +229,8 @@ out; TDS with a redemption, a switch out or a dividend. Bonus units and units re
 transmission can also be candidates for stamp duty. Units passed on by transmission can be
 candidates for STT or TDS. When casparser 1.4.1 would have read a reversal as a trade, it can take
 that trade's charges. Other reversals, gifts, segregated credits and unreadable rows can be
-candidates for any charge. A gift, segregated credit or bonus allotment with an attached charge is
-left out, even if the charge has a blank or zero amount. With more than one candidate, the add-on
+candidates for any charge. A gift, transmission, segregated credit or bonus allotment with an
+attached charge is left out, even if the charge has a blank or zero amount. With more than one candidate, the add-on
 leaves them out unless casparser 1.4.1 would have read
 them as the same type that can create an activity, they have the same units and amount, and the day has one
 charge of that kind for each, all for the same positive amount. Then each gets one, in the
@@ -248,11 +251,15 @@ carries an ID made from its statement row: a hash of the folio number, the date,
 amount, numbered when equal transaction rows repeat. That count keeps the positions of rows
 casparser 1.4.1 read as trades and now reads as bonus units, transmission or reversals. A bonus
 allotment without a payment, which no earlier version imported, has an ID of its own that reads a
-blank amount and ₹0 alike: its folio number, date and units, numbered when such allotments repeat. The fund
-isn't part of it, since one statement can omit a fund's ISIN or print another
-registrar code than another, and neither is the fund house, whose name changes when it's renamed.
-Two funds' equal rows in one folio, or two fund houses' folios with the same number and equal rows,
-are told apart by their order alone; another order can swap which equal activity each matches.
+blank amount and ₹0 alike: its folio number, date and units, numbered when such allotments repeat. A
+transmission, which earlier versions could import only as a trade, also has an ID of its own, the
+same whether the statement prints its amount or not: its folio number, date, units and NAV. The fund
+isn't part of any of these IDs, since one statement can
+omit a fund's ISIN or print another registrar code than another, and neither is the fund house,
+whose name changes when it's renamed. Two funds' equal rows in one folio, or two fund houses' folios
+with the same number and equal rows, are told apart by their order alone; another order can swap
+which equal activity each matches. Transmissions in a folio on one day are told apart by their NAV
+too; equal ones could swap IDs from one statement to another, so none of them is imported.
 The trade, its cash and the bank account's side each have their own. Wealthfolio and the add-on
 match a row with the activity imported with its ID into the same account, even after
 you edit that activity, so equal transactions, such as the same purchase on one day in two folios,
@@ -358,7 +365,7 @@ account for purchases and payouts (optional)** in its box (a folio can have a di
 none). Purchases then transfer from that account to the funds' account, and redemptions and cash
 dividend payouts transfer back to it, which Wealthfolio links, instead of each coming with a deposit or
 withdrawal. Switches keep their deposit and withdrawal, since their money stays with the fund house;
-mergers, gifts, segregated portfolios' units and reinvested dividends have no cash row. The bar at the
+mergers, gifts, transmissions, segregated portfolios' units and reinvested dividends have no cash row. The bar at the
 bottom says how they go: "A. Investor's purchases transfer from Savings account, and sales and payouts
 back to it: 4 use entries already there, 31 get new transfers."
 
@@ -471,11 +478,83 @@ Wealthfolio links a transfer in and a transfer out of the same day, symbol and v
 together in two accounts, whatever else they say. So the import leaves out a gift that could be
 linked with any gift but its own other side, both sides when one can't be imported or their units
 or NAV don't match, and a pair Wealthfolio has only one side of, or both sides but not linked to
-each other. It also leaves out a gift with stamp duty or another charge on its day, which a transfer
-can't carry, and one with no NAV. If Wealthfolio has a transfer, purchase or sale of the same units
+each other. It also leaves out a gift with stamp duty or another charge attached, which a transfer
+can't carry, and one with no NAV. When more than one gift between the same two folios on a day has
+the same units and NAV, the add-on can't tell which are each other's sides and leaves them all out,
+in one account too. In one account it also leaves out a gift and one the other way with opposite
+units and the same NAV whose descriptions name folios that don't match. If Wealthfolio has a transfer, purchase or sale of the same units
 in the same account and fund on that day at another price or with a comment, such as one entered by
 hand, the import leaves the gift out and names it. For both sides in one account it says when
 Wealthfolio has such a row, which changed the units' cost and purchase dates.
+
+### Transmission
+
+When an investor dies, the fund house moves their units to the nominee, joint holder or legal heir
+without a sale. casparser marks the statement's rows as `TRANSMISSION_IN` (units received) or
+`TRANSMISSION_OUT` (units passed on) when their description says "transmission", such as "Purchase
+Transmission In From F. No. … On …". The statement gives the units moved, and often their value
+that day, but not the previous holder's cost or purchase dates. For tax, the units keep that cost
+and those dates. Wealthfolio dates each lot from the activity that adds it, so the add-on imports a
+transmission the way it imports a gift, as a transfer of the units at that day's NAV, with no cash:
+
+- Units received from a folio this import doesn't include are an external transfer in. Wealthfolio
+  counts their cost, the NAV as a stand-in, and their holding period from that day, which **See
+  every transaction** says. If Wealthfolio has the previous holder's units in another account, add
+  a transfer out of these units there on that day, then use **Link transfer...** on either side to
+  link the two. The units then keep the costs and purchase dates Wealthfolio has for them.
+- Units passed on to a folio this import doesn't include are an external transfer out. They leave at
+  their cost in Wealthfolio, with no gain or loss, as a transmission isn't a sale.
+- When the statement has both sides, as when one email address is registered for both folios, the
+  add-on pairs them as it pairs a gift's sides: same day and fund, opposite units and the same NAV,
+  with at least one side's description naming the other's folio number ("F. No.", "Folio No" or
+  "Folio Number") and neither naming a different one. In two Wealthfolio accounts both go in
+  together and Wealthfolio links them, so the receiving account keeps the costs and purchase dates
+  Wealthfolio has for the previous holder's units. In one account neither is imported. If you leave
+  one side's folio or fund out, the other side is a transmission on its own.
+
+A printed amount further from units × NAV than the units' rounding, or with the other sign, is noted
+in **See every transaction**. The import leaves out a transmission with no NAV and one with stamp
+duty, STT or TDS attached. It also leaves out one that Wealthfolio's import could link with another
+gift or transmission the other way that can be imported, one whose other side can't be imported,
+equal ones between the same two folios that can't be told apart, and, in one account, two with
+matching figures whose descriptions name folios that don't match. Transmissions in a folio on one
+day with the same units and NAV are left out, of one fund or several, as their row IDs could swap
+from one statement to another, and so is a transmission whose row ID Wealthfolio has on a transfer
+of another fund; the warnings ask you to check that day's transfers and correct them by hand. A transfer in Wealthfolio
+equal to the import's row counts as imported before. One of these units on that day at another
+price or with a comment, or a purchase or sale of them, entered by hand, leaves the transmission out,
+and the warning names it. To add a transmission by hand, choose **Add Activity**, then **Transfer** and
+**Securities**. Enter units received as an external transfer in, with a cost basis per unit such as
+that day's NAV, or as a transfer from the previous holder's account if Wealthfolio tracks it. Enter
+units passed on as an external transfer out; Wealthfolio takes their cost from the holding.
+
+Add-on versions through 3.4.1 used casparser 1.4.1, which read a transmission as a purchase or a
+redemption, and could import one with a payment's figures as a purchase or sale with cash. That
+sale counts a gain that didn't happen, and the cash, or a transfer to or from your bank account,
+didn't move. When Wealthfolio has a row saved with that import's ID, unless it's another fund's trade
+(two funds' rows can share that ID), a purchase or sale or its cash
+with the transmission's figures, or a purchase or sale of its units that day, at its NAV when both
+have a price unless you edited it since, that the add-on saved from a row of this folio naming
+transmission, the import leaves the transmission out. The warning says to check the PDF,
+delete that trade and its cash only after confirming the fund and that they came from this row, and
+read the statement again; unless something else keeps the transmission out, which Review then names,
+it offers it for import as a transfer. Unlink a cash transfer first and keep any row from your bank statement.
+When the transmission is reversed or equal to another on that day, when the trade is found only by
+the description the add-on saved with it, or when another row of the statement is matched with that
+trade by a row ID that changed, the warning asks you to correct the day's activities by hand instead
+of reading the statement again.
+
+A reversal that names transmission is matched with one earlier transmission in the fund's statement
+section: a transmission in when it removes units, a transmission out when it adds them, with the
+opposite units and amount, a blank amount counting as ₹0. A direction it names must agree with its
+units. When it finds a match, the add-on leaves out both rows, and a paired transmission's other
+side too, and asks you to verify them against the PDF. If Wealthfolio has the transmission, as this
+version's transfer or an older version's trade, the warning says what to delete. A trade found only
+by the description the add-on saved with it may be matched with another row of the statement, so
+for that one the warning asks you to correct the day's activities by hand. An earlier reversal
+with the opposite figures, a transmission with a charge on its day, or more than one possible match
+leaves the reversal out, and its warning names the transmissions it may undo. Deleting either side
+of a linked transfer deletes both, so check both folios before deleting one.
 
 ### Segregated portfolios
 
@@ -509,6 +588,15 @@ The import leaves out a credit with a nonzero amount, whose meaning isn't known,
 STT or TDS on its day, which may be its own. It also leaves out the day's new credits when Wealthfolio
 has a purchase or transfer in of the fund in that account on that day that an earlier import doesn't
 account for, such as one entered by hand, perhaps for several credits at once, and names it.
+
+A reversal that removes a segregated portfolio's units, such as "Creation of units - Segregated
+Portfolio-Reversed", is matched with one earlier credit of the opposite units in the same statement
+section, as a bonus reversal is with an allotment: both without a payment and without a charge on
+their day. When it finds a match, the add-on leaves out both rows and asks you to verify them against
+the PDF, and says when Wealthfolio has the credit's ₹0 purchase from an earlier import. Otherwise it
+leaves out the reversal, naming the credits it may undo. A reversal that names a switch, or adds
+units back and names a sale, follows the ordinary reversal rules above. Any other reversal naming a
+segregated portfolio, such as one that removes units and names a sale, is left out for you to check.
 
 ### Bonus units
 
@@ -934,7 +1022,7 @@ with **Try again** beside each account that didn't get its holdings or transacti
 (B. Investor) couldn't be created, so B. Investor's 41 transactions weren't imported."); when nothing
 else was saved, the review stays as it was, saying so. Try again creates that account if it's still
 missing, and saves into one created before whose save failed, never creating a second. A transaction
-that needs a missing account waits whole, with both sides of a gift between two investors' accounts
+that needs a missing account waits whole, with both sides of a gift or transmission between two investors' accounts
 and a trade's bank transfer, so they go in together, as Wealthfolio links transfers only within one
 import. Wealthfolio checks a new account's transactions once it's created, just before they're
 imported: one it refuses stays out and is listed with its reason.

@@ -63,9 +63,9 @@ export interface PlannedTransaction {
   handEntry?: HandEntry;
 }
 
-/** Wealthfolio activities that may be a gift, a segregated portfolio's credit or a bonus allotment entered by hand. */
+/** Wealthfolio activities that may be a gift, a transmission, a segregated portfolio's credit or a bonus allotment entered by hand. */
 export interface HandEntry {
-  kind: "credit" | "gift" | "bonus";
+  kind: "credit" | "gift" | "bonus" | "transmission";
   /** The activities' IDs, in the order `names` names them. */
   ids: string[];
   /** The activities, as the note names them: "a purchase of 3,067.468 units of this fund". */
@@ -251,6 +251,10 @@ function activityIdentity(a: ActivityDetails, funds: FundRefs) {
   return fund === undefined ? undefined : identity(a.accountId, keyType(a.activityType, a.subtype, groupOf(a)), a.date, fund, a);
 }
 
+/** Wealthfolio deletes both sides of a linked transfer, and the bank's side may be the user's own row. */
+export const REVERSAL_CASH_NOTE =
+  "If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.";
+
 /** Wealthfolio stores an add-on's row IDs behind `addon:<the manifest's id>:`. */
 export const RECORD_PREFIX = "addon:cas-importer:";
 
@@ -268,6 +272,7 @@ export function indexActivities(existing: ActivityDetails[], funds: FundRefs) {
   const index = new Map<string, string[]>();
   const records = new Map<string, string[]>();
   const add = (map: Map<string, string[]>, key: string, id: string) => map.set(key, [...(map.get(key) ?? []), id]);
+  const byActivity = new Map(existing.map((a) => [a.id, a]));
   for (const activity of existing) {
     const record = recordOf(activity);
     if (record) {
@@ -282,7 +287,17 @@ export function indexActivities(existing: ActivityDetails[], funds: FundRefs) {
     has: (row: ActivityImport) =>
       (!!row.sourceRecordId && records.has(recordKey(row.accountId, row.sourceRecordId))) ||
       cashIdentities(row).some(({ key }) => index.has(key)),
-    hasRecord: (accountId: string, id: string) => records.has(recordKey(accountId, id)),
+    /**
+     * Whether the add-on recorded this ID in the account, on an activity of `fund` when it's given.
+     * An activity of no asset, such as a cash row, counts for any; one of an asset that isn't `fund`,
+     * confirmed for this statement or not, doesn't.
+     */
+    hasRecord: (accountId: string, id: string, fund?: string) =>
+      (records.get(recordKey(accountId, id)) ?? []).some((saved) => {
+        if (fund === undefined) return true;
+        const { assetId } = byActivity.get(saved)!;
+        return !assetId || funds.get(assetId) === fund;
+      }),
     index,
     records,
   };
@@ -311,6 +326,7 @@ export function planImport(
     // Stored group rows can make a new conversion fail the whole import.
     groups: new Set(existing.flatMap((a) => groupOf(a) ?? [])),
     likely: giftEntries(existing, funds, timeZone),
+    pending: new Set(),
   };
   const unheld = planSome(mapping.transactions.filter((t) => !t.held), matching);
   const held = mapping.transactions.filter((t) => t.held);
@@ -333,7 +349,17 @@ const completeEarlier = (t: PlannedTransaction) => t.earlier?.every(
  * The transactions' hand entries and statuses, after both of `planImport`'s passes have matched
  * theirs, so a day's bonus allotments in held funds count towards one entered for them all.
  */
-function settle(planned: PlannedTransaction[], { funds, available, likely }: Matching, availableBeforeHeld: Matching["available"]) {
+function settle(planned: PlannedTransaction[], { existing, funds, timeZone, available, likely, pending }: Matching, availableBeforeHeld: Matching["available"]) {
+  // Over any problem its pair's sides gave it: importing it again or deleting one side won't do.
+  for (const t of pending) t.problem = FOREIGN_TRANSMISSION;
+  // Activities rows of this import are matched with, and the row of each.
+  const claims = new Map(planned.flatMap((t) => [...t.rows, ...(t.earlier ?? [])].flatMap((r) => (r.existingId ? [[r.existingId, t] as const] : []))));
+  for (const t of planned) {
+    if (transferOf(t.transaction) !== "transmission") continue;
+    // Each side's, also when one side of a pair is in Wealthfolio already, so all are named at once.
+    const trades = t.rows.flatMap((r) => (r.existingId ? [] : (earlierTrade(r.activity, existing, funds, timeZone) ?? [])));
+    if (trades.length) t.problem = [t.problem, ...trades.map((trade) => savedAsTrade(trade, !!claims.get(trade.id)))].filter(Boolean).join(" ");
+  }
   // #426: count a fund's pending bonus units by account and day, keeping the two passes' subtotals.
   const unheldAllotments = new Map<string, Dec>();
   const heldAllotments = new Map<string, Dec>();
@@ -346,9 +372,9 @@ function settle(planned: PlannedTransaction[], { funds, available, likely }: Mat
     allotted.set(key, add(allotted.get(key) ?? dec("0"), dec(String(activity.quantity))));
   }
   for (const t of planned) {
-    // A gift entered by hand has the same units on the same day, as a transfer or a trade. A
-    // segregated portfolio's credits of a day may have been entered as one, so any units count. A
-    // bonus can be entered at no cost, by itself, or as a day's total across one or both passes.
+    // A gift or transmission entered by hand has the same units on the same day, as a transfer or a
+    // trade. A segregated portfolio's credits of a day may have been entered as one, so any units
+    // count. A bonus can be entered at no cost, by itself, or as a day's total across one or both passes.
     const credit = creditOf(t.transaction);
     const candidates = t.transaction.held ? available : availableBeforeHeld;
     const allotted = t.transaction.held ? heldAllotments : unheldAllotments;
@@ -372,7 +398,7 @@ function settle(planned: PlannedTransaction[], { funds, available, likely }: Mat
       const found = likely(r.activity, !!credit).filter((a) => !recordOf(a) && bonusLike(a) &&
         (candidates.get(activityIdentity(a, funds)!)?.includes(a.id) || day(a.date) !== day(r.activity.date)));
       if (found.length && !t.problem) {
-        t.handEntry = handEntry(found, credit ?? "gift");
+        t.handEntry = handEntry(found, credit ?? transferOf(t.transaction));
         t.problem = handEnteredReason(t.handEntry);
       }
     }
@@ -402,13 +428,30 @@ interface Matching {
   byId: ReadonlyMap<string, ActivityDetails>;
   groups: ReadonlySet<string>;
   likely: ReturnType<typeof giftEntries>;
+  /** #426: transmissions whose row ID Wealthfolio has on a transfer of another fund. */
+  pending: Set<PlannedTransaction>;
 }
 
 /** `planImport` for some of the mapping's transactions. */
-function planSome(transactions: MappedTransaction[], { existing, checked, funds, timeZone, available, records, byId, groups }: Matching) {
+function planSome(transactions: MappedTransaction[], { existing, checked, funds, timeZone, available, records, byId, groups, pending }: Matching) {
   let position = 0;
   const planned: PlannedTransaction[] = transactions.map((transaction) => {
     let tradeFound = false;
+    // #426: a transmission's ID found on a transfer of another fund.
+    let foreign = false;
+    const moved = transferOf(transaction) === "transmission";
+    // #426: a transmission with another fund's transfer under either side's ID, or a trade an earlier
+    // version saved for either side, takes no activity by its values on either side, as another row of
+    // the statement may be that activity's.
+    const held = moved && [transaction.activity, transaction.receiving?.activity].some((leg) => {
+      if (!leg?.symbol?.trim() || !leg.sourceRecordId) return false;
+      const first = records.get(recordKey(leg.accountId, leg.sourceRecordId))?.[0];
+      if (first) {
+        const { assetId } = byId.get(first)!;
+        return !assetId || funds.get(assetId) !== fundRef(leg.symbol, leg.exchangeMic);
+      }
+      return !!earlierTrade(leg, existing, funds, timeZone);
+    });
     const plan = (activity: ActivityImport, settled = false): PlannedRow => {
       // A held transaction's rows aren't checked: it isn't imported as it is.
       const result = transaction.held ? undefined : checked[position++];
@@ -416,11 +459,17 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
       // bank account was chosen; the bank's side never does: its deposits and withdrawals are the
       // bank's own rows.
       const keys = activity === transaction.cash ? cashIdentities(activity) : [{ key: rowIdentity(activity), type: undefined }];
-      const recorded = settled || !activity.sourceRecordId ? undefined : records.get(recordKey(activity.accountId, activity.sourceRecordId))?.shift();
+      const found = settled || !activity.sourceRecordId ? undefined : records.get(recordKey(activity.accountId, activity.sourceRecordId))?.shift();
+      // #426: a transmission's ID on a transfer of another fund isn't this transmission.
+      const saved = found && byId.get(found)!;
+      const elsewhere = moved && !!saved && !!activity.symbol?.trim() &&
+        (!saved.assetId || funds.get(saved.assetId) !== fundRef(activity.symbol, activity.exchangeMic));
+      if (elsewhere) foreign = true;
+      const recorded = elsewhere ? undefined : found;
       const recordedType = recorded && byId.get(recorded)!.activityType;
       const deferCash = activity === transaction.cash && !tradeFound;
-      const match = recorded || settled || deferCash ? undefined : keys.find(({ key }) => available.get(key)?.length);
-      // Keep untouched imported dates; gifts, segregated credits and bonus allotments entered or edited in the form must match their engine day.
+      const match = recorded || settled || deferCash || held ? undefined : keys.find(({ key }) => available.get(key)?.length);
+      // Keep untouched imported dates; gifts, transmissions, segregated credits and bonus allotments entered or edited in the form must match their engine day.
       const ids = match && available.get(match.key)!;
       const at = ids?.findIndex((id) => !activity.symbol?.trim() ||
         (!activity.activityType.startsWith("TRANSFER_") && !creditOf(transaction)) ||
@@ -449,7 +498,9 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
     // the bank account shows, or both rows of a conversion or of a gift between two folios.
     const settled = rows.every((r) => r.existingId);
     if (transaction.bank) rows.push(plan(transaction.bank, settled));
-    return { transaction, rows, status: "new" };
+    const t: PlannedTransaction = { transaction, rows, status: "new" };
+    if (foreign) pending.add(t);
+    return t;
   });
 
   // Reserve current trades and their cash before looking for earlier SELL + BUY imports.
@@ -510,15 +561,21 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
   }
   for (const t of planned) {
     if (t.transaction.cash && !t.rows[0].existingId) takeAvailable(t.rows[1]);
-    // Sent alone, one side of a gift between two folios would be a transfer with no other side.
-    if (t.transaction.receiving && t.rows.some((r) => r.existingId) && !t.rows.every((r) => r.existingId)) t.problem = PART_OF_GIFT;
+    // Sent alone, one side of a gift or transmission between two folios would be a transfer with no other side.
+    if (t.transaction.receiving && t.rows.some((r) => r.existingId) && !t.rows.every((r) => r.existingId)) {
+      // A side linked with a transfer elsewhere takes that transfer with it when deleted. Its other
+      // side may be in an archived account, which Wealthfolio hides from add-ons, or deleted, so
+      // the warning is conditional.
+      const linked = t.rows.some((r) => r.existingId && groupOf(byId.get(r.existingId)!));
+      t.problem = linked ? `${partOfGift(transferOf(t.transaction))} ${LINKED_SIDE}` : partOfGift(transferOf(t.transaction));
+    }
   }
   for (const t of planned) {
     const { receiving } = t.transaction;
-    // Both sides of a gift between two folios count as imported once Wealthfolio has linked them.
+    // Both sides of a gift or transmission between two folios count as imported once Wealthfolio has linked them.
     if (receiving && t.rows.every((r) => r.existingId)) {
       const [out, into] = t.rows.map((r) => byId.get(r.existingId!)!);
-      if (!groupOf(out) || groupOf(out) !== groupOf(into)) t.problem = UNLINKED_GIFT;
+      if (!groupOf(out) || groupOf(out) !== groupOf(into)) t.problem = unlinkedGift(transferOf(t.transaction));
     }
   }
   for (const t of mergers) {
@@ -541,6 +598,13 @@ function planSome(transactions: MappedTransaction[], { existing, checked, funds,
   return planned;
 }
 
+/**
+ * #426: a transmission's ID names it by its folio, day, units and NAV, and its place among equal ones,
+ * so a transfer of another fund with it can be this one imported before its fund was confirmed as
+ * another, or an equal transmission of another fund that this statement doesn't list.
+ */
+const FOREIGN_TRANSMISSION =
+  "Wealthfolio has a transfer of another fund saved with this transmission's row ID, perhaps this one imported before you confirmed another fund for it, or an equal transmission of another fund on this day, so it isn't imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.";
 const CHANGED_CONVERSION =
   "Wealthfolio has this conversion from an earlier import, changed since, so it isn't imported again. To import it as the statement has it, delete the conversion in Wealthfolio (deleting either row deletes both) and read the statement again.";
 const PART_OF_EARLIER =
@@ -548,10 +612,16 @@ const PART_OF_EARLIER =
 
 const UNCERTAIN_EARLIER =
   "Wealthfolio has rows that may belong to an earlier import of this merger, but this statement lacks the amount or NAV needed to check the earlier import, so the merger isn't imported again. Check the sale, purchase and their cash in Wealthfolio. To replace them with a conversion, delete those rows and read the statement again.";
-const PART_OF_GIFT =
-  "Wealthfolio has one side of this gift from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the gift, delete that side in Wealthfolio and read the statement again.";
-const UNLINKED_GIFT =
-  "Wealthfolio has both sides of this gift, but they aren't linked to each other, so the receiving account doesn't have the giver's costs and purchase dates. Link the two transfers in Wealthfolio, or delete both and read the statement again.";
+/** Wealthfolio deletes both sides of a linked transfer. */
+const LINKED_SIDE =
+  "That side has a transfer link: if it's still linked with a transfer in another account, archived ones included, Wealthfolio deletes both sides, so check that one first, and unlink the two if it must be kept.";
+const partOfGift = (kind: "gift" | "transmission") =>
+  `Wealthfolio has one side of this ${kind} from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the ${kind}, delete that side in Wealthfolio and read the statement again.`;
+const unlinkedGift = (kind: "gift" | "transmission") =>
+  `Wealthfolio has both sides of this ${kind}, but they aren't linked to each other, so the receiving account doesn't have the ${kind === "gift" ? "giver's" : "previous holder's"} costs and purchase dates. Link the two transfers in Wealthfolio, or delete both and read the statement again.`;
+/** #426: a transfer of units the add-on imports, as its messages name it: a transmission, or else a gift. */
+const transferOf = ({ rows: [row] }: MappedTransaction) =>
+  row?.type === "TRANSMISSION_IN" || row?.type === "TRANSMISSION_OUT" ? "transmission" as const : "gift" as const;
 /**
  * Units credited without a payment, imported as a purchase at ₹0: a segregated portfolio's credit
  * or a bonus allotment. Earlier versions left both out, so they may have been entered by hand.
@@ -564,7 +634,7 @@ const handEntry = (found: ActivityDetails[], kind: HandEntry["kind"]): HandEntry
   ids: found.map((a) => a.id),
   names: found.map((a) => {
     const type = { BUY: "purchase", SELL: "sale", TRANSFER_IN: "transfer in", TRANSFER_OUT: "transfer out" }[a.activityType as string];
-    const what = kind !== "gift" ? `${a.quantity ? `${quantity("unit", amount(a.quantity))} of ` : ""}this fund` : "these units";
+    const what = kind !== "gift" && kind !== "transmission" ? `${a.quantity ? `${quantity("unit", amount(a.quantity))} of ` : ""}this fund` : "these units";
     // A price per unit, with all its decimals, as the statement's NAVs are written.
     const price = a.unitPrice ? ` at ₹${grouped(amount(a.unitPrice))} a unit` : "";
     return `a ${type} of ${what}${price}${a.comment?.trim() ? ` ("${a.comment.trim()}")` : ""}`;
@@ -575,12 +645,69 @@ const handEntry = (found: ActivityDetails[], kind: HandEntry["kind"]): HandEntry
 export function handEnteredReason({ kind, ids, names }: HandEntry, count = 1) {
   const noun = kind === "bonus" ? "allotment" : kind;
   const subject = count > 1 ? `these ${noun}s` : `this ${noun}`;
-  const [one, many] = { credit: ["credit of segregated units", "credits of segregated units"], gift: ["gift", "gifts"], bonus: ["bonus allotment", "bonus allotments"] }[kind];
+  const [one, many] = {
+    credit: ["credit of segregated units", "credits of segregated units"],
+    gift: ["gift", "gifts"],
+    bonus: ["bonus allotment", "bonus allotments"],
+    transmission: ["transmission", "transmissions"],
+  }[kind];
   const outcome = count > 1 ? `these ${count} ${many} aren't imported` : `this ${one} isn't imported`;
   const action = ids.length > 1
     ? "keep the activities, or delete them and any cash that came with them and read the statement again"
     : "keep the activity, or delete it and any cash that came with it and read the statement again";
   return `Wealthfolio has ${names} on this day, perhaps entered by hand, so ${outcome}. If that's how ${subject} ${count > 1 ? "were" : "was"} entered, ${action} to import ${subject} from the statement.`;
+}
+
+/** What the add-on saved with an activity it imported, from version 3.0.0 on. */
+function addonMetadata(a: ActivityDetails) {
+  const addons = (a.metadata as { addons?: Record<string, unknown> } | undefined)?.addons;
+  return addons?.["cas-importer"] as { folio?: unknown; description?: unknown } | undefined;
+}
+
+/**
+ * #426: the purchase or sale that releases up to 3.4.1 may have imported for a transmission's
+ * `activity`, which casparser 1.4.1 read as a trade: one the add-on imported into its account, of its
+ * fund, units, day and price (its NAV, when both have one and the user hasn't edited the trade), from
+ * a row of its folio whose description names transmission. Its row ID can
+ * differ from the one `mapStatement` looks for, as when this statement prints the row's amount and
+ * that one didn't.
+ */
+function earlierTrade(activity: ActivityImport, existing: ActivityDetails[], funds: FundRefs, timeZone: string) {
+  const type = activity.activityType === "TRANSFER_IN" ? "BUY" : activity.activityType === "TRANSFER_OUT" ? "SELL" : undefined;
+  if (!type || !activity.symbol?.trim()) return undefined;
+  const fund = fundRef(activity.symbol, activity.exchangeMic);
+  // Statements print a folio's number with or without spaces around its check digits.
+  const folioKey = (folio: unknown) => (typeof folio === "string" ? folio.replace(/\s+/g, "") : undefined);
+  const folio = folioKey((activity.metadata as { folio?: string } | undefined)?.folio);
+  const price = amount(activity.unitPrice, true);
+  return existing.find((a) => {
+    const saved = addonMetadata(a);
+    const paid = amount(a.unitPrice, true);
+    return a.accountId === activity.accountId && a.activityType === type && !!a.assetId && funds.get(a.assetId) === fund &&
+      entryDays(a, timeZone).includes(day(activity.date)) && amount(a.quantity) === amount(activity.quantity) &&
+      // A price the user edited since says nothing about the row.
+      (!price || !paid || price === paid || !!a.isUserModified) &&
+      !!recordOf(a) && !!folio && folioKey(saved?.folio) === folio && typeof saved?.description === "string" && /transmission/i.test(saved.description);
+  });
+}
+
+/** `MappingInput.savedTrade`: whether `earlierTrade` finds a trade saved from a transmission's row. */
+export const transmissionTrades = (existing: ActivityDetails[], funds: FundRefs, timeZone: string) =>
+  (activity: ActivityImport) => !!earlierTrade(activity, existing, funds, timeZone);
+
+/**
+ * Why a transmission isn't imported when `earlierTrade` found the trade an earlier import saved for it.
+ * When another row of this import is `claimed` by it, by its row ID, the IDs of the folio's day have
+ * shifted, as when this statement prints the transmission's amount otherwise. That row's own saved
+ * rows then carry another ID, so deleting the trade would import that row again.
+ */
+function savedAsTrade(trade: ActivityDetails, claimed: boolean) {
+  const as = trade.activityType === "BUY" ? "purchase" : "sale";
+  const found = `Wealthfolio has ${handEntry([trade], "transmission").names} on this day, which an earlier import saved from this transmission's row, as releases up to 3.4.1 read it as a ${as}, so it isn't imported.`;
+  if (claimed) {
+    return `${found} Another row of this statement is matched with that ${as} by its row ID, as the row IDs of this folio's day changed, so the add-on can't tell which saved rows belong to which row, and deleting that ${as} would import the other row again. Check the PDF and this day's activities in Wealthfolio, and correct them by hand if they differ.`;
+  }
+  return `${found} Check the PDF, then delete that ${as} and its cash only after confirming the fund and checking that those rows came from this row, and read the statement again: unless something else keeps it out, Review then offers the transmission for import as a transfer. ${REVERSAL_CASH_NOTE}`;
 }
 
 /** Form edits preserve CSV origin but can change its date; untouched imports keep their UTC day. */

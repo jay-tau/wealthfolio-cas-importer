@@ -1010,6 +1010,242 @@ describe("gifts", () => {
   });
 });
 
+describe("transmission", () => {
+  // #426: the folios are made up.
+  const PREVIOUS = "44444444";
+  const HEIR = "55555555";
+  const passed = tx("2024-02-10", "TRANSMISSION_OUT", "-500.00", "-10.000", "50.0000", { description: "Transmission Out" });
+  const received = tx("2024-02-10", "TRANSMISSION_IN", "500.00", "10.000", "50.0000", {
+    description: `Purchase Transmission In From F. No. ${PREVIOUS} On 10/02/2024`,
+  });
+  const folio = (number, ...schemes) => ({ folio: number, amc: "Made-up Mutual Fund", name: null, PAN: "ABCDE1234F", KYC: null, PANKYC: null, schemes });
+  const pair = { ...statement(), folios: [folio(PREVIOUS, scheme("A", [passed])), folio(HEIR, scheme("A", [received]))] };
+  const alone = statement(scheme("A", [received]));
+  /** Each folio in its own account. */
+  const planMoves = (data, existing = [], bankAccountId = undefined) => {
+    const funds = fundsOf(data);
+    const activities = indexActivities(existing, funds);
+    const mapping = mapStatement(data, {
+      target: (f, s) => ({ ...target(f, s), accountId: `account-${f.folio}`, openingCovered: true, bankAccountId }),
+      alreadyImported: activities.has,
+      hasRecord: activities.hasRecord,
+    });
+    return { mapping, planned: planImport(mapping, existing, check(rowsOf(mapping)), funds) };
+  };
+
+  test("units received on their own go in once, as an external transfer in, and a second read finds them", () => {
+    const { planned } = planMoves(alone);
+    assert.deepEqual(statuses(planned), ["new"]);
+    const sent = importRows(planned, () => false);
+    assert.deepEqual(sent.map((r) => [r.activityType, r.isExternal, r.unitPrice]), [["TRANSFER_IN", true, "50.0000"]]);
+    for (const store of [storedWithId, stored]) assert.deepEqual(statuses(planMoves(alone, sent.map(store)).planned), ["existing"], store.name);
+  });
+
+  test("both sides go in together, and one side or an unlinked pair is named as a transmission", () => {
+    const sent = importRows(planMoves(pair).planned, () => false);
+    assert.deepEqual(sent.map((r) => `${r.activityType} ${r.accountId}`), [`TRANSFER_OUT account-${PREVIOUS}`, `TRANSFER_IN account-${HEIR}`]);
+    const linked = sent.map(storedWithId).map((a) => ({ ...a, sourceGroupId: "linked-1" }));
+    assert.deepEqual(statuses(planMoves(pair, linked).planned), ["existing"]);
+    const unlinked = planMoves(pair, sent.map(storedWithId)).planned;
+    assert.deepEqual(statuses(unlinked), ["invalid"]);
+    assert.equal(unlinked[0].problem,
+      "Wealthfolio has both sides of this transmission, but they aren't linked to each other, so the receiving account doesn't have the previous holder's costs and purchase dates. Link the two transfers in Wealthfolio, or delete both and read the statement again.");
+    const partly = "Wealthfolio has one side of this transmission from an earlier import but not the other, so neither is imported: Wealthfolio links the two only when they're imported together. To import the transmission, delete that side in Wealthfolio and read the statement again.";
+    for (const side of sent) {
+      const half = planMoves(pair, [storedWithId(side)]).planned;
+      assert.deepEqual(statuses(half), ["invalid"]);
+      assert.equal(half[0].problem, partly);
+      // Linked with a transfer elsewhere, as the note for a transmission on its own suggests, deleting it deletes that one too.
+      const saved = { ...storedWithId(side), sourceGroupId: "linked-elsewhere" };
+      const elsewhere = { ...stored(side), id: "activity-elsewhere", accountId: "account-other", activityType: side.activityType === "TRANSFER_IN" ? "TRANSFER_OUT" : "TRANSFER_IN", sourceGroupId: "linked-elsewhere" };
+      const linkedHalf = planMoves(pair, [saved, elsewhere]).planned;
+      const LINKED = `${partly} That side has a transfer link: if it's still linked with a transfer in another account, archived ones included, Wealthfolio deletes both sides, so check that one first, and unlink the two if it must be kept.`;
+      assert.equal(linkedHalf[0].problem, LINKED);
+      // Its other side may be in an archived account, which Wealthfolio hides from add-ons, so a link
+      // with no other side in view still gets the warning.
+      assert.equal(planMoves(pair, [saved]).planned[0].problem, LINKED);
+    }
+  });
+
+  test("a transfer or trade of these units entered by hand keeps the transmission out, named as one", () => {
+    const [row] = importRows(planMoves(alone).planned, () => false);
+    for (const [change, found] of [
+      [{ unitPrice: "40" }, "a transfer in of these units at ₹40 a unit"],
+      [{ activityType: "BUY", unitPrice: "40", amount: "400.0000" }, "a purchase of these units at ₹40 a unit"],
+    ]) {
+      const existing = [{ ...stored(row), ...change }];
+      const [t] = planMoves(alone, existing).planned;
+      assert.equal(t.status, "invalid", JSON.stringify(change));
+      assert.deepEqual(t.handEntry, { kind: "transmission", ids: [existing[0].id], names: found });
+      assert.equal(t.problem,
+        `Wealthfolio has ${found} on this day, perhaps entered by hand, so this transmission isn't imported. If that's how this transmission was entered, keep the activity, or delete it and any cash that came with it and read the statement again to import this transmission from the statement.`);
+    }
+    assert.match(handEnteredReason({ kind: "transmission", ids: ["a"], names: "x" }, 2),
+      /so these 2 transmissions aren't imported\. If that's how these transmissions were entered/);
+  });
+
+  test("a purchase an earlier import saved from this transmission's row is found by its description, whatever amount the row printed", () => {
+    // Releases up to 3.4.1 saved the row as a purchase, with the add-on's metadata. This statement
+    // leaves the amount blank, so the row's old ID differs and its figures build no purchase.
+    const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }]))).planned, () => false);
+    const saved = (change = {}) => legacy.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } }, ...change }));
+    const blank = statement(scheme("A", [{ ...received, amount: null }]));
+    const [held] = planMoves(blank, saved()).planned;
+    assert.equal(held.status, "invalid");
+    assert.equal(held.problem,
+      "Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row, as releases up to 3.4.1 read it as a purchase, so it isn't imported. Check the PDF, then delete that purchase and its cash only after confirming the fund and checking that those rows came from this row, and read the statement again: unless something else keeps it out, Review then offers the transmission for import as a transfer. If that cash is a transfer, unlink it first because Wealthfolio deletes both sides of a linked transfer. Delete the bank account's side only if it belongs to the same import. Keep any row from your bank statement.");
+    assert.deepEqual(importRows([held], () => true), []);
+    // Without that metadata, from another folio's row or one that doesn't name transmission, or on another day, it's another purchase.
+    const other = (metadata) => ({ metadata: { addons: { "cas-importer": { ...legacy[0].metadata, ...metadata } } } });
+    for (const change of [{ metadata: null }, other({ folio: "F2" }), other({ description: "Purchase" }), { date: "2024-02-11T00:00:00+00:00" }]) {
+      assert.deepEqual(statuses(planMoves(blank, saved(change)).planned), ["new"], JSON.stringify(change));
+    }
+  });
+
+  test("a saved transmission trade is found whatever spaces its folio number had, and isn't to be deleted when another row is matched with it", () => {
+    const spaced = (folio, ...schemes) => ({ ...statement(), folios: [{ ...statement().folios[0], folio, schemes }] });
+    const legacy = importRows(planMoves(spaced("91234567 / 12", scheme("A", [{ ...received, type: "PURCHASE" }]))).planned, () => false);
+    const saved = legacy.map((r) => ({ ...storedWithId(r), accountId: "account-91234567/12", metadata: { addons: { "cas-importer": r.metadata } } }));
+    const [held] = planMoves(spaced("91234567/12", scheme("A", [{ ...received, amount: null }])), saved).planned;
+    assert.equal(held.status, "invalid");
+    assert.match(held.problem, /^Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row/);
+    // Releases up to 3.4.1 saved the transmission as a purchase, then an equal purchase of another
+    // fund that day. With the transmission's amount blank, that purchase's row ID is the old
+    // transmission's, so it's matched with that trade, and deleting the trade would import it again.
+    const bought = tx("2024-02-10", "PURCHASE", "500.00", "10.000", "50.0000", { description: "Purchase" });
+    const before = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }]), scheme("B", [bought]))).planned, () => false);
+    const kept = before.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
+    const planned = planMoves(statement(scheme("A", [{ ...received, amount: null }]), scheme("B", [bought])), kept).planned;
+    assert.deepEqual(statuses(planned), ["invalid", "existing"]);
+    assert.equal(planned[0].problem,
+      "Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row, as releases up to 3.4.1 read it as a purchase, so it isn't imported. Another row of this statement is matched with that purchase by its row ID, as the row IDs of this folio's day changed, so the add-on can't tell which saved rows belong to which row, and deleting that purchase would import the other row again. Check the PDF and this day's activities in Wealthfolio, and correct them by hand if they differ.");
+    assert.deepEqual(importRows(planned, () => false), []);
+  });
+
+  test("a pair with one side in Wealthfolio names a trade saved for the other side too", () => {
+    const blank = { ...pair, folios: [pair.folios[0], folio(HEIR, scheme("A", [{ ...received, amount: null }]))] };
+    const [out] = importRows(planMoves(pair).planned, () => false);
+    const legacy = importRows(planMoves({ ...statement(), folios: [folio(HEIR, scheme("A", [{ ...received, type: "PURCHASE" }]))] }).planned, () => false);
+    const saved = [storedWithId(out), ...legacy.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }))];
+    const [t] = planMoves(blank, saved).planned;
+    assert.equal(t.status, "invalid");
+    assert.match(t.problem, /^Wealthfolio has one side of this transmission from an earlier import but not the other, .* Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row/);
+  });
+
+  test("a transmission whose row ID Wealthfolio has on another fund's transfer isn't counted as imported", () => {
+    const saved = importRows(planMoves(alone).planned, () => false).map(storedWithId);
+    // The same statement row, with another fund confirmed for it.
+    const [t] = planMoves(statement(scheme("A", [received], { rta_code: "B" })), saved).planned;
+    assert.equal(t.status, "invalid");
+    assert.equal(t.problem,
+      "Wealthfolio has a transfer of another fund saved with this transmission's row ID, perhaps this one imported before you confirmed another fund for it, or an equal transmission of another fund on this day, so it isn't imported. Check this day's transfers in Wealthfolio against the PDF and correct them by hand.");
+    assert.deepEqual(importRows([t], () => true), []);
+    // Its own fund's transfer is this transmission.
+    assert.deepEqual(statuses(planMoves(alone, saved).planned), ["existing"]);
+  });
+
+  test("another fund's transfer under a pair's row ID holds the pair, though its other side is in Wealthfolio", () => {
+    // Fund Z's receipt was saved alone; this statement lists fund B's equal pair instead, so B's
+    // receipt has the ID Z's transfer was saved with.
+    const out = importRows(planMoves({ ...statement(), folios: [folio(PREVIOUS, scheme("B", [passed]))] }).planned, () => false).map(storedWithId);
+    const z = importRows(planMoves({ ...statement(), folios: [folio(HEIR, scheme("Z", [received]))] }).planned, () => false).map(storedWithId);
+    const [t] = planMoves({ ...statement(), folios: [folio(PREVIOUS, scheme("B", [passed])), folio(HEIR, scheme("B", [received]))] }, [...out, ...z]).planned;
+    assert.equal(t.status, "invalid");
+    assert.match(t.problem, /^Wealthfolio has a transfer of another fund saved with this transmission's row ID/);
+  });
+
+  test("a transmission held for another fund's transfer or an earlier trade takes no other row's activity by its values", () => {
+    // Two folios' equal receipts in one account; the second folio's was entered by hand.
+    const both = (first) => ({ ...statement(), folios: [folio("F1", scheme("A", [first])), folio("F2", scheme("A", [received]))] });
+    const planOne = (data, existing) => {
+      const funds = fundsOf(data);
+      const activities = indexActivities(existing, funds);
+      const mapping = mapStatement(data, {
+        target: (f, s) => ({ ...target(f, s), accountId: "account-1", openingCovered: true }),
+        alreadyImported: activities.has,
+        hasRecord: activities.hasRecord,
+      });
+      return planImport(mapping, existing, check(rowsOf(mapping)), funds);
+    };
+    const [secondRow] = importRows(planOne({ ...statement(), folios: [folio("F2", scheme("A", [received]))] }, []), () => false);
+    const byHand = stored(secondRow);
+    // Fund B's transfer under the first folio's row ID.
+    const otherFund = importRows(planOne({ ...statement(), folios: [folio("F1", scheme("B", [received]))] }, []), () => false).map(storedWithId);
+    const foreign = planOne(both(received), [...otherFund, byHand]);
+    assert.deepEqual(statuses(foreign), ["invalid", "existing"]);
+    assert.match(foreign[0].problem, /^Wealthfolio has a transfer of another fund saved with this transmission's row ID/);
+    assert.equal(foreign[1].rows[0].existingId, byHand.id);
+    // The first folio's row saved by 3.4.1 as a purchase, with its description; this statement leaves the amount blank.
+    const legacy = importRows(planOne({ ...statement(), folios: [folio("F1", scheme("A", [{ ...received, type: "PURCHASE" }]))] }, []), () => false)
+      .map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
+    const traded = planOne(both({ ...received, amount: null }), [...legacy, byHand]);
+    assert.deepEqual(statuses(traded), ["invalid", "existing"]);
+    assert.match(traded[0].problem, /^Wealthfolio has a purchase of these units at ₹50 a unit on this day, which an earlier import saved from this transmission's row/);
+    assert.equal(traded[1].rows[0].existingId, byHand.id);
+  });
+
+  test("a pair held for one side takes no activity by its values on either side, and an earlier trade must have the row's NAV", () => {
+    const THIRD = "66666666";
+    // The giver's and a third folio's in one account, the heir's in another.
+    const accounts = (f) => (f.folio === HEIR ? "account-2" : "account-1");
+    const planWith = (data, existing) => {
+      const funds = fundsOf(data);
+      const activities = indexActivities(existing, funds);
+      const mapping = mapStatement(data, {
+        target: (f, s) => ({ ...target(f, s), accountId: accounts(f), openingCovered: true }),
+        alreadyImported: activities.has,
+        hasRecord: activities.hasRecord,
+      });
+      return planImport(mapping, existing, check(rowsOf(mapping)), funds);
+    };
+    const thirdOut = tx("2024-02-10", "TRANSMISSION_OUT", "-550.00", "-10.000", "55.0000", { description: "Transmission Out" });
+    const data = { ...statement(), folios: [folio(PREVIOUS, scheme("A", [passed])), folio(HEIR, scheme("A", [received])), folio(THIRD, scheme("A", [thirdOut]))] };
+    // Fund B's transfer under the heir's row ID, and the third folio's transfer out entered by hand at
+    // the giver's figures.
+    const otherFund = importRows(planWith({ ...statement(), folios: [folio(HEIR, scheme("B", [received]))] }, []), () => false).map(storedWithId);
+    const [giverRow] = importRows(planWith({ ...statement(), folios: [folio(PREVIOUS, scheme("A", [passed]))] }, []), () => false);
+    const byHand = stored(giverRow);
+    const planned = planWith(data, [...otherFund, byHand]);
+    assert.deepEqual(statuses(planned), ["invalid", "invalid"]);
+    assert.match(planned[0].problem, /^Wealthfolio has a transfer of another fund saved with this transmission's row ID/);
+    assert.equal(planned[1].handEntry.ids[0], byHand.id);
+    assert.deepEqual(importRows(planned, () => true), []);
+    // A trade an earlier version saved at another NAV isn't this transmission's.
+    const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE", nav: "55.0000", amount: "550.00" }]))).planned, () => false)
+      .map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
+    assert.deepEqual(statuses(planMoves(statement(scheme("A", [{ ...received, amount: null }])), legacy).planned), ["new"]);
+    // Unless the user edited its price since, which says nothing about the row.
+    const edited = legacy.map((a) => (a.activityType === "BUY" ? { ...a, isUserModified: true } : a));
+    const [held] = planMoves(statement(scheme("A", [{ ...received, amount: null, nav: "55.0000" }])), legacy).planned;
+    assert.equal(held.status, "invalid");
+    const [kept] = planMoves(statement(scheme("A", [{ ...received, amount: null }])), edited).planned;
+    assert.equal(kept.status, "invalid");
+    assert.match(kept.problem, /which an earlier import saved from this transmission's row/);
+  });
+
+  test("a pair whose sides an earlier version saved as a sale and a purchase names both", () => {
+    const withMetadata = (rows) => rows.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } } }));
+    const sale = importRows(planMoves({ ...statement(), folios: [folio(PREVIOUS, scheme("A", [{ ...passed, type: "REDEMPTION" }], { open: "10.000" }))] }).planned, () => false);
+    const purchase = importRows(planMoves({ ...statement(), folios: [folio(HEIR, scheme("A", [{ ...received, type: "PURCHASE" }]))] }).planned, () => false);
+    const blank = { ...statement(), folios: [folio(PREVIOUS, scheme("A", [{ ...passed, amount: null }])), folio(HEIR, scheme("A", [{ ...received, amount: null }]))] };
+    const [t] = planMoves(blank, withMetadata([...sale, ...purchase])).planned;
+    assert.equal(t.status, "invalid");
+    assert.match(t.problem, /^Wealthfolio has a sale of these units at ₹50 a unit on this day, .* Wealthfolio has a purchase of these units at ₹50 a unit on this day, /);
+  });
+
+  test("a purchase an earlier version imported for units received keeps them out instead of counting as imported", () => {
+    // As releases up to 3.4.1 imported the row: casparser 1.4.1's purchase, with a transfer from the bank account.
+    const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" }])), [], "bank-1").planned, () => false);
+    assert.deepEqual(legacy.map((r) => r.activityType), ["BUY", "TRANSFER_IN", "TRANSFER_OUT"]);
+    for (const saved of [legacy, legacy.slice(0, 1)]) {
+      const { mapping, planned } = planMoves(alone, saved.map(storedWithId), "bank-1");
+      assert.deepEqual(planned, []);
+      assert.match(mapping.warnings[0].message,
+        /^Wealthfolio may have this transmission as a trade from an earlier import, so it isn't imported\. A saved Wealthfolio row may be the purchase or cash from an earlier import of this transmission/);
+    }
+  });
+});
+
 describe("segregated portfolios", () => {
   const credit = (units) => tx("2024-02-16", "SEGREGATION", null, units, null, { description: "Creation of units - Segregated Portfolio" });
   const credited = (...units) => statement(
