@@ -16,8 +16,9 @@ Linux and Windows ([v3.0.0](https://github.com/jay-tau/wealthfolio-cas-importer/
 [v3.1.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/218),
 [v3.2.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/229)).
 [v3.3.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/342),
-[v3.3.1](https://github.com/jay-tau/wealthfolio-cas-importer/issues/362) and
-[v3.4.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/405) were each checked in
+[v3.3.1](https://github.com/jay-tau/wealthfolio-cas-importer/issues/362),
+[v3.4.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/405) and
+[v3.4.1](https://github.com/jay-tau/wealthfolio-cas-importer/issues/429) were each checked in
 Wealthfolio 3.13.1's desktop app on Linux and Windows. None of these releases has been tried in
 Wealthfolio's web app or on macOS. Earlier releases were checked in the desktop app on Linux
 (3.11.0 and 3.12.0) and Windows (3.11.0 and 3.12.0), and in the web app (3.12.0, in Chromium).
