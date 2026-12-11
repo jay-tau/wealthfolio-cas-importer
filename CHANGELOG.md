@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- After **Read statement**, move focus to the Review heading when it would otherwise fall to the page. When an answer removes the focused control while Review works out the plan, move focus to the bottom bar's summary, then continue through the questions once the plan is ready. Focus you move during either wait stays where you put it.
 
 ### Security
 

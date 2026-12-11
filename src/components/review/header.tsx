@@ -1,7 +1,12 @@
 import { Alert, AlertDescription, AlertTitle, Button } from "@wealthfolio/ui";
 import type { ReactNode } from "react";
+import { focusDropped } from "../../lib/focus";
 import { plural } from "../../lib/plural";
 import { LinkButton, WrapButton } from "./parts";
+
+function focusReviewHeading(heading: HTMLHeadingElement | null) {
+  if (heading && focusDropped()) heading.focus();
+}
 
 /**
  * The Review screen's heading: what the statement covers, where it's from, and Use another file,
@@ -37,7 +42,7 @@ export function ReviewHeader({
   return (
     <div className="grid gap-1">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <h2 id={ids.heading} tabIndex={-1} className="text-xl font-semibold">
+        <h2 ref={focusReviewHeading} id={ids.heading} tabIndex={-1} className="text-xl font-semibold">
           {title}
         </h2>
         <LinkButton id={ids.another} alone type="button" onClick={() => (changes > 0 || unfinished ? onDiscard() : onAnother())}>

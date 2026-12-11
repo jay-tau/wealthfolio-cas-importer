@@ -527,7 +527,9 @@ test("a failed plan recovers with its accepted units difference", async () => {
   assert.equal(find(run, "Footer").action.disabled, false);
 });
 
-test("a pending plan can reopen the question just answered without announcing completion", async () => {
+for (const retry of [false, true]) test(retry
+  ? "a planning retry keeps focus on the summary when a question reopens"
+  : "a pending plan can reopen the question just answered without announcing completion", async () => {
   const { run, api } = setup({ entries: [], change(data) {
     const scheme = data.folios[0].schemes.find((s) => s.scheme.includes("Balanced"));
     scheme.close = String(Number(scheme.close_calculated) + 1);
@@ -539,22 +541,40 @@ test("a pending plan can reopen the question just answered without announcing co
   await run.flush();
   assert.equal(askCards(run).length, 2);
   let finish;
-  api.activities.checkImport = (rows) => new Promise((resolve) => { finish = () => resolve(checked(rows, "changed-evidence")); });
+  api.activities.checkImport = (rows) => new Promise((resolve, reject) => {
+    finish = () => retry ? reject(new Error("made-up planning failure")) : resolve(checked(rows, "changed-evidence"));
+  });
+  const summaryId = find(run, "Footer").summaryId;
+  const focused = [];
+  const summary = { dataset: {}, focus() { document.activeElement = summary; } };
+  document.getElementById = (id) => id === summaryId ? summary : {
+    dataset: {}, focus() { focused.push(id); }, scrollIntoView() {},
+  };
+  document.activeElement = document.body;
   askCards(run)[0].other.onClick();
   await run.flush();
+  assert.equal(document.activeElement, summary);
   // The duplicate can be answered while the accepted units difference is still being checked.
   askCards(run)[0].main.onClick();
+  document.activeElement = document.body;
   await run.flush();
   assert.equal(askCards(run).length, 0);
-  document.activeElement = document.body;
-  const focused = [];
-  document.getElementById = (id) => ({ dataset: {}, focus() { focused.push(id); }, scrollIntoView() {} });
+  assert.equal(document.activeElement, summary);
   finish();
   await run.flush();
+  if (retry) {
+    const tryAgain = find(run, "Footer").go;
+    assert.equal(tryAgain.label, "Try again");
+    document.activeElement = {};
+    api.activities.checkImport = async (rows) => checked(rows, "changed-evidence");
+    tryAgain.onClick();
+    await run.flush();
+    assert.equal(document.activeElement, summary);
+  }
   const [reopened] = askCards(run);
   assert.equal(askCards(run).length, 1);
   assert.equal(reopened.title, "This purchase may already be in Mutual funds");
-  assert.deepEqual(focused, [reopened.headingId]);
+  assert.deepEqual(focused, retry ? [] : [reopened.headingId]);
   assert.equal(find(run, "Footer").action.disabled, true);
   await new Promise((resolve) => setTimeout(resolve, 70));
   await run.flush();
