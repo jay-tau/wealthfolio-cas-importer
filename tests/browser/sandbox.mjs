@@ -1062,7 +1062,9 @@ const runBrowser = async (browser, engine) => {
     assert.equal(await frame.getByRole("status").filter({ hasText: "Reading the statement…" }).count(), 1);
     assert.equal(await frame.getByRole("heading", { name: /^Transactions, / }).count(), 0);
     await resume();
-    await frame.getByRole("heading", { name: "Transactions, 1 Apr 2023 to 31 Mar 2025", exact: true }).waitFor({ timeout: 180_000 });
+    const readHeading = frame.getByRole("heading", { name: "Transactions, 1 Apr 2023 to 31 Mar 2025", exact: true });
+    await readHeading.waitFor({ timeout: 180_000 });
+    await focused(readHeading, "Read statement, detailed Review");
     assert.deepEqual((await host()).secrets, [["statement-password", "ABCDE1234F"]]);
 
     part();
@@ -2661,7 +2663,7 @@ const runBrowser = async (browser, engine) => {
     await importFlexi.press("Enter");
     await waiting();
     await painted();
-    assert.equal(await hosted(() => document.activeElement === document.body), true, "the card's answer waits for its plan before moving focus");
+    await focused(dSummary, "Import with this difference, while working out the plan");
     await resume();
     await dSettled();
     await focused(duplicateCard.getByRole("heading"), "Import with this difference, a fund's question left open above, a possible duplicate below");
@@ -3155,7 +3157,22 @@ const runBrowser = async (browser, engine) => {
     const showAllRows = async () => {
       if (await showAll.count()) await showAll.click();
     };
-    await readHoldings("tests/fixtures/made-up-nsdl.pdf");
+    // On a successful read, keep focus outside when it moved there during the wait.
+    for (const outside of [true, false]) {
+      await leaveReview();
+      await fileInput.setInputFiles(statementFile);
+      await usePassword("ABCDE1234F");
+      await pause("storage");
+      await readButton.press("Enter");
+      await waiting();
+      if (outside) await clickOutside();
+      await resume();
+      await reviewHeading.waitFor({ timeout: 180_000 });
+      if (outside) await stayedOutside("Read statement, holdings Review after focus moved");
+      else await focused(reviewHeading, "Read statement, holdings Review");
+      await settled();
+    }
+    await showAllRows();
     // The heading says what's saved, from which statement and file.
     await frame.getByText("NSDL statement · ANANYA R TESTWALA · made-up-nsdl.pdf", { exact: true }).waitFor();
     await frame.getByText("Saves what you held on 31 Mar 2025, not your purchases and sales.", { exact: true }).waitFor();
@@ -3313,6 +3330,24 @@ const runBrowser = async (browser, engine) => {
     await answer(openNames[0], howToAnswer(openNames[0]));
     await focused(footer.locator("[tabindex='-1']").first(), "the last answer");
     await said.getByText("All questions answered. Ready to save.", { exact: true }).waitFor();
+
+    // Pricing the last holding from the statement for the first time looks up its asset in the plan.
+    const etfAnswer = /^Change answer: FICTIVA NIFTY 50 ETF: /;
+    const etfQuestion = question("FICTIVA NIFTY 50 ETF");
+    const holdingsSummary = footer.locator("[id$='-summary']");
+    await (await changeAnswer(etfAnswer)).press("Enter");
+    await settled();
+    await pause("market");
+    await etfQuestion.getByRole("button", { name: /use the price on the statement for /i }).press("Enter");
+    await waiting();
+    await workingOut.waitFor();
+    await focused(holdingsSummary, "the last holding answered, while working out the plan");
+    await resume();
+    await settled();
+    await focused(holdingsSummary, "the last holding answered, plan ready");
+    await (await changeAnswer(etfAnswer)).press("Enter");
+    await etfQuestion.getByRole("button", { name: /^Use this fund: / }).press("Enter");
+    await settled();
 
     part();
     // Choices are remembered when the review is saved, in order, and a new read waits for them, so a

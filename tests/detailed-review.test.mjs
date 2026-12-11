@@ -540,15 +540,22 @@ test("a pending plan can reopen the question just answered without announcing co
   assert.equal(askCards(run).length, 2);
   let finish;
   api.activities.checkImport = (rows) => new Promise((resolve) => { finish = () => resolve(checked(rows, "changed-evidence")); });
+  const summaryId = find(run, "Footer").summaryId;
+  const focused = [];
+  const summary = { dataset: {}, focus() { document.activeElement = summary; } };
+  document.getElementById = (id) => id === summaryId ? summary : {
+    dataset: {}, focus() { focused.push(id); }, scrollIntoView() {},
+  };
+  document.activeElement = document.body;
   askCards(run)[0].other.onClick();
   await run.flush();
+  assert.equal(document.activeElement, summary);
   // The duplicate can be answered while the accepted units difference is still being checked.
   askCards(run)[0].main.onClick();
+  document.activeElement = document.body;
   await run.flush();
   assert.equal(askCards(run).length, 0);
-  document.activeElement = document.body;
-  const focused = [];
-  document.getElementById = (id) => ({ dataset: {}, focus() { focused.push(id); }, scrollIntoView() {} });
+  assert.equal(document.activeElement, summary);
   finish();
   await run.flush();
   const [reopened] = askCards(run);

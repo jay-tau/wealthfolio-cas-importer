@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { focusDropped } from "../../lib/focus";
+import { focusDropped, nextOpen, type QuestionStop } from "../../lib/focus";
 
 /**
  * The Review screen's one status region and its focus moves. `announce` says what changed, read out
@@ -53,4 +53,40 @@ export function useReviewFocus() {
     (first ?? element).scrollIntoView?.({ block: "nearest" });
   });
   return { said, announce, announceWhile, focusSoon };
+}
+
+/** Hold lost focus on the footer while an answer changes the plan, then follow question order. */
+export function useAnswerFocus(
+  ready: boolean,
+  ids: { summary: string; questions: string },
+  questionOrder: () => QuestionStop[],
+  lookingUp: boolean,
+  focusSoon: ReturnType<typeof useReviewFocus>["focusSoon"],
+  announceDone: () => void,
+) {
+  const pending = useRef<{ from: string; summary?: HTMLElement | null } | null>(null);
+  useLayoutEffect(() => {
+    const answer = pending.current;
+    if (!answer || ready || answer.summary !== undefined) return;
+    answer.summary = focusDropped() ? document.getElementById(ids.summary) : null;
+    answer.summary?.focus();
+  });
+  useEffect(() => {
+    const answer = pending.current;
+    if (!ready || !answer) return;
+    pending.current = null;
+    const order = questionOrder();
+    // Changed evidence can reopen the question just answered.
+    const next = nextOpen(order, answer.from) ?? order.find((q) => q.open);
+    const { summary } = answer;
+    if (summary === undefined || (summary && document.hasFocus() && document.activeElement === summary)) {
+      if (next) next.go(false, summary);
+      else if (lookingUp) focusSoon(ids.questions, false, summary);
+      else if (!summary) focusSoon(ids.summary);
+    }
+    if (!next && !lookingUp) announceDone();
+  });
+  return (from: string | null) => {
+    pending.current = from ? { from } : null;
+  };
 }

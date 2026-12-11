@@ -70,7 +70,7 @@ import {
 import { BankCheck, type BankCheckModel, checkReceipt, paid } from "../components/review/bank-check";
 import { AskAnswered, AskCard } from "../components/review/asks";
 import { type EarlierFund, type EarlierHeld, type LeftOutFund, NotIncludedDetailed, nothingWords, TransactionsSummary } from "../components/review/detailed-parts";
-import { useReviewFocus } from "../components/review/focus";
+import { useAnswerFocus, useReviewFocus } from "../components/review/focus";
 import { Footer, type Narrow } from "../components/review/footer";
 import { type FundRow, type FundRowHandlers, FundsReadyTable } from "../components/review/funds-ready";
 import { ReviewHeader } from "../components/review/header";
@@ -1523,8 +1523,6 @@ export function DetailedImport({
 
   /** What the bar's status says once every question is answered. */
   const allAnswered = () => `All questions answered.${(counts?.toImport || counts?.importedDuplicates) && !editor ? " Ready to import." : ""}`;
-  // The question just answered, until the plan is worked out again with its answer.
-  const afterAnswer = useRef<string | null>(null);
   const afterChange = useRef<string | null>(null);
   useEffect(() => {
     if (!current) return;
@@ -1534,24 +1532,13 @@ export function DetailedImport({
       const row = rows.find((r) => r.items.some((i) => i.key === changed));
       focusSoon(row ? ids.row(row, itemOf.get(changed)!).change : rows.length ? ids.ready : ids.summary);
     }
-    const from = afterAnswer.current;
-    if (!from) return;
-    afterAnswer.current = null;
-    // On to the next open question below the one answered, or the first above it when none is left
-    // below; with none left, to the bar's summary.
-    // Changed evidence can reopen the question just answered.
-    const next = nextOpen(questionOrder(), from) ?? firstOpen();
-    if (next) return next.go();
-    if (lookingUp.length) return focusSoon(ids.questions);
-    focusSoon(ids.summary);
-    announce(allAnswered());
   });
 
   /** A rare question's answer: the focus moves on once the plan is worked out again with it. */
   const answerAsk = (ask: Ask, main: boolean) => {
     if (staleQuestions) return;
     ask.set(main);
-    afterAnswer.current = askStop(ask).id;
+    afterAnswer(askStop(ask).id);
   };
   const reopenAsk = (ask: Ask) => {
     ask.set(undefined);
@@ -1569,10 +1556,10 @@ export function DetailedImport({
     const order = questionOrder();
     const below = order.slice(order.findIndex((q) => q.id === from) + 1).find((q) => q.open);
     if (below?.id.startsWith("fund|")) {
-      afterAnswer.current = null;
+      afterAnswer(null);
       below.go();
     } else {
-      afterAnswer.current = from;
+      afterAnswer(from);
     }
   };
   // A fund reopened before this read looked it up, until its lookup is done.
@@ -1590,6 +1577,7 @@ export function DetailedImport({
   });
   // Check the summary's focus before other Review moves in the same commit, such as Try again.
   const { said, announce, announceWhile, focusSoon } = useReviewFocus();
+  const afterAnswer = useAnswerFocus(!!current, ids, questionOrder, !!lookingUp.length, focusSoon, () => announce(allAnswered()));
 
   const lookupText = `Looking up ${plural(lookingUp.length, "fund")}…`;
   // A reopened fund has an answer entry with no choice. More than one can still be looking up.

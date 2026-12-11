@@ -57,7 +57,7 @@ import {
   type SavedSnapshots,
   type Unfinished,
 } from "../components/holdings-preview";
-import { useReviewFocus } from "../components/review/focus";
+import { useAnswerFocus, useReviewFocus } from "../components/review/focus";
 import { Footer, type Narrow } from "../components/review/footer";
 import { ReviewHeader } from "../components/review/header";
 import { StatementWarnings } from "../components/review/statement-warnings";
@@ -87,7 +87,7 @@ import {
 } from "../lib/choices";
 import { type AskWords, answerNames, holdingAskWords, list, sameDateChanges, sameDateWords } from "../lib/asks";
 import { explanation, Explained } from "../lib/explained";
-import { nextOpen, type QuestionStop } from "../lib/focus";
+import type { QuestionStop } from "../lib/focus";
 import { fundName, readableName } from "../lib/fund-name";
 import { errorSentence } from "../lib/host-errors";
 import { instrumentType } from "../lib/instrument-type";
@@ -1407,8 +1407,6 @@ export function HoldingsImport({
     else focusSoon(ids.summary, false, batch.origin);
   });
 
-  // The question just answered, until the plan is worked out again with its answer.
-  const afterAnswer = useRef<string | null>(null);
   const afterChange = useRef<{ key: string; accountId: string } | null>(null);
   const afterKept = useRef<string | null>(null);
   useEffect(() => {
@@ -1435,23 +1433,15 @@ export function HoldingsImport({
         focusSoon(target ? ids.row(target, itemOf.get(changed.key)!).change : rows.length ? ids.ready : ids.summary);
       }
     }
-    const from = afterAnswer.current;
-    if (!from) return;
-    afterAnswer.current = null;
-    // On to the next open question below the one answered, or the first above it when none is left
-    // below; with none left, to the bar's summary.
-    // Changed evidence can reopen the question just answered.
-    const next = nextOpen(questionOrder(), from) ?? firstOpen();
-    if (next) return next.go();
-    if (lookingUp.length) return focusSoon(ids.questions);
-    focusSoon(ids.summary);
+  });
+  const afterAnswer = useAnswerFocus(!!current, ids, questionOrder, !!lookingUp.length, focusSoon, () => {
     announce(nothing ? nothingWords() : "All questions answered. Ready to save.");
   });
   /** A rare question's answer: the focus moves on once the plan is worked out again with it. */
   const answerAsk = (ask: Ask, main: boolean) => {
     if (!current) return;
     ask.set(main);
-    afterAnswer.current = askStop(ask).id;
+    afterAnswer(askStop(ask).id);
     // Keeping an account's saved holdings closes the edits of what it would have saved.
     if (ask.id.startsWith("same|") && main && editor) {
       const inAccount = editor.kind === "cost" ? editor.accountId === ask.accountId : editor.rowId.startsWith(`${ask.accountId}|`);
@@ -1476,10 +1466,10 @@ export function HoldingsImport({
     const order = questionOrder();
     const below = order.slice(order.findIndex((q) => q.id === from) + 1).find((q) => q.open);
     if (below?.id.startsWith("fund|")) {
-      afterAnswer.current = null;
+      afterAnswer(null);
       below.go();
     } else {
-      afterAnswer.current = from;
+      afterAnswer(from);
     }
   };
   const reopen = (key: string) => {
