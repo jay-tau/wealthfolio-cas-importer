@@ -3345,6 +3345,7 @@ const runBrowser = async (browser, engine) => {
     await resume();
     await settled();
     await focused(holdingsSummary, "the last holding answered, plan ready");
+    assert.equal(await saveHoldings.isEnabled(), true, "the resumed plan is ready to save");
     await (await changeAnswer(etfAnswer)).press("Enter");
     await etfQuestion.getByRole("button", { name: /^Use this fund: / }).press("Enter");
     await settled();

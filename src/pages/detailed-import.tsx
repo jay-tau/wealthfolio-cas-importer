@@ -3029,6 +3029,7 @@ export function DetailedImport({
                 label: "Try again",
                 busy: retrying,
                 onClick: () => {
+                  afterAnswer(null);
                   // With an edit open, the button becomes its Go to it and keeps the focus.
                   retryFrom.current = editor || renaming ? null : document.activeElement;
                   setRetrying(true);
