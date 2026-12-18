@@ -13,6 +13,17 @@
       "enabled": true,
       "groupName": "Python runtime",
       "separateMajorMinor": false
+    },
+    {
+      "description": "One pull request for pinned GitHub Actions, after a release cooldown",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["actions/*", "pnpm/action-setup"],
+      "enabled": true,
+      "pinDigests": true,
+      "minimumReleaseAge": "7 days",
+      "internalChecksFilter": "strict",
+      "groupName": "GitHub Actions",
+      "separateMajorMinor": false
     }
   ]
 }
