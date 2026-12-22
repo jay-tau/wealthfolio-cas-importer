@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- Updated the bundled Python runtime to Pyodide 314.0.8 and pypdfium2 5.16.0.
 
 ### Deprecated
 
