@@ -15,7 +15,7 @@ import {
   TableHeader,
   TableRow,
 } from "@wealthfolio/ui";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { EntryFacts, Reused, StaleEntry } from "../cas/bank-entries";
 import { LinkButton, WrapButton } from "./review/parts";
 import { abs, dec, format } from "../cas/decimal";
@@ -164,6 +164,9 @@ function reasons(row: PlannedRow) {
   return [duplicate, ...row.errors, ...row.warnings].filter(Boolean);
 }
 
+const derivedNav = (source: CasTransaction, activity: ActivityImport) =>
+  source.nav_derived === true && activity.unitPrice != null && activity.unitPrice === source.nav;
+
 /**
  * Every transaction of the statement the import plans, read-only: its rows, cash and bank account,
  * and its status with the notes that go with it. `sent` says which the import sends, and `linked`
@@ -192,15 +195,20 @@ export function ActivityTable({
   which: (row: CasTransaction) => { place: string; folio: boolean };
   label: string;
 }) {
+  const navNoteId = useId();
+  const derived = plan.flatMap(({ transaction }) => {
+    const second = transaction.arriving ?? transaction.receiving;
+    return (second ? [transaction, second] : [transaction]).filter(({ rows, activity }) => derivedNav(rows[0], activity));
+  });
   const caveats = mapping.warnings.filter((w) => !w.leftOut);
   // The mapper's caveats say how a transaction is imported, so a transaction that can't be imported,
   // or that waits for an answer about a fund whose rows don't add up, shows none.
   const caveatsOf = (t: PlannedTransaction) => t.status === "invalid" || t.status === "held"
     ? []
     : caveats.filter((w) => w.rows[0] === t.transaction.rows[0]);
-  return (
+  const table = (
     // Narrow padding and wrapping Cash keep Status visible with Extra large text in a 1440 px window.
-    <Table aria-label={tableLabel}>
+    <Table aria-label={tableLabel} aria-describedby={derived.length ? navNoteId : undefined}>
       <TableHeader>
         <TableRow>
           <TableHead className="px-1.5">Date</TableHead>
@@ -240,7 +248,15 @@ export function ActivityTable({
                   {told.place}
                 </TableCell>
                 <TableCell className="px-1.5 text-end tabular-nums">{row.quantity ?? ""}</TableCell>
-                <TableCell className="px-1.5 text-end tabular-nums">{row.unitPrice ?? ""}</TableCell>
+                <TableCell className="px-1.5 text-end tabular-nums whitespace-nowrap">
+                  {row.unitPrice ?? ""}
+                  {derivedNav(side.rows[0], row) && (
+                    <>
+                      <sup aria-hidden="true">*</sup>
+                      <span className="sr-only"> (derived)</span>
+                    </>
+                  )}
+                </TableCell>
                 <TableCell className="px-1.5 text-end tabular-nums">{row.tax ?? ""}</TableCell>
                 <TableCell className="px-1.5 text-end tabular-nums">
                   {row.amount ?? ""}
@@ -293,6 +309,18 @@ export function ActivityTable({
         })}
       </TableBody>
     </Table>
+  );
+  return (
+    <>
+      {derived.length > 0 && (
+        <p id={navNoteId} className="text-muted-foreground mb-2 text-sm">
+          NAVs marked * use amount ÷ units.
+          {derived.some(({ activity }) => activity.tax) &&
+            " For those trades with tax shown, the amount printed on the statement is treated as before those charges."}
+        </p>
+      )}
+      {table}
+    </>
   );
 }
 

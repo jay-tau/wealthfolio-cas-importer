@@ -6,7 +6,7 @@ import { after, before, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import { withoutClosed, withReadableNames } from "../src/cas/mapping.ts";
+import { mapStatement, withoutClosed, withReadableNames } from "../src/cas/mapping.ts";
 import { dec } from "../src/cas/decimal.ts";
 import { bothOrAll, every, plural } from "../src/lib/plural.ts";
 import { bankKey, folioKey, readFund, saveFund, sourceKey } from "../src/lib/choices.ts";
@@ -241,6 +241,41 @@ test("every transaction's second row tells its own statement row from equal ones
   assert.ok(shown.includes(" 2024-06-03 Fictiva Liquid Fund, folio 33333333 transfer in (2 of 2) 10 500 "), shown);
   assert.ok(shown.includes(" 2024-06-03 Fictiva Old Fund fund conversion out 10 500 "), shown);
   assert.ok(shown.includes(" 2024-06-03 Fictiva New Fund, folio 11111111 fund conversion in (2 of 2) 10 500 "), shown);
+});
+
+test("the preview marks only derived NAVs and explains them once, including how charges are taken", async () => {
+  const data = JSON.parse(await readFile("tests/fixtures/made-up-cas-no-price.json", "utf8"));
+  const mapping = mapStatement(data, {
+    target: (_, scheme) => ({
+      accountId: "mf",
+      asset: { symbol: scheme.isin ?? scheme.rta_code, quoteCcy: "INR", instrumentType: "MUTUAL_FUND" },
+      openingCovered: true,
+    }),
+    alreadyImported: () => false,
+  });
+  const plan = mapping.transactions.map((transaction) => ({ transaction, status: "new", rows: [] }));
+  const preview = (rows = plan) => text("ActivityTable", {
+    mapping, plan: rows, sent: () => true, linked: () => false, accountName: (id) => id,
+    which: () => ({ place: "", folio: false }), label: "Every transaction",
+  });
+  const formula = /NAVs marked \* use amount ÷ units\./g;
+  const charges = /the amount printed on the statement is treated as before those charges\./g;
+  const shown = preview();
+  assert.equal(shown.match(formula)?.length, 1);
+  assert.equal(shown.match(charges)?.length, 1);
+  assert.equal(shown.match(/\(derived\)/g)?.length, plan.filter(({ transaction }) => transaction.activity.unitPrice).length);
+
+  const taxed = plan.find(({ transaction }) => transaction.activity.unitPrice && transaction.activity.tax);
+  const untaxed = plan.find(({ transaction }) => transaction.activity.unitPrice && !transaction.activity.tax);
+  taxed.transaction.rows[0] = { ...taxed.transaction.rows[0], nav_derived: false };
+  assert.doesNotMatch(preview([taxed]), new RegExp(`${formula.source}|\\(derived\\)`));
+  const mixed = preview([taxed, untaxed]);
+  assert.equal(mixed.match(formula)?.length, 1);
+  assert.equal(mixed.match(/\(derived\)/g)?.length, 1);
+  assert.doesNotMatch(mixed, charges);
+  assert.ok(mixed.includes(`${untaxed.transaction.activity.unitPrice} * (derived)`));
+  delete untaxed.transaction.rows[0].nav_derived;
+  assert.doesNotMatch(preview([taxed, untaxed]), formula);
 });
 
 test("earlier-purchase help and Change distinguish equal funds and their separate reasons", () => {
