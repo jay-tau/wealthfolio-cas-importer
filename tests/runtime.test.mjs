@@ -150,6 +150,14 @@ for code, prefix in [("FFT", put(131, 2, "7", 3.75, True) + put(134.75, 3, "1", 
     line = put(0, 0, "91234567", 3, True) + put(75, 1, f"{code}-Fund", 3, False)
     line += prefix + put(138.75, 4, "2,34,567.00", 3.75, True)
     assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "2,34,567.00"
+# A mixed operation can draw the start of the cost with the name. The same geometry with a cost
+# drawn separately leaves the name's trailing digit in the name without a clipped-cost warning.
+for code, cost_atom in [("FFM", 1), ("FFN", 2)]:
+    line = put(0, 0, "91234567", 3, True) + put(75, 1, f"{code}-Fund", 3, False)
+    line += put(134.75, 1, "1", 3.75, False, False)
+    line += put(138.75, cost_atom, "2,34,567.00", 3.75, cost_atom == 2, cost_atom == 2)
+    cells = cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)
+    assert (cells["Scheme"], cells["Cost"]) == (f"{code}-Fund 1", "2,34,567.00"), cells
 # A name's "2" and a cost 3 pts apart: separate runs at the line's word gap, one amount at the cell's.
 named = put(75, 1, "FF-Fictiva Fixed Maturity Plan Series ", 1.5, False) + put(138.5, 1, "2", 3, False, False)
 line = put(0, 0, "91234567", 3, True) + named + put(144.5, 2, "1,00,000.00", 3, True)
@@ -218,6 +226,7 @@ list(cas_parse._joined_amounts)
     "summary Cost 2,34,567.00 (following 1) may be missing leading digits; line ISIN none, folio 91234567, scheme code FF",
     "summary Cost 2,34,567.00 (following 1) may be missing leading digits; line ISIN none, folio 91234567, scheme code FFT",
     "summary Cost 2,34,567.00 (following 1) may be missing leading digits; line ISIN none, folio 91234567, scheme code FFS",
+    "summary Cost 2,34,567.00 (following 1) may be missing leading digits; line ISIN none, folio 91234567, scheme code FFM",
     "summary Cost 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
     "summary Cost 1,10,000.00 (printed as 1, + 10,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
     "summary Cost 1,250.00 (printed as 1, + 250.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",

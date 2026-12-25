@@ -52,13 +52,14 @@ def _two_numbers(parts):
     )
 
 
-def _clipped_prefix(chars, amount):
+def _clipped_prefix(chars, amount, amount_atom):
     # Work back by text operation: the last piece may belong to the figure even when a preceding
     # digit belongs to the scheme name. A sign drawn with the piece is outside the digit run.
     prefix = ""
-    for _, group in groupby(reversed(chars), key=_atom):
+    for atom, group in groupby(reversed(chars), key=_atom):
         glyphs = list(group)
-        if not getattr(glyphs[0], "_signed_atom", False):
+        # A mixed text operation can draw part of the figure as well as a name or label.
+        if not getattr(glyphs[0], "_signed_atom", False) and (atom is None or atom != amount_atom):
             break
         prefix = "".join(char.text for char in reversed(glyphs)) + prefix
         if _PRINTED_NUMBER.fullmatch(prefix + amount):
@@ -127,7 +128,7 @@ def _assign_and_note(line, columns):
         parts = ["".join(char.text for char in group) for group in groups]
         clipped = leading.get(id(glyphs[0])) if glyphs else None
         if clipped and "".join(parts) == amount:
-            prefix = _clipped_prefix(clipped, amount)
+            prefix = _clipped_prefix(clipped, amount, _atom(glyphs[0]))
             if prefix:
                 _joined_amounts[f"summary {field} {amount} (following {prefix}) may be missing leading digits; {line_ids}"] = None
                 continue
