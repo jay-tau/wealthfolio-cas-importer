@@ -704,7 +704,7 @@ function readScheme(folio: CasFolio, scheme: CasScheme, from: string, input: Map
     }
   }
 
-  // casparser 1.5.0 types a row that puts redeemed units back as a reversal when its description
+  // casparser types a row that puts redeemed units back as a reversal when its description
   // says so; with other words, it returns a purchase.
   // shortcut: equal units and amounts can also be a new purchase, but such a row has no other signal.
   const purchases = state.entries.filter((entry) => entry.row.type === "PURCHASE" || entry.row.type === "PURCHASE_SIP");
@@ -1756,7 +1756,7 @@ function rowsFor(entry: Entry, kind: Kind, target: SchemeTarget): NonNullable<En
 function buildRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"]> | string {
   const { row, kind } = entry;
   const sign = kind === "sell" ? -1n : 1n;
-  // casparser 1.5.0 returns bonus units, and units passed on by transmission, as purchases or
+  // casparser returns bonus units, and units passed on by transmission, as purchases or
   // redemptions when their descriptions don't say so.
   const plain = row.type === "PURCHASE" || row.type === "PURCHASE_SIP" || row.type === "REDEMPTION";
   if (plain && (row.amount === null || isZero(dec(row.amount))) && row.units !== null && dec(row.units).n * sign > 0n) {

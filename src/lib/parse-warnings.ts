@@ -5,9 +5,8 @@ import { fundKey, holdingKey } from "./choices.ts";
 import { fundName, readableName } from "./fund-name.ts";
 import { longDate, STATEMENT_WORDS, units } from "./review-format.ts";
 
-// casparser's `parse_warnings`, read from their text and said in the Review screen's words. casparser
-// 1.5.0 uses six message formats, and the add-on's cas_parse.py adds two. Any other, such as a new one in a
-// later casparser, keeps its text so it can be reported.
+// Render casparser's warnings and cas_parse.py's summary warnings in the Review screen's words.
+// Unknown warnings keep their text so they can be reported.
 
 /** A scheme as a warning names it: its name as printed, and its registrar's scheme code. */
 export interface SchemeRef {
@@ -33,12 +32,14 @@ export type ParseWarning =
   | { kind: "value"; isin: string }
   /** A CDSL account whose holdings don't add up to its printed value. */
   | { kind: "account"; text: string }
+  /** A CDSL fund printed without an ISIN. An unidentified holding was left out. */
+  | { kind: "isin"; code: string; isin?: string }
   /**
    * cas_parse.py's: a summary line's amount read from separate pieces (`parts`) that could be two
-   * numbers, or a whole-number cost drawn with the fund's name (empty `parts`). The ISIN is empty
-   * when the line doesn't print one.
+   * numbers, an amount possibly clipped after `prefix`, or a whole-number cost drawn with the
+   * fund's name. The ISIN is empty when the line doesn't print one.
    */
-  | { kind: "joined"; field: SummaryField; amount: string; parts: string[]; isin: string; folio: string; code: string }
+  | { kind: "joined"; field: SummaryField; amount: string; parts: string[]; prefix?: string; isin: string; folio: string; code: string }
   | { kind: "other"; text: string };
 
 // A Python string's repr, as casparser quotes names and printed text: in single quotes, or in double
@@ -63,10 +64,16 @@ const UNREAD_AT = new RegExp(
 );
 const VALUE = /^MF holdings (.*?): no closing nav\/value pair; inferred from max tail(?![\s\S])/;
 const ACCOUNT = /^.+? \(.*\): parsed holdings value (\S+) does not match statement balance (\S+)(?![\s\S])/;
+const MISSING_ISIN = /^CDSL MF holding with scheme code ([A-Z0-9]+(?:-[A-Z0-9]+)*) printed no ISIN(?:; inferred ([A-Z]{2}[A-Z0-9]{9}\p{Nd}) from the scheme code and name| and could not be identified; left out)(?![\s\S])/u;
 // The identifiers are read loosely: only cas_parse.py writes this text, and a stricter pattern could
 // only turn its warning into an "other" one, which holds nothing.
+const SUMMARY_LINE = String.raw`; line ISIN (INF[A-Z0-9]{8}\p{Nd}|none), folio (.+), scheme code (.*)(?![\s\S])`;
 const JOINED = new RegExp(
-  String.raw`^summary (?:(Cost|MarketValue|NAV|Balance) ([0-9,.]+) \(printed as ([0-9,.]+(?: \+ [0-9,.]+)+)\) may be two numbers|Cost ([0-9]+) \(drawn in the scheme name's text\) may be part of the name); line ISIN (INF[A-Z0-9]{8}\p{Nd}|none), folio (.+), scheme code (.*)(?![\s\S])`,
+  String.raw`^summary (?:(Cost|MarketValue|NAV|Balance) ([0-9,.]+) \(printed as ([0-9,.]+(?: \+ [0-9,.]+)+)\) may be two numbers|Cost ([0-9]+) \(drawn in the scheme name's text\) may be part of the name)${SUMMARY_LINE}`,
+  "u",
+);
+const CLIPPED = new RegExp(
+  String.raw`^summary (Cost|MarketValue|NAV|Balance) ([0-9,.]+) \(following ([0-9,.]+)\) may be missing leading digits${SUMMARY_LINE}`,
   "u",
 );
 
@@ -93,6 +100,11 @@ export function readWarning(text: string): ParseWarning {
   if ((m = VALUE.exec(text))) return { kind: "value", isin: m[1].trim() };
   if ((m = ACCOUNT.exec(text)) && boundedDecimal(m[1]) && boundedDecimal(m[2])) {
     return { kind: "account", text };
+  }
+  if ((m = MISSING_ISIN.exec(text))) return { kind: "isin", code: m[1], isin: m[2] };
+  if ((m = CLIPPED.exec(text))) {
+    const [, field, amount, prefix, isin, folio, code] = m;
+    return { kind: "joined", field: field as SummaryField, amount, parts: [], prefix, isin: isin === "none" ? "" : isin, folio, code };
   }
   if ((m = JOINED.exec(text))) {
     const [, column, joined, printed, whole, isin, folio, code] = m;
@@ -189,7 +201,7 @@ const closingLine = (name: string, computed: string, printed: string): WarningLi
 });
 
 /** A warning in the Review screen's words. */
-export function warningLine(warning: ParseWarning, context: WarningContext): WarningLine {
+export function warningLine(warning: ParseWarning, context: WarningContext, occurrences = 1): WarningLine {
   switch (warning.kind) {
     case "balance": {
       const word = rowWord(warning.type);
@@ -211,9 +223,21 @@ export function warningLine(warning: ParseWarning, context: WarningContext): War
       return {
         text: `${isinName(warning.isin, context)}: its NAV and value couldn't be read from its line, so the largest amount on that line was taken as its value. Check its NAV, value and cost against the PDF.`,
       };
+    case "isin": {
+      const missing = occurrences === 1
+        ? `The CDSL holding with scheme code ${warning.code} has no ISIN printed in the holdings table.`
+        : `${occurrences} CDSL holdings with scheme code ${warning.code} have no ISIN printed in the holdings table.`;
+      return {
+        text: warning.isin
+          ? `${missing} We inferred ${warning.isin} from the scheme code and name. Check this ISIN before saving.`
+          : `${missing} ${occurrences === 1 ? "We couldn't identify the fund, so it was left out." : "We couldn't identify these holdings, so they were left out."}`,
+      };
+    }
     case "joined": {
       const figure = `the ${FIELD_WORDS[warning.field]} ${warning.amount}`;
-      const read = warning.parts.length
+      const read = warning.prefix
+        ? `${figure} may be missing leading digits. Check whether the ${warning.prefix} printed before it belongs to the figure.`
+        : warning.parts.length
         ? `${figure} was read from numbers printed separately, ${warning.parts.join(" and ")}. They may be two numbers, such as the end of a fund's name and its cost: check the line against the PDF.`
         : `${figure} was drawn in the same text as the fund's name. It may be the end of the name rather than a cost: check the line against the PDF.`;
       const code = warning.code ? ` (scheme code ${warning.code})` : "";
@@ -254,6 +278,8 @@ export function warningLines(warnings: readonly string[], context: WarningContex
   };
   const unasked = context.asksUnbalanced ? context.unasked ?? [] : [];
   const told = new Set<CasScheme>();
+  const occurrences = new Map<string, number>();
+  for (const text of warnings) occurrences.set(text, (occurrences.get(text) ?? 0) + 1);
   for (const text of warnings) {
     const warning = readWarning(text);
     if (warning.kind === "account" && context.checksAccounts) continue;
@@ -285,7 +311,7 @@ export function warningLines(warnings: readonly string[], context: WarningContex
       }
       if (sameBalance.length) continue;
     }
-    add(warningLine(warning, context));
+    add(warningLine(warning, context, occurrences.get(text)));
   }
   for (const scheme of unasked) {
     if (told.has(scheme)) continue;

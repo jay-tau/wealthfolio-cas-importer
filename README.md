@@ -662,11 +662,12 @@ Review screen shows, in this order:
   this section also shows when the holdings read for a demat account or for mutual fund folios held
   outside demat don't add up to the value read from the summary page. It gives the summary value, the
   holdings total and the difference, even when no holdings were found. Check the PDF for missing or
-  misread holdings, including types the add-on can't read. casparser 1.5.0 can rejoin a CDSL ISIN
-  wrapped at a soft hyphen. If an ISIN is missing from the units table, casparser looks for it in
-  the folio details. The add-on requires the scheme code, name and folio to agree. Without a match,
-  it leaves the holding out because the add-on omits casparser's ISIN database. Review shows each
-  account mismatch outside the rounding allowance once.
+  misread holdings, including types the add-on can't read. casparser can rejoin a CDSL ISIN wrapped
+  at a soft hyphen. If an ISIN is missing from the units table, casparser looks for one matching
+  scheme code and name in the folio details. A folio number printed in both places must agree.
+  Review says which ISIN was inferred or that the holding couldn't be identified and was left out.
+  The add-on ships without casparser's ISIN database. Review shows each account mismatch outside
+  the rounding allowance once.
 
   To allow for rounding, the check adds up half the last decimal place of each value, including the
   summary value, with a minimum of half a paisa each. A zero without decimal places gets half a
@@ -773,15 +774,15 @@ prices you enter, not from market data:
   choice. Without one, reading a detailed statement searches for the fund again. Detailed searches leave
   out this asset while it's priced by hand. A plain fund choice saved by an older version after picking
   this asset still comes back confirmed; choose Change to search for its replacement.
-- A bond is a `BOND` asset with its ISIN as the symbol. Its cost defaults to the face value times
-  the number of bonds when the statement prints a face value (NSDL demat accounts do); CDSL demat
-  accounts on NSDL statements print a market price instead. casparser 1.5.0 returns no bonds for
-  CDSL statements.
+- A bond, including a Sovereign Gold Bond on an NSDL statement, is a `BOND` asset with its ISIN
+  as the symbol. Its cost defaults to the face value times the number of bonds when the statement
+  prints a face value. CDSL demat accounts on NSDL statements print a market price instead.
+  casparser returns no bonds for CDSL statements.
 - An NPS scheme is one asset however many PRANs hold it; Tier I and Tier II are separate schemes.
   Statements print no scheme code, so its symbol comes from the printed name, without the words
   every scheme name repeats: "NPS TRUST- A/C SBI PENSION FUNDS PRIVATE LIMITED SCHEME E - TIER I" is
   `NPS-SBI-E-TIER-I`. Its name is the printed one, with control characters as spaces. casparser
-  1.5.0 returns NPS holdings for CDSL statements only. An NPS account goes by its PRAN as printed
+  returns NPS holdings for CDSL statements only. An NPS account goes by its PRAN as printed
   (masked), or by the investor when none is printed.
 - After saving, the add-on keeps the statement's details on the asset's metadata: as printed under
   `casStatement` (a fund's or share's name, ISIN, registrar and scheme code, as printed), and for a
@@ -792,20 +793,20 @@ prices you enter, not from market data:
   A bond's or NPS scheme's asset found by search gets these details too; a fund's or share's doesn't.
 
 Check each summary folio's funds against the PDF. On made-up CAMS and KFintech statements,
-casparser 1.5.0 merges identical printed folio numbers from different AMCs under the first AMC,
+casparser merges identical printed folio numbers from different AMCs under the first AMC,
 without a warning. A folio whose funds' ISINs name more than one fund house, from such a merge or
 from fund houses merging, is still imported, but what its imports add isn't shared with the same
 folio's imports from depository statements.
 
 A summary statement's fund whose units × NAV don't give its value, to the paisa plus the units'
 and NAV's rounding, is left out as possibly misread. So is a fund with units and no NAV or a value
-and no units. casparser 1.5.0 can still read an unreadable units, NAV or value cell, such as "N.A.",
+and no units. casparser can still read an unreadable units, NAV or value cell, such as "N.A.",
 as 0 without a warning. A fund whose cost, value, NAV or units was read whole from numbers printed
 separately that could also be two numbers, or that takes digits from the scheme name, is left out
 the same way: a scheme name ending in "1"
-printed right before a cost of 1,00,000.00 reads as a cost of 11,00,000.00, just as a wide cost
+printed right before a cost of 1,00,000.00 can read as a cost of 11,00,000.00, just as a wide cost
 printed in two pieces does, and **Check these against the PDF before saving** names the amount.
-A fund is also left out if its Cost cell contains only digits drawn in the same piece of text as
+A fund is also left out if a figure may be missing leading digits, or if its Cost cell contains only digits drawn in the same piece of text as
 its scheme name. A name ending in "1" beside a blank cost can read as a cost of 1. Every line
 with a digits-only cost is held if the statement draws each row as one piece of text.
 Check the line against the PDF. You still confirm its asset so the import can preserve the fund's
@@ -1309,8 +1310,9 @@ beyond casparser's tolerance. The add-on holds them by default too.
 
 All three rule counts are zero for summary and depository statements. A positive rule count fails
 its slot and prints as `rules.duplicateRowIds 0 -> 1`. A baseline must have the current count keys,
-including `warnings.account` for casparser 1.5.0's CDSL account warnings. Comparison with an older
-baseline fails with `error: BaselineInvalid`. To refresh it, use the same manifest, statements and
+including `warnings.account` for CDSL account warnings. The check counts inferred CDSL ISINs in
+`warnings.other` and CDSL holdings that could not be identified in `warnings.skipped`. A baseline
+with different keys fails with `error: BaselineInvalid`. To refresh it, use the same manifest, statements and
 password files for both runs. Compare on the last commit that accepts the old baseline. If the
 comparison passes, switch to the new commit and run `--update-baseline` once.
 
@@ -1341,27 +1343,21 @@ itself, listed in `runtime.json`, follow its version. CI then:
 - reads a statement in Chromium, Firefox and WebKit inside a copy of the add-on sandbox, a job per
   browser.
 
-`src/cas/cas_parse.py` patches four functions in casparser 1.5.0. The patch to
-`cdsl._resolve_missing_mf_isin` requires the scheme code, name and folio to agree before taking an
-ISIN from the folio details. The patches to `extract._cluster_into_lines` and
-`cams_summary._glyph_runs` keep digits drawn as part of a scheme name out of a cost drawn
-separately. Number fragments drawn separately can still join when together they make a valid
-number, so the patches preserve wide amounts. A separately drawn name suffix can still join a
-cost if the combined digits form a valid number. The patch to `cams_summary.assign_summary_cells`
-warns when an amount joins pieces printed separately that could be two numbers or include digits
-from the scheme name. It also warns about a digits-only cost drawn in the same piece of text as the
-scheme name, such as a name's last digit beside a blank cost. Both warnings give the amount's column,
-folio, scheme code and any printed ISIN. The add-on leaves those lines out as possibly misread. It
-can't catch a name suffix of digits drawn as its own piece that joins a cost without reading as two
-numbers, or a name's last digit drawn in the cost's own text with no space
+casparser 1.5.1 handles the CDSL ISIN lookup and places glyphs in cells for both summary and
+detailed statements. `src/cas/cas_parse.py` still wraps `extract._cluster_into_lines` to mark which
+PDF text operation drew each glyph. Its `cams_summary.assign_summary_cells` wrapper uses those marks
+to warn when a figure joins pieces that could be two numbers or include digits from the scheme name.
+It also warns if a figure could start with digits casparser placed outside its cell, or if a
+digits-only cost is drawn in the same piece of text as the scheme name, such as a name's last digit
+beside a blank cost. The warnings give the amount's column, folio, scheme code and
+any printed ISIN. The add-on leaves those lines out as possibly misread.
+A name suffix can still escape the warning if it joins the cost without reading as two numbers,
+or if it is drawn in the same piece of text as the cost with no space
 ([#426](https://github.com/jay-tau/wealthfolio-cas-importer/issues/426)).
 
-`tests/runtime.test.mjs` fails if casparser renames or removes one of these functions. Check each
-patch when updating casparser. The parse tests on `made-up-cdsl-unresolved` and
-`made-up-summary-wide` cover the affected layouts. Drop the CDSL patch once casparser ships a change
-for [codereverser/casparser#169](https://github.com/codereverser/casparser/issues/169), and the three
-summary patches once it ships one for
-[codereverser/casparser#170](https://github.com/codereverser/casparser/issues/170).
+`tests/runtime.test.mjs` checks both patches and the casparser helpers they call. Check each patch
+when updating casparser. The parse tests on `made-up-cdsl-unresolved` and `made-up-summary-wide`
+cover the conflicting CDSL matches and ambiguous summary amounts.
 
 Every bump also needs `THIRD_PARTY_NOTICES.md` (and perhaps `licenses/`) brought up to date; the
 tests fail until it names the new files. When casparser starts needing a package Pyodide builds,

@@ -56,25 +56,26 @@ test("the casparser functions cas_parse.py patches still exist, and are patched"
   // Importing cas_parse applies the patches; a casparser that renamed one fails here.
   py.runPython(`
 import cas_parse
-from casparser.parsers import cams_summary, cdsl, extract
+from casparser.parsers import _cells, cams_summary, extract
 for module, name, patch in [
-    (cdsl, "_resolve_missing_mf_isin", cas_parse._resolve_from_matching_folio),
     (extract, "_cluster_into_lines", cas_parse._mark_number_glyphs),
-    (cams_summary, "_glyph_runs", cas_parse._separate_number_runs),
     (cams_summary, "assign_summary_cells", cas_parse._assign_and_note),
 ]:
     assert getattr(module, name) is patch, (module.__name__, name)
 # The originals still take what the patches pass them, and the helpers they use still exist.
 import inspect
 for original, parameters in [
-    (cas_parse._resolve_missing_isin, ["name", "folio", "scheme_meta"]),
     (cas_parse._cluster_into_lines, ["atoms", "page_num"]),
-    (cas_parse._glyph_runs, ["chars"]),
     (cas_parse._assign_summary_cells, ["line", "columns"]),
+    (cams_summary._summary_column_ranges, ["columns"]),
+    (_cells._glyph_runs, ["chars"]),
+    (_cells._word_gap, ["chars"]),
+    (_cells._opens_bracketed_number, ["runs", "i", "gap"]),
+    (_cells._number_start, ["run", "zone_lo"]),
 ]:
     assert list(inspect.signature(original).parameters) == parameters, (original.__name__, inspect.signature(original))
-assert callable(cdsl._split_scheme_code) and set("0123456789,.") <= set(cams_summary.NUMBER_GLYPHS)
-assert isinstance(cams_summary._glyph_runs([]), list)
+assert set("0123456789,.") == _cells.NUMBER_GLYPHS
+assert isinstance(_cells._glyph_runs([]), list)
 # A single-pass atom iterator still reaches the clusterer after glyphs are tagged.
 glyph = extract.Char("1", x0=0, y0=0, x1=1, y1=1)
 atom = extract._Atom(x_left=0, x_right=1, y_top=1, y_bot=0, font="", chars=[glyph])
@@ -87,7 +88,7 @@ test("cas_parse.py warns when a holding's amount could be two numbers", async ()
   const py = await loadRuntime();
   const warnings = py.runPython(`
 import cas_parse
-from casparser.parsers import cams_summary, extract
+from casparser.parsers import _cells, cams_summary, extract
 
 def glyphs(x, *atoms):
     chars = []
@@ -95,7 +96,7 @@ def glyphs(x, *atoms):
         for glyph in text:
             char = extract.Char(glyph, x0=x, y0=0, x1=x + 3, y1=7)
             char._text_atom = index
-            char._numeric_atom = all(c in cams_summary.NUMBER_GLYPHS for c in text)
+            char._numeric_atom = all(c in _cells.NUMBER_GLYPHS for c in text)
             char._signed_atom = cas_parse._signed_number_text(text)
             chars.append(char)
             x += 3
@@ -124,7 +125,7 @@ def put(x, atom, text, width, numeric, signed=None):
     signed = cas_parse._signed_number_text(text) if signed is None else signed
     for glyph in text:
         # Digits stand taller than small letters, so a line of letters has a narrower word gap.
-        char = extract.Char(glyph, x0=x, y0=0, x1=x + width, y1=7 if glyph in cams_summary.NUMBER_GLYPHS else 4)
+        char = extract.Char(glyph, x0=x, y0=0, x1=x + width, y1=7 if glyph in _cells.NUMBER_GLYPHS else 4)
         char._text_atom = atom
         char._numeric_atom = numeric
         char._signed_atom = signed
@@ -132,6 +133,23 @@ def put(x, atom, text, width, numeric, signed=None):
         x += width
     return chars
 
+# The run starts with a scheme digit that stays in the scheme cell, followed by a cost whose first
+# piece starts outside the cost column. The warning uses only the pieces casparser moved to Cost.
+named = put(75, 1, "FF-Fund Series", 3, False) + put(132, 1, "7", 2, False)
+line = put(0, 0, "91234567", 3, True) + named + put(136, 2, "1", 3, True) + put(139, 3, "2,34,567.00", 3, True)
+cells = cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)
+assert (cells["Scheme"], cells["Cost"]) == ("FF-Fund Series 7", "12,34,567.00"), cells
+# A slight change in glyph pitch can leave the first piece outside Cost even though both pieces form
+# one valid amount. The wrapper keeps the upstream cells and warns about the clipped cost.
+line = put(0, 0, "91234567", 3, True) + put(75, 1, "FF-Fund", 3, False)
+line += put(134.75, 2, "1", 3.75, True) + put(138.75, 3, "2,34,567.00", 3.75, True)
+assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "2,34,567.00"
+# An earlier scheme digit in the same run and a sign drawn with the clipped piece are also ambiguous.
+for code, prefix in [("FFT", put(131, 2, "7", 3.75, True) + put(134.75, 3, "1", 3.75, True)),
+                     ("FFS", put(131, 3, "+1", 3.75, False))]:
+    line = put(0, 0, "91234567", 3, True) + put(75, 1, f"{code}-Fund", 3, False)
+    line += prefix + put(138.75, 4, "2,34,567.00", 3.75, True)
+    assert cams_summary.assign_summary_cells(extract.Line(1, 0, line), columns)["Cost"] == "2,34,567.00"
 # A name's "2" and a cost 3 pts apart: separate runs at the line's word gap, one amount at the cell's.
 named = put(75, 1, "FF-Fictiva Fixed Maturity Plan Series ", 1.5, False) + put(138.5, 1, "2", 3, False, False)
 line = put(0, 0, "91234567", 3, True) + named + put(144.5, 2, "1,00,000.00", 3, True)
@@ -196,6 +214,10 @@ list(cas_parse._joined_amounts)
 `).toJs();
   assert.deepEqual(warnings, [
     "summary Cost 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 12,34,567.00 (printed as 1 + 2,34,567.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 2,34,567.00 (following 1) may be missing leading digits; line ISIN none, folio 91234567, scheme code FF",
+    "summary Cost 2,34,567.00 (following 1) may be missing leading digits; line ISIN none, folio 91234567, scheme code FFT",
+    "summary Cost 2,34,567.00 (following 1) may be missing leading digits; line ISIN none, folio 91234567, scheme code FFS",
     "summary Cost 21,00,000.00 (printed as 2 + 1,00,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
     "summary Cost 1,10,000.00 (printed as 1, + 10,000.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",
     "summary Cost 1,250.00 (printed as 1, + 250.00) may be two numbers; line ISIN none, folio 91234567, scheme code FF",

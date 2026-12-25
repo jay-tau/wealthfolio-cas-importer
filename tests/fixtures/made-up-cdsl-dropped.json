@@ -300,5 +300,7 @@
       }
     ]
   },
-  "parse_warnings": []
+  "parse_warnings": [
+    "CDSL MF holding with scheme code TSTDG printed no ISIN; inferred INFZ91T01SD8 from the scheme code and name"
+  ]
 }
