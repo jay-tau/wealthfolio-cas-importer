@@ -3602,7 +3602,7 @@ describe("the made-up statement", async () => {
 });
 
 describe("the made-up statement without a Price column", async () => {
-  // casparser gives each trade amount ÷ units as its NAV, and doesn't say so (#90).
+  // casparser gives each trade amount ÷ units as its NAV and marks it as derived.
   const data = JSON.parse(await readFile("tests/fixtures/made-up-cas-no-price.json", "utf8"));
   const printed = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
 
@@ -3631,6 +3631,17 @@ describe("the made-up statement without a Price column", async () => {
     // ₹25,000 paid; the printed NAV, 2564.8812, gives ₹25,001.15.
     assert.deepEqual(rows["2023-05-05 INFZ90K01LQ6"], ["9.747", "2564.7635", "24999.9998345", "1.25"]);
     assert.deepEqual(rows["2025-03-10 TONDG"], ["6.250", "1306.9840", "8168.65", ""]);
+  });
+
+  test("the derived NAV flag leaves activities, cash, bank transfers and row IDs unchanged", () => {
+    const unmarked = structuredClone(data);
+    for (const { schemes } of unmarked.folios) {
+      for (const { transactions } of schemes) {
+        for (const row of transactions) delete row.nav_derived;
+      }
+    }
+    const withBank = { target: (folio, scheme) => ({ ...input().target(folio, scheme), bankAccountId: "bank" }) };
+    assert.deepEqual(rowsOf(map(data, withBank)), rowsOf(map(unmarked, withBank)));
   });
 });
 

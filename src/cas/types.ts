@@ -36,6 +36,8 @@ export interface CasTransaction {
   amount: Decimal | null;
   units: Decimal | null;
   nav: Decimal | null;
+  /** casparser calculated the NAV as amount ÷ units. */
+  nav_derived?: boolean;
   balance: Decimal | null;
   type: TransactionType;
   dividend_rate: Decimal | null;

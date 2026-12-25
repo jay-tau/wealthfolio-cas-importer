@@ -1821,11 +1821,9 @@ function buildRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"
 
   if (row.units === null || dec(row.units).n * sign <= 0n) return "This row has no units, or units with the wrong sign.";
   if (row.nav === null || dec(row.nav).n <= 0n) return "This row has no NAV.";
-  // The printed units and NAV are authoritative. Wealthfolio keeps an amount equal to
+  // The statement's units and casparser's NAV are authoritative. Wealthfolio keeps an amount equal to
   // quantity × unit price ± charges, and flags any other for review.
-  // shortcut: casparser 1.5.0 marks NAVs derived from amount ÷ units with nav_derived, which the
-  // add-on doesn't read yet (#96); they are used as printed NAVs, treating the amount as before
-  // charges (#90).
+  // A NAV derived from amount ÷ units treats the statement amount as before charges (#90).
   const quantity = row.units.replace(/^-/, "");
   const units = dec(quantity);
   const nav = dec(row.nav);
@@ -1838,7 +1836,7 @@ function buildRows(entry: Entry, target: SchemeTarget): NonNullable<Entry["rows"
   const matches = [value, charged].some((amount) => cmp(abs(sub(printed, amount)), tolerance) <= 0);
   const note = matches
     ? undefined
-    : `The statement's ${shown(printed)} differs from ${shownUnits(quantity)} × NAV ${row.nav}${isZero(charges) ? "" : `, with or without the ${names},`} by more than the units' rounding. It's imported at ${shown(final)} using the printed units and NAV.`;
+    : `The statement's ${shown(printed)} differs from ${shownUnits(quantity)} × NAV ${row.nav}${isZero(charges) ? "" : `, with or without the ${names},`} by more than the units' rounding. It's imported at ${shown(final)} using the printed units and ${row.nav_derived ? "derived " : ""}NAV.`;
   const trade = { ...base, ...asset, ...tax, quantity, unitPrice: row.nav };
   if (kind === "reinvest") {
     // Wealthfolio splits this into dividend income, which takes the tax, and a purchase of `value`.

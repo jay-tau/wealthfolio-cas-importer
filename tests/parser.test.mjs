@@ -220,6 +220,7 @@ test("passes fields the add-on doesn't read, a folio without a holder, and an ac
       d.folios[0].schemes[0].transactions[0].note = { printed: ["Purchase"] };
     }),
     edited("made-up-cas", (d) => Object.assign(d.folios[0], { PAN: null, name: null })),
+    edited("made-up-cas", (d) => delete d.folios[0].schemes[0].transactions[0].nav_derived),
     // `accountGap` skips the check.
     edited("made-up-nsdl", (d) => (d.accounts[0].balance = "1e999999999")),
   ]) {
@@ -281,6 +282,7 @@ for (const [name, json] of [
   ["units as a JSON number", edited("made-up-cas", (d) => (row(d).units = 103.088))],
   ["an amount with a comma", edited("made-up-cas", (d) => (row(d).amount = "4,999.75"))],
   ["an empty NAV", edited("made-up-cas", (d) => (row(d).nav = ""))],
+  ["the derived NAV flag as text", edited("made-up-cas", (d) => (row(d).nav_derived = "true"))],
   ["a gift's other folio as a number", edited("made-up-cas", (d) => (row(d).gift_folio = 92345678))],
   ["a balance with an exponent past 64", edited("made-up-cas", (d) => (row(d).balance = "1353088e-65"))],
   // Summary.

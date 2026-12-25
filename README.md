@@ -201,11 +201,11 @@ listing's, replaces the statement's; a Yahoo listing without a name keeps it. Wh
 difference. Check its rows against the PDF and add or correct the missing ones in Wealthfolio.
 
 A purchase costs the statement's units × NAV plus stamp duty; a redemption pays units × NAV less
-STT and TDS. casparser says some older CAMS and KFintech layouts print no NAV column. casparser
-1.5.0 derives those NAVs as amount ÷ units, rounded to 4 places, and marks them as derived. The
-add-on still uses these values the same way as printed NAVs. The price can differ from the fund's NAV
-for that day. For a fund priced by hand, it also becomes the fund's price for that day. The add-on
-treats the amount used to derive a NAV as the amount before charges.
+STT and TDS. Some older CAMS and KFintech layouts print no NAV column. In **See every transaction**,
+an asterisk marks each NAV casparser calculated as amount ÷ units, rounded to four places. When one
+of these trades has tax shown, the add-on takes the statement amount as before those charges. The
+add-on uses a derived NAV the same way it uses a printed NAV. The price can differ from the fund's NAV
+for that day. For a fund priced by hand, it also becomes the fund's price for that day.
 
 Review imports units received or passed on by transmission as [Transmission](#transmission) says,
 and bonus units as [Bonus units](#bonus-units) says. If the add-on can match a reversal to one

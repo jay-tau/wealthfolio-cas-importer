@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Mark NAVs calculated as amount ÷ units in **See every transaction**. A shared note explains the calculation and, for marked trades with tax shown, that the statement amount is treated as before those charges. ([#96](https://github.com/jay-tau/wealthfolio-cas-importer/issues/96))
 
 ### Changed
 - Updated the bundled Python runtime to Pyodide 314.0.8 and pypdfium2 5.16.0.

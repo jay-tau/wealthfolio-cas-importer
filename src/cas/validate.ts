@@ -56,6 +56,7 @@ const detailed = shape({
         amount: orNull(decimal),
         units: orNull(decimal),
         nav: orNull(decimal),
+        nav_derived: oneOf(undefined, false, true),
         balance: orNull(decimal),
         dividend_rate: orNull(decimal),
         gift_folio: orNull(string),

@@ -35,13 +35,13 @@ test("reports a missing row as a balance mismatch", async () => {
   assert.equal(data.parse_warnings.length, 1);
 });
 
-test("gives each trade amount ÷ units as its NAV when the statement has no Price column", async () => {
+test("marks each trade's amount ÷ units as a derived NAV when the statement has no Price column", async () => {
   const { pdf, expected } = await fixture("made-up-cas-no-price");
   const data = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
-  // Without a Price column, trades can have different NAVs (#90). casparser 1.5.0 marks each
-  // derived NAV with nav_derived, which the add-on doesn't read yet (#96).
+  // Without a Price column, trades can have different NAVs (#90). casparser marks each
+  // derived NAV with nav_derived (#96).
   const printed = (await fixture("made-up-cas")).expected;
   const rows = (statement) => statement.folios.flatMap((f) => f.schemes.flatMap((s) => s.transactions));
   const restored = structuredClone(data);
