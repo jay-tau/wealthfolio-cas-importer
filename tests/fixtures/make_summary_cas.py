@@ -51,8 +51,9 @@ parsers read (parsers/cams_summary.py, _investor.py, detect.py):
     NAV and Market Value are right-aligned on their label's right edge.
     casparser 1.4.1 assigned each glyph by its midpoint, so a number wider
     than the 42 pt zone lost its leading digits. At 7 pt Helvetica that zone
-    holds 99,99,999.99. casparser 1.5.0 assigns each run of numeric glyphs by
-    its last glyph, so a wider number can read whole (casparser#160).
+    holds 99,99,999.99. Current casparser places an amount by its last glyph
+    and keeps leading glyphs with matching pitch and grouping when outside
+    the column, so a wider number can read whole (casparser#160, #170).
     A scheme name must end before Cost.right - 42.
     A folio whose "/N" crosses into the ISIN zone (ISIN.left - 3) comes back
     without its "/N";

@@ -84,9 +84,9 @@ Every line here is its own text-show op; lines meant as separate blocks are
   * "MUTUAL FUND UNITS HELD AS ON ...": rows go to the Mutual Fund Folios
     account. Row: "<CODE> - <scheme>" (wraps) | ISIN | Folio | ARN code or
     DIRECT | Units | NAV | Invested | Valuation | TER % | Commission |
-    Profit/(Loss) | Return %. The code prefix links the row to its
-    descriptive group's UCC. In casparser 1.5.0 the group can also supply
-    the ISIN when the holdings row prints none.
+    Profit/(Loss) | Return %. The row's code, ISIN and folio link it to its
+    descriptive group's UCC. If the row has no ISIN, casparser 1.5.1 can use a
+    unique descriptive entry with the same code and name and no folio conflict.
     Known misreads in these columns:
       - a loss in brackets: pnl null and return = TER (brackets are not
         numbers), so losses print with a minus sign;

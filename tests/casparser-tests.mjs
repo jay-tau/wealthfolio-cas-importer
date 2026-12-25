@@ -22,6 +22,7 @@ const DESELECT = {
   "tests/test_demat_units.py::TestMissingISINMFHoldings::test_disambiguates_shared_amc_code_by_name": "casparser-isin's database",
   "tests/test_demat_units.py::TestMissingISINMFHoldings::test_wrapped_name_and_wrapped_folio_without_isin": "casparser-isin's database",
   "tests/test_demat_units.py::TestMissingISINMFHoldings::test_uses_scheme_meta_and_ignores_invalid_meta_isin": "casparser-isin's database, after the folio details",
+  "tests/test_demat_units.py::TestAmcCodeLookupLimits::test_name_without_the_option_is_not_guessed": "casparser-isin's database, including the exact-name lookup",
   "tests/test_schema_docs.py::test_schema_files_match_models": "pydantic 2.14's schemas: Pyodide's pydantic 2.12.5 adds a pattern to each decimal",
 };
 

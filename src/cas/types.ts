@@ -1,4 +1,4 @@
-// casparser 1.5.0's JSON for a CAMS/KFintech statement (`CASData` in casparser/types.py) and
+// casparser 1.5.1's JSON for a CAMS/KFintech statement (`CASData` in casparser/types.py) and
 // for an NSDL/CDSL one (`NSDLCASData`), serialised by `read_cas_pdf(..., output="json")`.
 // Decimals stay strings.
 

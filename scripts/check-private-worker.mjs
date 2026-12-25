@@ -79,7 +79,12 @@ function countStatement(data, kind) {
     if (!counts.has(key)) throw new Error("Not a count");
     counts.set(key, counts.get(key) + by);
   };
-  for (const text of data.parse_warnings) add(`warnings.${readWarning(text).kind}`);
+  for (const text of data.parse_warnings) {
+    const warning = readWarning(text);
+    // Keep comparisons with baselines recorded before the CDSL ISIN warnings existed.
+    const kind = warning.kind === "isin" ? (warning.isin ? "other" : "skipped") : warning.kind;
+    add(`warnings.${kind}`);
+  }
   if (kind === "detailed") {
     const schemes = data.folios.flatMap((folio) => folio.schemes);
     add("folios", data.folios.length);

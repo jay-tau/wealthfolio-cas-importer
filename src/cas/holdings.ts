@@ -145,6 +145,11 @@ function joinedFigure(h: StatementHolding, rawCost: string | null, folio: string
     const amount = warning.amount.replace(/,/g, "").replace(/^\./, "0.").replace(/\.$/, "");
     const comparable = boundedDecimal(amount) ? dec(amount) : null;
     const matches = (value: string | null) => comparable && boundedDecimal(value) && cmp(dec(value), comparable) === 0;
+    if (warning.prefix) {
+      const figure = { Cost: rawCost, MarketValue: h.value, NAV: h.price, Balance: h.units }[warning.field];
+      if (!comparable || matches(figure)) return `Its ${FIELD_WORDS[warning.field]}, ${warning.amount}, may be missing leading digits`;
+      continue;
+    }
     if (!warning.parts.length) {
       // Use the parsed cost before the holding turns a printed zero into unknown cost.
       if (rawCost !== null && /^[0-9]+$/.test(rawCost) && (!comparable || matches(rawCost))) {

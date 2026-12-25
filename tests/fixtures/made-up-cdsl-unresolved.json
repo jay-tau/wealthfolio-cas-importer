@@ -271,6 +271,8 @@
     ]
   },
   "parse_warnings": [
+    "CDSL MF holding with scheme code TCBRP printed no ISIN and could not be identified; left out",
+    "CDSL MF holding with scheme code TCBRP printed no ISIN and could not be identified; left out",
     "Mutual Fund Folios (Mutual Fund Folios): parsed holdings value 319411.56 does not match statement balance 324411.56"
   ]
 }

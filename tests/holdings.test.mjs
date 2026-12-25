@@ -3082,6 +3082,12 @@ test("a summary line with a figure cas_parse.py read from numbers printed separa
   assert.equal(read([warning(liquid.isin, "35,799.22", "3 + 5,799.22")]).leftOut[0]?.reason, `Its cost, 35,799.22, was read from numbers printed separately, 3 and 5,799.22, ${tail}`);
   assert.equal(read([warning(liquid.isin, "2911.4521", "2 + 911.4521", "NAV")]).leftOut[0]?.reason, `Its NAV, 2911.4521, was read from numbers printed separately, 2 and 911.4521, ${tail}`);
   assert.equal(read([warning(liquid.isin, "12.296", "1 + 2.296", "Balance")]).leftOut[0]?.reason, `Its unit balance, 12.296, was read from numbers printed separately, 1 and 2.296, ${tail}`);
+  const clipped = (field) => `summary ${field} 2,34,567.00 (following 1) may be missing leading digits; line ISIN ${liquid.isin}, folio ${data.folios[0].folio}, scheme code ${liquid.rta_code}`;
+  data.folios[0].schemes[1] = { ...liquid, valuation: { ...liquid.valuation, cost: "234567.00" } };
+  assert.deepEqual(read([clipped("Cost")]).leftOut.map((line) => line.reason), [
+    "Its cost, 2,34,567.00, may be missing leading digits, so the line may have been misread. Check it against the PDF.",
+  ]);
+  assert.deepEqual(read([clipped("MarketValue")]).leftOut, []);
   // A cost drawn in the same text as the fund's name, such as a name's last digit beside a blank cost.
   const whole = (cost) => `summary Cost ${cost} (drawn in the scheme name's text) may be part of the name; line ISIN none, folio ${data.folios[0].folio}, scheme code ${liquid.rta_code}`;
   for (const cost of ["0", "1"]) {

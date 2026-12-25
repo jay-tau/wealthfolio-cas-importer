@@ -12,12 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Updated the bundled Python runtime to Pyodide 314.0.8 and pypdfium2 5.16.0.
+- Updated casparser to 1.5.1. Removed the local CDSL ISIN lookup and summary glyph-run patches. The add-on still marks PDF text operations so Review can warn about ambiguous summary amounts and leave those lines out.
 
 ### Deprecated
 
 ### Removed
 
 ### Fixed
+- Read NSDL demat accounts even when their text is drawn twice, and include Sovereign Gold Bonds as bonds. Read very wide CAMS and KFintech detailed transaction figures whole, including bracketed amounts. casparser also reads KFintech's printed total cost again. Detailed imports use the individual transactions to determine cost.
+- Explain when a CDSL holding's ISIN was inferred from the scheme code and name, or when the holding couldn't be identified and was left out.
 - After **Read statement**, move focus to the Review heading when it would otherwise fall to the page. When an answer removes the focused control while Review works out the plan, move focus to the bottom bar's summary, then continue through the questions once the plan is ready. Focus you move during either wait stays where you put it.
 
 ### Security

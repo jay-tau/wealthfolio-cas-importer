@@ -1,5 +1,5 @@
-// casparser's warnings on the Review screen, in plain words: casparser 1.5.0's six message formats, read from
-// its text as it writes them under the add-on's Pyodide, and any other kept to copy and report.
+// casparser's warnings on the Review screen, read from their text and shown in plain words.
+// Unknown warnings are kept to copy and report.
 // Made-up funds and numbers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -31,7 +31,7 @@ const listed = new Map([[fundKey(flexi), "Fictiva Flexi Cap Fund"], [fundKey(liq
 const nameOf = (key) => listed.get(key);
 const lines = (warnings, context = {}) => warningLines(warnings, { statement, nameOf, ...context }).map((l) => (l.message === undefined ? l.text : l));
 
-test("casparser 1.5.0's warning formats are read from its text", () => {
+test("reads casparser's balance, unread scheme, value and account warnings", () => {
   assert.deepEqual(readWarning(flexiGap), {
     kind: "balance",
     scheme: { name: "Fictiva Flexi Cap Fund - Direct Plan - Growth", code: "FFCDG" },
@@ -77,18 +77,37 @@ test("casparser 1.5.0's warning formats are read from its text", () => {
   }
 });
 
-test("cas_parse.py's warnings about an amount that may be part of a fund's name are read from their text", () => {
+test("explains when a CDSL holding has an inferred ISIN or was left out", () => {
+  const resolved = "CDSL MF holding with scheme code TN-1 printed no ISIN; inferred INFZ91T01SD8 from the scheme code and name";
+  const omitted = "CDSL MF holding with scheme code TCBRP printed no ISIN and could not be identified; left out";
+  assert.deepEqual(readWarning(resolved), { kind: "isin", code: "TN-1", isin: "INFZ91T01SD8" });
+  assert.deepEqual(readWarning(omitted), { kind: "isin", code: "TCBRP", isin: undefined });
+  assert.deepEqual(lines([resolved, omitted, omitted], { checksAccounts: true }), [
+    "The CDSL holding with scheme code TN-1 has no ISIN printed in the holdings table. We inferred INFZ91T01SD8 from the scheme code and name. Check this ISIN before saving.",
+    "2 CDSL holdings with scheme code TCBRP have no ISIN printed in the holdings table. We couldn't identify these holdings, so they were left out.",
+  ]);
+  assert.deepEqual(lines([omitted]), [
+    "The CDSL holding with scheme code TCBRP has no ISIN printed in the holdings table. We couldn't identify the fund, so it was left out.",
+  ]);
+  for (const text of [`${omitted}\n`, resolved.replace("INFZ91T01SD8", "X")]) {
+    assert.deepEqual(readWarning(text), { kind: "other", text });
+  }
+});
+
+test("reads cas_parse.py's warnings about joined and clipped summary amounts", () => {
   const named = "summary Cost 11,00,000.00 (printed as 1 + 1,00,000.00) may be two numbers; line ISIN INFZ90K01LQ6, folio 91234567 / 12, scheme code FLQDG";
   const unnamed = "summary MarketValue 12,34,56,789.01 (printed as 1 + 2,34,56,789.01) may be two numbers; line ISIN none, folio 91234567, scheme code 117 IOD1G";
   const whole = "summary Cost 1 (drawn in the scheme name's text) may be part of the name; line ISIN none, folio 91234567, scheme code FFMP1";
+  const clipped = "summary Cost 2,34,567.00 (following 1) may be missing leading digits; line ISIN INFZ90K01LQ6, folio 91234567 / 12, scheme code FLQDG";
   assert.deepEqual(readWarning(named), { kind: "joined", field: "Cost", amount: "11,00,000.00", parts: ["1", "1,00,000.00"], isin: "INFZ90K01LQ6", folio: "91234567 / 12", code: "FLQDG" });
   assert.deepEqual(readWarning(unnamed), { kind: "joined", field: "MarketValue", amount: "12,34,56,789.01", parts: ["1", "2,34,56,789.01"], isin: "", folio: "91234567", code: "117 IOD1G" });
   assert.deepEqual(readWarning(whole), { kind: "joined", field: "Cost", amount: "1", parts: [], isin: "", folio: "91234567", code: "FFMP1" });
+  assert.deepEqual(readWarning(clipped), { kind: "joined", field: "Cost", amount: "2,34,567.00", parts: [], prefix: "1", isin: "INFZ90K01LQ6", folio: "91234567 / 12", code: "FLQDG" });
   assert.equal(readWarning(whole.replace("FFMP1", "")).code, "");
   assert.equal(readWarning(named.replace("91234567 / 12", "१२३४५६ / १२").replace("FLQDG", "F Œ")).kind, "joined");
   for (const field of ["NAV", "Balance"]) assert.equal(readWarning(named.replace("Cost", field)).field, field);
   for (const text of [
-    `${named}\n`, named.replace(" + ", " "), named.replace("INFZ90K01LQ6", "X"), named.replace("Cost", "amount"), named.replace("Cost", "cost"),
+    `${named}\n`, `${clipped}\n`, named.replace(" + ", " "), named.replace("INFZ90K01LQ6", "X"), named.replace("Cost", "amount"), named.replace("Cost", "cost"),
     named.replace("1 + 1,00,000.00", "2 + 1,00,000.00"),
     whole.replace("may be part of the name", "may be two numbers"), whole.replace(" (drawn in the scheme name's text)", ""),
     ...["MarketValue", "NAV", "Balance"].map((field) => whole.replace("Cost", field)),
@@ -98,10 +117,11 @@ test("cas_parse.py's warnings about an amount that may be part of a fund's name 
   }
   const read = (figure, amount, parts) =>
     `the ${figure} ${amount} was read from numbers printed separately, ${parts}. They may be two numbers, such as the end of a fund's name and its cost: check the line against the PDF.`;
-  assert.deepEqual(lines([named, unnamed, whole, named.replace("Cost", "Balance").replace("FLQDG", "FLQ")]), [
+  assert.deepEqual(lines([named, unnamed, whole, clipped, named.replace("Cost", "Balance").replace("FLQDG", "FLQ")]), [
     `Fictiva Liquid Fund (folio 91234567 / 12): ${read("cost", "11,00,000.00", "1 and 1,00,000.00")}`,
     `On a line of folio 91234567 (scheme code 117 IOD1G), ${read("value", "12,34,56,789.01", "1 and 2,34,56,789.01")}`,
     "On a line of folio 91234567 (scheme code FFMP1), the cost 1 was drawn in the same text as the fund's name. It may be the end of the name rather than a cost: check the line against the PDF.",
+    "Fictiva Liquid Fund (folio 91234567 / 12): the cost 2,34,567.00 may be missing leading digits. Check whether the 1 printed before it belongs to the figure.",
     `Fictiva Liquid Fund (folio 91234567 / 12): ${read("unit balance", "11,00,000.00", "1 and 1,00,000.00")}`,
   ]);
 });
