@@ -1269,6 +1269,23 @@ The statements in `tests/fixtures/` are made up. `make_cas.py` (detailed), `make
 password is `ABCDE1234F`, except `made-up-cas-no-password.pdf` (`make_cas.py --no-password`), which has
 none. Never commit a real statement.
 
+Enable the pre-commit check in this checkout (it is not enabled by `pnpm install`):
+
+```bash
+git config core.hooksPath .githooks
+```
+
+It checks staged Git index contents, not the working copy, and refuses symlinks and files it can't
+read. Only the 12 made-up PDFs at their listed paths and SHA-256 hashes in
+`scripts/check-private-files.mjs` are allowed; a changed or renamed fixture is refused. It also
+checks paths and contents for PAN-shaped strings outside the made-up values listed there;
+`pnpm-lock.yaml` is skipped for PANs because its hashes can look like one. Run
+`node scripts/check-private-files.mjs --all` for every tracked file, or `--staged` for staged
+changes (the default). Local output redacts PAN-shaped text in paths and gives content line numbers;
+`--ci` prints counts only. Keep real statements outside Git.
+This is not a general PII check: it cannot catch names, folio numbers, amounts, screenshots, or
+other statement formats and cannot find untracked or unstaged data. It does not scan past commits.
+
 ### Checking real statements offline
 
 `node scripts/check-private.mjs` parses statements kept outside Git and prepares them as the add-on
