@@ -63,12 +63,14 @@ function unstage(root, name) {
   command(root, ["rm", "--cached", "-q", "-f", "--", name]);
 }
 
-function check(root, args = [], env = {}) {
+function check(root, args = [], env = {}, timeout) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd: root,
     encoding: "utf8",
     env: { ...cleanEnv(), CI: "", GITHUB_ACTIONS: "", ...env },
+    timeout,
   });
+  assert.equal(result.error, undefined);
   assert.equal(result.stderr, "");
   return [result.status, result.stdout];
 }
@@ -257,6 +259,11 @@ test("counts dense raw inputs without retaining each occurrence", async () => {
     assert.deepEqual(check(root, ["--ci"]), [1, `PDF: 0\nPAN: ${count}\nsymlink: 0\nunreadable: 0\n`]);
     unstage(root, "dense.txt");
   }
+
+  const repeats = 100 * 1024;
+  await put(root, "single-token.txt", pan.repeat(repeats));
+  stage(root, "single-token.txt");
+  assert.deepEqual(check(root, ["--ci"], {}, 10_000), [1, `PDF: 0\nPAN: ${repeats}\nsymlink: 0\nunreadable: 0\n`]);
 });
 
 test("reads the index, including staged files removed from the working copy, and distinguishes staged from all", async () => {

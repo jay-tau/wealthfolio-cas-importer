@@ -26,6 +26,8 @@ const HASH_EXCEPTIONS = new Set([
   "c8232dd3cdaed5356e0f716d285e4b40b932ac434100fe9b7e0e8e935b9e6246",
   "ee03bf5b708158756d5e0c9af2101bca545df7562347a01ccabee7445b4cc725",
 ]);
+// ponytail: a dense token can contain many PANs; don't normalize unlisted token lengths repeatedly.
+const HASH_LENGTHS = new Set([...HASH_EXCEPTIONS].map((hash) => hash.length));
 const PAN = /(?=([A-Za-z]{5}[0-9]{4}[A-Za-z]))/g;
 const HASH = /(?<![A-Za-z0-9])[0-9a-f]{40,}(?![A-Za-z0-9])/gi;
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]);
@@ -158,7 +160,8 @@ function check(root, mode, report) {
             hash = hashes.next().value;
           }
           while (hash && hash.index + hash[0].length <= match.index) hash = hashes.next().value;
-          if (hash && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length && HASH_EXCEPTIONS.has(hash[0].toLowerCase())) continue;
+          if (hash && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length &&
+              HASH_LENGTHS.has(hash[0].length) && HASH_EXCEPTIONS.has(hash[0].toLowerCase())) continue;
           const value = match[1].toUpperCase();
           if (MADE_UP_PANS.has(value)) continue;
           const key = `${i + 1}:${value}`;
