@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { installVersions, installedVersion, selectVersions, verifyVersions } from "../scripts/wealthfolio-compat.mjs";
@@ -20,7 +21,7 @@ test("selects exact versions, checks the installed packages, and restores pnpm's
   assert.throws(() => selectVersions("latest", {}, () => "latest"), /exact Wealthfolio package version/);
   assert.throws(() => selectVersions("other", {}, () => assert.fail()), /minimum or latest/);
 
-  const root = mkdtempSync(join("/var/tmp", "wealthfolio-compat-test-"));
+  const root = mkdtempSync(join(tmpdir(), "wealthfolio-compat-test-"));
   const files = ["package.json", "pnpm-lock.yaml"];
   try {
     for (const file of files) writeFileSync(join(root, file), file);

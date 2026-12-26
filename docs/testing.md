@@ -16,9 +16,10 @@ checks both installed versions, then runs `pnpm runtime`, `pnpm lint`, `pnpm tes
 `pnpm build`, in that order. The `wealthfolio-latest` job does the same with each package's
 newest published version, every Monday at 06:17 UTC and when **CI** is run manually from GitHub's
 Actions tab. GitHub emails the user who last changed the schedule when a scheduled run fails
-(the repository owner for this schedule); it does not open issues. The existing `test` job still
-uses the pinned dependencies and publishes the zip for releases; neither compatibility check
-changes `package.json`, `pnpm-lock.yaml` or the published zip.
+(the repository owner for this schedule); that user must enable Actions email notifications.
+It does not open issues. The existing `test` job still uses the pinned dependencies and publishes
+the zip for releases; neither compatibility check changes `package.json`, `pnpm-lock.yaml` or
+the published zip.
 
 These checks cover the packages' types and components, not the Wealthfolio app itself. They do
 not run a desktop or web app or verify host behavior; the browser jobs use the add-on's sandbox
