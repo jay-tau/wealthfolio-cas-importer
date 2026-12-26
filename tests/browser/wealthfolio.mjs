@@ -117,7 +117,7 @@ try {
     if (new URL(response.url()).pathname === "/api/v1/activities/import/check") checks.push(response.status());
   });
   await read();
-  await frame.getByRole("combobox", { name: /'s funds$/ }).click();
+  await frame.getByRole("combobox", { name: `${statement.investor_info.name}'s funds`, exact: true }).click();
   await frame.getByRole("option", { name: `${accountName} (INR)`, exact: true }).click();
   for (const [, name] of funds) {
     await frame.getByRole("button", { name: new RegExp(`^Use this fund: ${name}, for `) }).click();
