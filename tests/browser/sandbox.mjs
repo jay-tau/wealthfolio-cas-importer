@@ -16,6 +16,8 @@ import { build } from "vite";
 import { browserRuns } from "./selection.mjs";
 
 const browsers = browserRuns(process.argv.slice(2));
+const trial = process.env.CAS_BROWSER_TRIAL;
+const trace = process.env.CAS_BROWSER_TRACE;
 
 // From wealthfolio/wealthfolio apps/frontend/addon-sandbox.html (v3.11.0), with the hash of
 // Wealthfolio's bootstrap script replaced by the hash of this harness.
@@ -42,7 +44,10 @@ const hash = createHash("sha256").update(script).digest("base64");
 // its release, so the click missed (#252). Other sr-only spans stay inline: positioned, they would be blocks,
 // and Playwright would put a space before them in accessible names.
 const statusCss = "[role=status].sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border-width:0}";
-const srcdoc = (head) => `<!doctype html>${head}<style>${statusCss}</style><script>${script}</script>`;
+const motionCss = trial === "no-animation"
+  ? "*,*::before,*::after{animation:none!important;transition:none!important}"
+  : "";
+const srcdoc = (head) => `<!doctype html>${head}<style>${statusCss}${motionCss}</style><script>${script}</script>`;
 const { output } = await build({
   configFile: false,
   logLevel: "silent",
@@ -228,6 +233,7 @@ const routeSandbox = (tab) => tab.route(`${sandboxUrl}**`, async (route) => {
 });
 const runBrowser = async (browser, engine) => {
   const tab = await browser.newPage();
+  if (trace) await tab.context().tracing.start();
   tab.setDefaultTimeout(30_000);
   await tab.addInitScript(watchInput);
   const violations = [];
@@ -5895,6 +5901,7 @@ const runBrowser = async (browser, engine) => {
     failed = true;
     console.log("  FAILED: CSP messages:", violations);
   }
+  if (trace) await tab.context().tracing.stop({ path: trace });
 };
 for (const { name, checks } of browsers) {
   parts = [];
@@ -5903,8 +5910,16 @@ for (const { name, checks } of browsers) {
   let browser;
   let engine = name;
   try {
-    browser = await engines[name === "sequences" || name === "fuzz" ? "chromium" : name].launch();
+    const options = trial === "headless" ? { channel: "chromium" }
+      : trial === "no-gpu" ? { args: ["--disable-gpu"] } : undefined;
+    browser = await engines[name === "sequences" || name === "fuzz" ? "chromium" : name].launch(options);
     engine = `${name} ${browser.version()}`;
+    if (trace && name === "chromium") {
+      const session = await browser.newBrowserCDPSession();
+      const { gpu } = await session.send("SystemInfo.getInfo");
+      console.log("Rendering:", JSON.stringify({ renderer: gpu.auxAttributes?.glRenderer, features: gpu.featureStatus }));
+      await session.detach();
+    }
     if (name !== "sequences" && name !== "fuzz") await runBrowser(browser, engine);
     const open = async () => {
       const tab = await browser.newPage();
