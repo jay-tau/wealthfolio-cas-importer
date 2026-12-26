@@ -19,8 +19,14 @@ const MADE_UP_PANS = new Set([
   "ABCDE1234F", "ABCDE1234G", "ABCDE5678K", "BBBBB2222B", "FGHIJ5678K",
   "KLMNO5678K", "KLMPS6789Q", "OTHER1234F", "PQRST5678G", "PQRST6789Z", "ZZZZZ9999Z",
 ]);
+// ponytail: only these exact hashes are exempt; keep boundaries so edits to them are still checked.
+const HASH_EXCEPTIONS = new Set([
+  "de6f9cb01fb0b08060209a057c048fcbab8717b4c1ecd2eac66ebfe39a65b0f2",
+  "7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383",
+  "c8232dd3cdaed5356e0f716d285e4b40b932ac434100fe9b7e0e8e935b9e6246",
+  "ee03bf5b708158756d5e0c9af2101bca545df7562347a01ccabee7445b4cc725",
+]);
 const PAN = /(?=([A-Za-z]{5}[0-9]{4}[A-Za-z]))/g;
-// ponytail: ignore whole hash-sized hex runs in contents, not paths; fixture pins and licenses contain them.
 const HASH = /(?<![A-Za-z0-9])[0-9a-f]{40,}(?![A-Za-z0-9])/gi;
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]);
 const KINDS = ["PDF", "PAN", "symlink", "unreadable"];
@@ -152,7 +158,7 @@ function check(root, mode, report) {
             hash = hashes.next().value;
           }
           while (hash && hash.index + hash[0].length <= match.index) hash = hashes.next().value;
-          if (hash && [40, 64, 128].includes(hash[0].length) && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length) continue;
+          if (hash && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length && HASH_EXCEPTIONS.has(hash[0].toLowerCase())) continue;
           const value = match[1].toUpperCase();
           if (MADE_UP_PANS.has(value)) continue;
           const key = `${i + 1}:${value}`;

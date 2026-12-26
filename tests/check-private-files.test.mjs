@@ -10,6 +10,7 @@ const repo = resolve(import.meta.dirname, "..");
 const script = join(repo, "scripts", "check-private-files.mjs");
 const fixture = "tests/fixtures/made-up-cas.pdf";
 const unknown = ["LMNOP", "2468", "Q"].join("");
+const hash64 = "7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383";
 const pdf = Buffer.concat([Buffer.from("made-up\n"), Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]), Buffer.from("1.7\n")]);
 const dirs = [];
 const emptyCounts = "PDF: 0\nPAN: 0\nsymlink: 0\nunreadable: 0\n";
@@ -101,7 +102,8 @@ test("checks PDF extensions, contents and exact fixture paths and hashes", async
   stage(root, fixture);
 
   command(root, ["mv", fixture, "tests/fixtures/renamed.pdf"]);
-  assert.deepEqual(check(root), [1, pdfReport("tests/fixtures/renamed.pdf", original)]);
+  const renamed = "tests/fixtures/renamed.pdf";
+  assert.deepEqual(check(root), [1, `${pdfReport(renamed, original)}${renamed}:7: PAN\n${renamed}:78: PAN\n`]);
 });
 
 test("finds unlisted PANs in paths and contents, redacts paths and never prints matched text or context", async () => {
@@ -138,10 +140,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   unstage(root, overlapping);
 
   const safe = ["safe_", "pqrst", "6789", "z.txt"].join("");
-  const shortHash = ["cbdfa", "2354", "e"].join("").padEnd(40, "0");
-  const longHash = "0".repeat(118) + ["cbdfa", "2354", "e"].join("");
-  const hash64 = "7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383";
-  await put(root, safe, ["ABCDE1234F", "pqrst6789z", hash64, shortHash, longHash, ""].join("\n"));
+  await put(root, safe, ["ABCDE1234F", "pqrst6789z", hash64, ""].join("\n"));
   stage(root, safe);
   await put(root, "pnpm-lock.yaml", `${unknown}\n`);
   stage(root, "pnpm-lock.yaml");
@@ -163,8 +162,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   assert.deepEqual(check(root), [1, "odd-hash.txt:1: PAN\n"]);
   unstage(root, "odd-hash.txt");
 
-  const embeddedHash = ["ACEDB", "1111", "A"].join("").padEnd(64, "0");
-  await put(root, "embedded-hash.txt", `prefix${embeddedHash}suffix`);
+  await put(root, "embedded-hash.txt", `prefix${hash64}suffix`);
   stage(root, "embedded-hash.txt");
   assert.deepEqual(check(root), [1, "embedded-hash.txt:1: PAN\n"]);
   unstage(root, "embedded-hash.txt");
@@ -204,6 +202,44 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
     unstage(root, name);
   }
+});
+
+test("only exact listed hashes suppress PANs in contents, not paths or changed tokens", async () => {
+  const { root } = await checkout();
+  const pan = ["ABCDF", "5678", "A"].join("");
+  const unlisted = [];
+  for (const length of [40, 64, 128]) {
+    for (const value of [pan, pan.toLowerCase()]) {
+      unlisted.push(value.padEnd(length, "0"), value.padStart(length, "0"));
+    }
+  }
+  await put(root, "unlisted.txt", unlisted.join("\n"));
+  stage(root, "unlisted.txt");
+  const reports = unlisted.map((_, i) => `unlisted.txt:${i + 1}: PAN\n`).join("");
+  assert.deepEqual(check(root), [1, reports]);
+  unstage(root, "unlisted.txt");
+
+  const listed = [
+    "de6f9cb01fb0b08060209a057c048fcbab8717b4c1ecd2eac66ebfe39a65b0f2",
+    hash64,
+    "c8232dd3cdaed5356e0f716d285e4b40b932ac434100fe9b7e0e8e935b9e6246",
+    "ee03bf5b708158756d5e0c9af2101bca545df7562347a01ccabee7445b4cc725",
+  ];
+  await put(root, "listed.txt", listed.flatMap((hash) => [hash, hash.toUpperCase(), `(${hash})`]).join("\n"));
+  stage(root, "listed.txt");
+  assert.deepEqual(check(root), [0, ""]);
+  unstage(root, "listed.txt");
+
+  const changed = [`g${hash64}`, `${hash64}g`, `0${hash64}`, `${hash64}0`, `a${hash64}`, `${hash64}a`];
+  await put(root, "changed.txt", changed.join("\n"));
+  stage(root, "changed.txt");
+  assert.deepEqual(check(root), [1, changed.map((_, i) => `changed.txt:${i + 1}: PAN\n`).join("")]);
+  unstage(root, "changed.txt");
+
+  const path = `docs/${hash64}.txt`;
+  await put(root, path, "safe");
+  stage(root, path);
+  assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
 });
 
 test("counts dense raw inputs without retaining each occurrence", async () => {

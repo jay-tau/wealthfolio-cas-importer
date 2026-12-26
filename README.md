@@ -1288,9 +1288,10 @@ It checks staged Git index contents, not the working copy, and refuses symlinks 
 read. Only the 12 made-up PDFs at their listed paths and SHA-256 hashes in
 `scripts/check-private-files.mjs` are allowed; a changed or renamed fixture is refused. It also
 checks paths and contents for PAN-shaped strings outside the made-up values listed there;
-`pnpm-lock.yaml` is skipped for PANs because its hashes can look like one, as are whole 40-, 64- and
-128-character hexadecimal tokens in other file contents (not paths). Exact fixture PDFs are trusted
-as made-up; their binary bytes are not scanned for PANs. Run
+`pnpm-lock.yaml` is skipped for PANs because its hashes can look like one. Other file contents
+(not paths) skip only exact known harmless hashes listed in `scripts/check-private-files.mjs`.
+If a new harmless hash is refused, verify that it really is a hash, then add its exact value to
+the list. Exact fixture PDFs are trusted as made-up; their binary bytes are not scanned for PANs. Run
 `node scripts/check-private-files.mjs --all` for every tracked file, or `--staged` for staged
 changes (the default). Local output redacts PAN-shaped text in paths, gives content line numbers and
 lists SHA-256 for rejected PDFs; `--ci` prints counts only. Keep real statements outside Git.
