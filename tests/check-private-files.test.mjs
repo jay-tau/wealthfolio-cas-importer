@@ -140,7 +140,8 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   const safe = ["safe_", "pqrst", "6789", "z.txt"].join("");
   const shortHash = ["cbdfa", "2354", "e"].join("").padEnd(40, "0");
   const longHash = "0".repeat(118) + ["cbdfa", "2354", "e"].join("");
-  await put(root, safe, ["ABCDE1234F", "pqrst6789z", "7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383", shortHash, longHash, ""].join("\n"));
+  const hash64 = "7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383";
+  await put(root, safe, ["ABCDE1234F", "pqrst6789z", hash64, shortHash, longHash, ""].join("\n"));
   stage(root, safe);
   await put(root, "pnpm-lock.yaml", `${unknown}\n`);
   stage(root, "pnpm-lock.yaml");
@@ -212,6 +213,28 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
     unstage(root, name);
   }
+
+  for (const little of [true, false]) {
+    const hashName = `utf32-hash-${little ? "le" : "be"}.txt`;
+    await put(root, hashName, utf32(hash64, little));
+    stage(root, hashName);
+    assert.deepEqual(check(root), [0, ""]);
+    unstage(root, hashName);
+
+    const newlineName = `utf32-newline-${little ? "le" : "be"}.txt`;
+    await put(root, newlineName, utf32(`\n${unknown}`, little));
+    stage(root, newlineName);
+    assert.deepEqual(check(root), [1, `${newlineName}:2: PAN\n`]);
+    assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
+    unstage(root, newlineName);
+  }
+
+  const second = ["QRSTU", "1357", "V"].join("");
+  const mixed = Buffer.concat([utf32(unknown), Buffer.from([0xff, 0xff, 0xff, 0xff, 1]), utf32(second, false)]);
+  await put(root, "utf32-mixed.txt", mixed);
+  stage(root, "utf32-mixed.txt");
+  assert.deepEqual(check(root), [1, "utf32-mixed.txt:1: PAN\nutf32-mixed.txt:1: PAN\n"]);
+  unstage(root, "utf32-mixed.txt");
 });
 
 test("reads the index, including staged files removed from the working copy, and distinguishes staged from all", async () => {

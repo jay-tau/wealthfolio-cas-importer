@@ -71,26 +71,51 @@ function index(data) {
 
 function utf32(data, little, offset) {
   const view = Buffer.alloc(Math.max(0, Math.floor((data.length - offset) / 4)));
+  const runs = [];
+  let start = -1;
   for (let i = 0; i < view.length; i++) {
     const at = offset + i * 4;
     const code = little ? data.readUInt32LE(at) : data.readUInt32BE(at);
-    // Only ASCII PANs and line breaks matter; other code points are separators.
-    view[i] = code < 0x80 ? code : 0x20;
+    const valid = code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+    if (valid) {
+      if (start < 0) start = i;
+      // Only ASCII PANs and line breaks matter; other code points are separators.
+      view[i] = code < 0x80 ? code : 0x20;
+    } else {
+      view[i] = 0xff;
+      if (start >= 0) {
+        runs.push([start, i]);
+        start = -1;
+      }
+    }
   }
-  return view.toString("ascii");
+  if (start >= 0) runs.push([start, view.length]);
+  return { text: view.toString("latin1"), runs };
+}
+
+function runLength(runs, index) {
+  let low = 0, high = runs.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    const [start, end] = runs[mid];
+    if (index < start) high = mid;
+    else if (index >= end) low = mid + 1;
+    else return end - start;
+  }
+  return 0;
 }
 
 function* text(data) {
   const raw = data.toString("utf8");
-  yield raw;
+  yield { text: raw };
   if (!data.includes(0)) return;
   const even = data.length - data.length % 2;
   const bytes = data.subarray(0, even);
-  yield bytes.toString("utf16le");
-  yield Buffer.from(bytes).swap16().toString("utf16le");
+  yield { text: bytes.toString("utf16le") };
+  yield { text: Buffer.from(bytes).swap16().toString("utf16le") };
   for (let offset = 0; offset < 4; offset++) {
-    yield utf32(data, true, offset);
-    yield utf32(data, false, offset);
+    yield { ...utf32(data, true, offset), offset, little: true };
+    yield { ...utf32(data, false, offset), offset, little: false };
   }
 }
 
@@ -149,16 +174,31 @@ function check(root, mode, report) {
     // ponytail: pinned fixture bytes are trusted; binary data can accidentally look like a PAN.
     if (path === "pnpm-lock.yaml" || fixture) continue;
     const found = new Map();
-    for (const content of text(data)) {
+    const utf32Matches = new Map();
+    for (const view of text(data)) {
       const seen = new Map();
-      for (const [i, line] of content.split("\n").entries()) {
+      let base = 0;
+      for (const [i, line] of view.text.split("\n").entries()) {
         const hashes = line.matchAll(HASH);
         let hash = hashes.next().value;
         for (const match of line.matchAll(PAN)) {
           while (hash && hash.index + hash[0].length <= match.index) hash = hashes.next().value;
-          if (hash && [40, 64, 128].includes(hash[0].length) && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length) continue;
+          const inHash = Boolean(hash && [40, 64, 128].includes(hash[0].length) && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length);
           const value = match[1].toUpperCase();
           if (MADE_UP_PANS.has(value)) continue;
+          if (view.offset !== undefined) {
+            const index = base + match.index;
+            const start = view.offset + index * 4 + (view.little ? 0 : 3);
+            const key = `${start}:${value}`;
+            const score = runLength(view.runs, index);
+            const previous = utf32Matches.get(key);
+            // Shifted byte orders can decode the same bytes; prefer the longest valid run.
+            if (!previous || score > previous.score || (score === previous.score && (inHash && !previous.inHash || inHash === previous.inHash && view.offset < previous.offset))) {
+              utf32Matches.set(key, { start, value, line: i + 1, inHash, score, offset: view.offset });
+            }
+            continue;
+          }
+          if (inHash) continue;
           const key = `${i + 1}:${value}`;
           const occurrence = (seen.get(key) || 0) + 1;
           seen.set(key, occurrence);
@@ -167,6 +207,18 @@ function check(root, mode, report) {
             report(path, "PAN", i + 1);
           }
         }
+        base += line.length + 1;
+      }
+    }
+    const utf32Counts = new Map();
+    for (const match of [...utf32Matches.values()].sort((a, b) => a.line - b.line || a.start - b.start)) {
+      if (match.inHash) continue;
+      const key = `${match.line}:${match.value}`;
+      const occurrence = (utf32Counts.get(key) || 0) + 1;
+      utf32Counts.set(key, occurrence);
+      if (occurrence > (found.get(key) || 0)) {
+        found.set(key, occurrence);
+        report(path, "PAN", match.line);
       }
     }
   }
