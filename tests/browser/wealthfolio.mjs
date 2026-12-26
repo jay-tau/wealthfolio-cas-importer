@@ -90,9 +90,13 @@ try {
     name: accountName, accountType: "INVESTMENT", currency: "INR", trackingMode: "TRANSACTIONS",
     isActive: true, isDefault: false,
   });
-  const activities = async () => (await api("activities/search", "POST", {
-    page: 1, pageSize: 100, accountIdFilter: account.id,
-  })).data;
+  const activities = async () => {
+    const { data, meta } = await api("activities/search", "POST", {
+      page: 0, pageSize: 100, accountIdFilter: account.id,
+    });
+    assert.equal(data.length, meta.totalRowCount, "The search returned all the account's activities");
+    return data;
+  };
   assert.deepEqual(await activities(), [], "The funds account starts empty");
 
   await page.goto("/settings/addons");
