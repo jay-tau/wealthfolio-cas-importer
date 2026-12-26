@@ -3042,11 +3042,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     part("Seeding holdings with an incomplete detailed import");
     // This page starts with its own saved password, remembered choices and twelve imported rows.
     await waiting();
-    await hosted(() => {
-      window.host.secrets.set("statement-password", "ABCDE1234F");
-      window.host.rejectLine = 1;
-      window.host.failSettings = true;
-    });
+    await hosted(() => { window.host.secrets.set("statement-password", "ABCDE1234F"); });
     await resume();
     await frame.getByText("Using your saved password", { exact: true }).waitFor();
     await amfiBanner.getByRole("button", { name: "Open Market data settings", exact: true }).click();
@@ -3057,7 +3053,14 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await pickOption(fundsSelect(), "Mutual funds (INR)");
     await dFooter.getByText("5 questions left before importing.", { exact: true }).waitFor();
     await answerFunds();
+    await pause("import");
     await importButton.click();
+    await waiting();
+    await hosted(() => {
+      window.host.rejectLine = 1;
+      window.host.failSettings = true;
+    });
+    await resume();
     await imported(12, 13);
     await leaveDetailed();
     await hosted(() => {
