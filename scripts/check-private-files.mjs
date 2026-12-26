@@ -193,7 +193,7 @@ function check(root, mode, report) {
           const adjacent = contained && (/[A-Za-z0-9]/.test(line[hash.index - 1] || "") || /[A-Za-z0-9]/.test(line[hash.index + hash[0].length] || ""));
           const left = !contained || hash.index > 0 || i > 0 || view.width !== 4 || !/[A-Za-z0-9]/.test(data.subarray(0, view.offset).toString("latin1"));
           const end = view.width === 4 ? view.offset + (base + line.length) * 4 : data.length;
-          const right = !contained || hash.index + hash[0].length < line.length || i < lines.length - 1 || view.width !== 4 || !/[A-Za-z0-9]/.test(data.subarray(end).toString("latin1"));
+          const right = !contained || hash.index + hash[0].length < line.length || i < lines.length - 1 || view.width !== 4 || end === data.length;
           const bounded = left && right;
           const inHash = contained && [40, 64, 128].includes(hexLength) && !adjacent && bounded;
           const value = match[1].toUpperCase();
@@ -202,22 +202,26 @@ function check(root, mode, report) {
           const start = view.width === 1 ? index : index * view.width + (view.width === 4 ? view.offset : 0) + (view.little ? 0 : view.width - 1);
           const key = `${start}:${value}`;
           const score = view.width === 4 ? runLength(view.runs, index) : 0;
-          const candidate = { start, value, line: i + 1, inHash, bounded, score, hexLength, adjacent, offset: view.offset || 0 };
+          // A complete offset-0 interpretation beats shifted copies that can truncate a hash.
+          const candidate = { start, value, line: i + 1, inHash, bounded, score, hexLength, adjacent, offset: view.offset || 0, aligned: view.width === 4 && view.offset === 0 && bounded };
           const previous = matches.get(key);
-          if (!previous) matches.set(key, { best: candidate, finding: bounded && !inHash ? candidate : null, hash: inHash });
+          if (!previous) matches.set(key, { best: candidate, finding: bounded && !inHash ? candidate : null, aligned: candidate.aligned ? candidate : null, hash: inHash });
           else {
             if (better(candidate, previous.best)) previous.best = candidate;
             if (bounded && !inHash && better(candidate, previous.finding)) previous.finding = candidate;
+            if (candidate.aligned && better(candidate, previous.aligned)) previous.aligned = candidate;
             previous.hash ||= inHash;
           }
         }
         base += line.length + 1;
       }
     }
-    for (const match of [...matches.values()].sort((a, b) => (a.finding || a.best).line - (b.finding || b.best).line || (a.finding || a.best).start - (b.finding || b.best).start)) {
-      if (match.finding) report(path, "PAN", match.finding.line);
-      else if (!match.hash) report(path, "PAN", match.best.line);
+    const reports = [];
+    for (const match of matches.values()) {
+      const chosen = match.aligned || match.finding || (!match.hash ? match.best : null);
+      if (chosen && !chosen.inHash) reports.push(chosen);
     }
+    for (const match of reports.sort((a, b) => a.line - b.line || a.start - b.start)) report(path, "PAN", match.line);
   }
 }
 

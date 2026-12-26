@@ -221,6 +221,18 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     assert.deepEqual(check(root), [0, ""]);
     unstage(root, hashName);
 
+    for (const [name, value] of [
+      ["bom", `\ufeff${hash64}`],
+      ["prefix", `\u0905${hash64}`],
+      ["suffix", `${hash64}\u0905`],
+    ]) {
+      const file = `utf32-${name}-${little ? "le" : "be"}.txt`;
+      await put(root, file, utf32(value, little));
+      stage(root, file);
+      assert.deepEqual(check(root), [0, ""]);
+      unstage(root, file);
+    }
+
     const newlineName = `utf32-newline-${little ? "le" : "be"}.txt`;
     await put(root, newlineName, utf32(`\n${unknown}`, little));
     stage(root, newlineName);
