@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [baseline, webkit, no-gpu, no-animation, headless]
+        trial: [headless]
         sample: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 30

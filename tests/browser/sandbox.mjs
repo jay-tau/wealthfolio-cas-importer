@@ -421,7 +421,8 @@ const runBrowser = async (browser, engine) => {
     const linksKeepTheirLine = timed("linksKeepTheirLine", async (what, includes, widths = [360, 800]) => {
       const inFrame = tab.frames()[1];
       const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
-      const touch = browser.browserType().name() === "chromium" ? await tab.context().newCDPSession(tab) : null;
+      const touch = browser.browserType().name() === "chromium"
+        ? await tab.context().newCDPSession(trial === "headless" ? inFrame : tab) : null;
       const measured = new Set();
       try {
         await inFrame.evaluate((css) => {
