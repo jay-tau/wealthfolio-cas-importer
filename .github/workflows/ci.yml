@@ -4,7 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The release workflow runs these checks before it publishes the zip.
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+  # The release workflow calls the pinned checks before it publishes the zip.
   workflow_call:
 
 concurrency:
@@ -16,6 +19,7 @@ permissions:
 
 jobs:
   arbitre:
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -33,6 +37,7 @@ jobs:
           "$RUNNER_TEMP/arbitre" --no-online
 
   test:
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -87,10 +92,40 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  wealthfolio:
+    name: wealthfolio-${{ matrix.version }}
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        version: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && fromJSON('["latest"]') || fromJSON('["minimum"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/wealthfolio-compat.mjs ${{ matrix.version }}
+      - name: Check tracked dependencies are unchanged
+        run: git diff --exit-code -- package.json pnpm-lock.yaml
+      - run: pnpm runtime
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+
   # Git for Windows sets core.autocrlf=true, which checks text files out with CRLF line endings
   # unless .gitattributes says otherwise. Builds the zip in such a checkout and compares it with
   # the test job's.
   windows:
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     needs: test
     runs-on: windows-2025
     timeout-minutes: 30
@@ -132,6 +167,7 @@ jobs:
   # The page checks per browser and Chromium's import sequences and parser fuzz run side by side.
   # One failing doesn't cancel the others, and CI fails if any of them does.
   browser:
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

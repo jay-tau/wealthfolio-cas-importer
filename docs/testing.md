@@ -8,6 +8,22 @@ in `browser (sequences-fuzz)`, alongside the import sequences in Chromium.
 Use Node 24.23.0 or a newer 24.x release and pnpm 10.5.1 or a newer 10.x release. Run
 `pnpm install` first.
 
+## Wealthfolio compatibility
+
+CI's `wealthfolio-minimum` job installs `@wealthfolio/addon-sdk` and `@wealthfolio/ui` at
+`manifest.json`'s `minWealthfolioVersion` on every pull request and on pushes to `main`. It
+checks both installed versions, then runs `pnpm runtime`, `pnpm lint`, `pnpm test` and
+`pnpm build`, in that order. The `wealthfolio-latest` job does the same with each package's
+newest published version, every Monday at 06:17 UTC and when **CI** is run manually from GitHub's
+Actions tab. GitHub emails the user who last changed the schedule when a scheduled run fails
+(the repository owner for this schedule); it does not open issues. The existing `test` job still
+uses the pinned dependencies and publishes the zip for releases; neither compatibility check
+changes `package.json`, `pnpm-lock.yaml` or the published zip.
+
+These checks cover the packages' types and components, not the Wealthfolio app itself. They do
+not run a desktop or web app or verify host behavior; the browser jobs use the add-on's sandbox
+harness instead.
+
 ## Coverage
 
 ```bash
