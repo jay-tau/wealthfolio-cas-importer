@@ -25,11 +25,32 @@ const funds = [
   ["CASON", "Testbridge Overnight Fund", null],
 ];
 const statement = JSON.parse(await readFile(`${fixture}.json`, "utf8"));
-const importableTypes = new Set(["PURCHASE", "SWITCH_IN", "REDEMPTION", "DIVIDEND_REINVEST", "DIVIDEND_PAYOUT"]);
-const expected = statement.folios.flatMap(({ schemes }) => schemes.flatMap((scheme) =>
-  scheme.open === "0" ? scheme.transactions.filter(({ type }) => importableTypes.has(type)) : [],
-)).map(({ date, type }) => `${date} ${type}`).sort();
-assert.equal(expected.length, 13);
+// Keep the fixture's expected amounts independent of the importer's mapping.
+const expectedTransactions = [
+  ["2023-05-05", "CASLQ", "PURCHASE", 25001.1470564],
+  ["2024-06-20", "CASLQ", "SWITCH_IN", 9162.4928488],
+  ["2024-11-18", "CASLQ", "REDEMPTION", 14310.9535],
+  ["2023-06-12", "CASBA", "PURCHASE", 50000.003314],
+  ["2023-09-25", "CASBA", "DIVIDEND_REINVEST", 1312.461183],
+  ["2024-03-26", "CASBA", "DIVIDEND_REINVEST", 1514.3364294],
+  ["2024-09-25", "CASBA", "DIVIDEND_REINVEST", 1452.053955],
+  ["2023-07-03", "CASCB", "PURCHASE", 99999.9992464],
+  ["2023-12-28", "CASCB", "DIVIDEND_PAYOUT", 7276.48],
+  ["2024-06-28", "CASCB", "DIVIDEND_PAYOUT", 6848.45],
+  ["2024-12-27", "CASCB", "DIVIDEND_PAYOUT", 7019.67],
+  ["2023-08-14", "CASON", "PURCHASE", 19999.8407561],
+  ["2025-03-10", "CASON", "REDEMPTION", 8168.64625],
+];
+const activityTypes = {
+  PURCHASE: ["BUY", "DEPOSIT"],
+  SWITCH_IN: ["BUY", "DEPOSIT"],
+  REDEMPTION: ["SELL", "WITHDRAWAL"],
+  DIVIDEND_REINVEST: ["DIVIDEND"],
+  DIVIDEND_PAYOUT: ["DIVIDEND", "WITHDRAWAL"],
+};
+const expectedActivities = expectedTransactions.flatMap(([date, symbol, type, amount]) =>
+  activityTypes[type].map((activityType, i) => [date, type, activityType, i === 0 ? symbol : "", "INR", amount]),
+).sort();
 
 const password = randomBytes(24).toString("hex");
 const salt = randomBytes(16);
@@ -95,7 +116,7 @@ try {
       page: 0, pageSize: 100, accountIdFilter: account.id,
     });
     assert.equal(data.length, meta.totalRowCount, "The search returned all the account's activities");
-    return data;
+    return data.sort((a, b) => a.id.localeCompare(b.id));
   };
   assert.deepEqual(await activities(), [], "The funds account starts empty");
 
@@ -137,12 +158,12 @@ try {
   assert.ok(imported.ok(), `Wealthfolio import failed: HTTP ${imported.status()}`);
   await frame.getByText(`13 transactions imported into ${accountName}`, { exact: true }).waitFor();
   const stored = await activities();
-  // Cash and dividend reinvestment can give one statement transaction several activities.
-  const importedTransactions = new Set(stored.map(({ date, sourceRecordId, metadata }) => {
+  const importedActivities = stored.map(({ date, sourceRecordId, metadata, activityType, assetSymbol, currency, amount }) => {
     assert.match(sourceRecordId, /^addon:cas-importer:/);
-    return `${date.slice(0, 10)} ${metadata?.addons?.["cas-importer"]?.casparserType}`;
-  }));
-  assert.deepEqual([...importedTransactions].sort(), expected, "Wealthfolio stored all 13 statement transactions");
+    return [date.slice(0, 10), metadata?.addons?.["cas-importer"]?.casparserType,
+      activityType, assetSymbol, currency, Number(amount)];
+  });
+  assert.deepEqual(importedActivities.sort(), expectedActivities, "Wealthfolio stored the expected fund and cash activities");
   console.log("Verified the 13 imported transactions in Wealthfolio");
 
   // Stay in the add-on so its next read waits for the pending writes of the choices above.
@@ -159,7 +180,7 @@ try {
   await frame.getByRole("heading", { name: "Ready to import (0)", exact: true }).waitFor();
   await frame.getByRole("button", { name: "Finish", exact: true }).click();
   await frame.getByText("Finished: nothing from made-up-cas.pdf was imported.", { exact: true }).waitFor();
-  assert.deepEqual((await activities()).map(({ id }) => id).sort(), stored.map(({ id }) => id).sort());
+  assert.deepEqual(await activities(), stored, "Rereading left the stored activities as they were");
   console.log("Reread skipped the 13 duplicates and left the 26 waiting");
 } catch (error) {
   console.error(serverLog);

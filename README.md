@@ -1413,7 +1413,7 @@ doesn't match.
 CI installs the bundled ZIP in the minimum supported and latest Wealthfolio web releases and
 imports and rereads the made-up CAS. Before tagging a release, check the desktop app and real
 statements by hand. The web check runs on pull requests, weekly and before a release. On Linux,
-with Bubblewrap and Playwright Chromium installed, run `pnpm bundle` and
+with Node 24.7 or later, Bubblewrap and Playwright Chromium installed, run `pnpm bundle` and
 `pnpm test:wealthfolio <extracted-server-directory>`. The check uses a fresh temporary profile
 and a loopback-only network.
 
