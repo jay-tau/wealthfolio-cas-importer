@@ -106,17 +106,20 @@ function runLength(runs, index) {
 }
 
 function* text(data) {
-  const raw = data.toString("utf8");
-  yield { text: raw };
+  yield { text: data.toString("latin1"), width: 1 };
   if (!data.includes(0)) return;
   const even = data.length - data.length % 2;
   const bytes = data.subarray(0, even);
-  yield { text: bytes.toString("utf16le") };
-  yield { text: Buffer.from(bytes).swap16().toString("utf16le") };
+  yield { text: bytes.toString("utf16le"), width: 2, little: true };
+  yield { text: Buffer.from(bytes).swap16().toString("utf16le"), width: 2, little: false };
   for (let offset = 0; offset < 4; offset++) {
-    yield { ...utf32(data, true, offset), offset, little: true };
-    yield { ...utf32(data, false, offset), offset, little: false };
+    yield { ...utf32(data, true, offset), width: 4, offset, little: true };
+    yield { ...utf32(data, false, offset), width: 4, offset, little: false };
   }
+}
+
+function better(a, b) {
+  return !b || a.score > b.score || a.score === b.score && (a.hexLength > b.hexLength || a.hexLength === b.hexLength && (a.adjacent && !b.adjacent || a.adjacent === b.adjacent && a.offset < b.offset));
 }
 
 function safePath(path) {
@@ -173,12 +176,11 @@ function check(root, mode, report) {
     if (pdf && !fixture) report(path, "PDF", undefined, hash);
     // ponytail: pinned fixture bytes are trusted; binary data can accidentally look like a PAN.
     if (path === "pnpm-lock.yaml" || fixture) continue;
-    const found = new Map();
-    const utf32Matches = new Map();
+    const matches = new Map();
     for (const view of text(data)) {
-      const seen = new Map();
+      const lines = view.text.split("\n");
       let base = 0;
-      for (const [i, line] of view.text.split("\n").entries()) {
+      for (const [i, line] of lines.entries()) {
         let hashes, hash;
         for (const match of line.matchAll(PAN)) {
           if (!hashes) {
@@ -189,43 +191,32 @@ function check(root, mode, report) {
           const contained = Boolean(hash && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length);
           const hexLength = contained ? hash[0].length : 0;
           const adjacent = contained && (/[A-Za-z0-9]/.test(line[hash.index - 1] || "") || /[A-Za-z0-9]/.test(line[hash.index + hash[0].length] || ""));
-          const inHash = contained && [40, 64, 128].includes(hexLength) && !adjacent;
+          const left = !contained || hash.index > 0 || i > 0 || view.width !== 4 || !/[A-Za-z0-9]/.test(data.subarray(0, view.offset).toString("latin1"));
+          const end = view.width === 4 ? view.offset + (base + line.length) * 4 : data.length;
+          const right = !contained || hash.index + hash[0].length < line.length || i < lines.length - 1 || view.width !== 4 || !/[A-Za-z0-9]/.test(data.subarray(end).toString("latin1"));
+          const bounded = left && right;
+          const inHash = contained && [40, 64, 128].includes(hexLength) && !adjacent && bounded;
           const value = match[1].toUpperCase();
           if (MADE_UP_PANS.has(value)) continue;
-          if (view.offset !== undefined) {
-            const index = base + match.index;
-            const start = view.offset + index * 4 + (view.little ? 0 : 3);
-            const key = `${start}:${value}`;
-            const score = runLength(view.runs, index);
-            const previous = utf32Matches.get(key);
-            // Shifted byte orders can decode the same bytes; longer hex runs and adjacent letters disambiguate ties.
-            if (!previous || score > previous.score || score === previous.score && (hexLength > previous.hexLength || hexLength === previous.hexLength && (adjacent && !previous.adjacent || adjacent === previous.adjacent && view.offset < previous.offset))) {
-              utf32Matches.set(key, { start, value, line: i + 1, inHash, score, hexLength, adjacent, offset: view.offset });
-            }
-            continue;
-          }
-          if (inHash) continue;
-          const key = `${i + 1}:${value}`;
-          const occurrence = (seen.get(key) || 0) + 1;
-          seen.set(key, occurrence);
-          if (occurrence > (found.get(key) || 0)) {
-            found.set(key, occurrence);
-            report(path, "PAN", i + 1);
+          const index = base + match.index;
+          const start = view.width === 1 ? index : index * view.width + (view.width === 4 ? view.offset : 0) + (view.little ? 0 : view.width - 1);
+          const key = `${start}:${value}`;
+          const score = view.width === 4 ? runLength(view.runs, index) : 0;
+          const candidate = { start, value, line: i + 1, inHash, bounded, score, hexLength, adjacent, offset: view.offset || 0 };
+          const previous = matches.get(key);
+          if (!previous) matches.set(key, { best: candidate, finding: bounded && !inHash ? candidate : null, hash: inHash });
+          else {
+            if (better(candidate, previous.best)) previous.best = candidate;
+            if (bounded && !inHash && better(candidate, previous.finding)) previous.finding = candidate;
+            previous.hash ||= inHash;
           }
         }
         base += line.length + 1;
       }
     }
-    const utf32Counts = new Map();
-    for (const match of [...utf32Matches.values()].sort((a, b) => a.line - b.line || a.start - b.start)) {
-      if (match.inHash) continue;
-      const key = `${match.line}:${match.value}`;
-      const occurrence = (utf32Counts.get(key) || 0) + 1;
-      utf32Counts.set(key, occurrence);
-      if (occurrence > (found.get(key) || 0)) {
-        found.set(key, occurrence);
-        report(path, "PAN", match.line);
-      }
+    for (const match of [...matches.values()].sort((a, b) => (a.finding || a.best).line - (b.finding || b.best).line || (a.finding || a.best).start - (b.finding || b.best).start)) {
+      if (match.finding) report(path, "PAN", match.finding.line);
+      else if (!match.hash) report(path, "PAN", match.best.line);
     }
   }
 }

@@ -1269,7 +1269,7 @@ The statements in `tests/fixtures/` are made up. `make_cas.py` (detailed), `make
 password is `ABCDE1234F`, except `made-up-cas-no-password.pdf` (`make_cas.py --no-password`), which has
 none. Never commit a real statement.
 
-Enable the pre-commit check in this checkout (it is not enabled by `pnpm install`):
+Enable the pre-commit check for this repository (it is not enabled by `pnpm install`):
 
 ```bash
 git config core.hooksPath .githooks
@@ -1278,9 +1278,11 @@ git config core.hooksPath .githooks
 The hook and scanner run from the current checkout with your user permissions. Enable them only in
 trusted checkouts and inspect changes to either file before committing. If you already use hooks,
 check `git config --show-origin --get core.hooksPath` first: the command above replaces that setting.
-Also inspect Git's default hooks directory with `git rev-parse --git-path hooks`. Preserve or restore
-your existing hooks; to keep their chain, call `node scripts/check-private-files.mjs --staged` from
-its pre-commit hook instead. Remove that call when switching to a branch without the scanner.
+Also inspect `<git-common-dir>/hooks` (`git rev-parse --git-common-dir` gives that directory).
+Preserve or restore your existing hooks; to keep their chain, call
+`node scripts/check-private-files.mjs --staged` from its pre-commit hook instead. Remove that call
+when switching to a branch without the scanner. Repository-local Git configuration is shared by
+linked worktrees; inspect those too before enabling it.
 
 It checks staged Git index contents, not the working copy, and refuses symlinks and files it can't
 read. Only the 12 made-up PDFs at their listed paths and SHA-256 hashes in

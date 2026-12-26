@@ -240,6 +240,23 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     unstage(root, name);
   }
 
+  const competing = Buffer.concat([
+    utf32(` ${["ACEDB", "1111", "A"].join("").padEnd(39, "0")}`),
+    Buffer.from([0x61, 0, 0, 0x80]),
+    utf32("XX"),
+  ]);
+  await put(root, "utf32-competing.txt", competing);
+  stage(root, "utf32-competing.txt");
+  assert.deepEqual(check(root), [1, "utf32-competing.txt:1: PAN\n"]);
+  assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
+  unstage(root, "utf32-competing.txt");
+
+  await put(root, "mixed-counts.txt", Buffer.concat([Buffer.from(`${unknown} `), utf32(unknown)]));
+  stage(root, "mixed-counts.txt");
+  assert.deepEqual(check(root), [1, "mixed-counts.txt:1: PAN\nmixed-counts.txt:1: PAN\n"]);
+  assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 2\nsymlink: 0\nunreadable: 0\n"]);
+  unstage(root, "mixed-counts.txt");
+
   const second = ["QRSTU", "1357", "V"].join("");
   const mixed = Buffer.concat([utf32(unknown), Buffer.from([0xff, 0xff, 0xff, 0xff, 1]), utf32(second, false)]);
   await put(root, "utf32-mixed.txt", mixed);
