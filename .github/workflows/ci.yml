@@ -67,7 +67,7 @@ jobs:
       # Downloads the pinned files, and fails if a release has no wheel Pyodide can load.
       - run: pnpm runtime
       - run: pnpm lint
-      - run: pnpm test
+      - run: pnpm test:coverage
       - run: pnpm test:casparser
       # The made-up statement tests need Bubblewrap. Grant it userns when AppArmor restricts
       # unprivileged user namespaces.
@@ -120,7 +120,7 @@ jobs:
         run: git diff --exit-code -- package.json pnpm-lock.yaml
       - run: pnpm runtime
       - run: pnpm lint
-      - run: pnpm test
+      - run: pnpm test:coverage
       - run: pnpm build
 
   # Git for Windows sets core.autocrlf=true, which checks text files out with CRLF line endings

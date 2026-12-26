@@ -5193,7 +5193,7 @@ const runBrowser = async (browser, engine) => {
       .getByText(/^On your statement: FICTIVA BALANCED ADVANTAGE FUND-DIRECT PLAN-GROWTH · Direct plan · Growth · /).waitFor();
     await question("TESTBRIDGE GILT FUND").waitFor();
     const cdslNames = await questions.evaluateAll((cards) => cards.map((card) => card.querySelector("p").textContent));
-    assert.ok(cdslNames.some((n) => n.includes("TESTBRIDGE GILT FUND")) && cdslNames.every((n) => !/[\x00-\x1f\x7f#]/.test(n)), cdslNames.join(" | "));
+    assert.ok(cdslNames.some((n) => n.includes("TESTBRIDGE GILT FUND")) && cdslNames.every((n) => !/[\x00-\x1f\x7f#]/.test(n)), cdslNames.join(" | ")); // eslint-disable-line no-control-regex -- The PDF can contain literal controls.
     const cutName = "FICTIVA TESTBRIDGE GLOBAL PLACEHOLDERS SAMPLES FUND - DIRECT GROW";
     const cutCard = question(cutName);
     await cutCard.getByText(new RegExp(`^On your statement: ${escaped(cutName)} · Direct plan · Growth · `)).waitFor();
@@ -5277,7 +5277,6 @@ const runBrowser = async (browser, engine) => {
     // With no account that tracks holdings, a summary statement's funds that accounts tracking
     // transactions already hold are still compared with them, by themselves, and nothing is saved.
     // Hidden accounts that track transactions are compared too, like Not set here.
-    const camsBalanced = "Fictiva Balanced Advantage Fund - Direct Plan - Income Distribution cum Capital Withdrawal Option - Reinvestment";
     const liquidName = "Fictiva Liquid Fund - Direct Plan - Growth";
     const beforeCheck = await accountList();
     await editAccounts({ "holdings-1": { isActive: false }, "holdings-2": { isActive: false }, "unset-1": { isActive: false } });

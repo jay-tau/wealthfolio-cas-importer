@@ -1,12 +1,11 @@
-// Type-aware checks for Promises in the add-on's TypeScript. tsc runs first in `pnpm lint`.
-import { defineConfig, globalIgnores } from "eslint/config";
+import js from "@eslint/js";
+import { defineConfig } from "eslint/config";
+import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default defineConfig([
-  // Only the add-on's TypeScript is linted, not the worker, scripts or tests.
-  globalIgnores(["**/*.{js,mjs,cjs}"]),
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}"],
     languageOptions: {
       parser: tseslint.parser,
       parserOptions: {
@@ -16,10 +15,40 @@ export default defineConfig([
     },
     plugins: { "@typescript-eslint": tseslint.plugin },
     linterOptions: { reportUnusedDisableDirectives: "error" },
+    // ponytail: these Promise rules need types; don't type-check every .mjs for them.
     rules: {
       "@typescript-eslint/no-floating-promises": ["error", { ignoreVoid: false }],
       "@typescript-eslint/no-misused-promises": "error",
       "@typescript-eslint/await-thenable": "error",
     },
+  },
+  {
+    files: ["tests/**/*.{ts,tsx}"],
+    extends: [tseslint.configs.recommended],
+    rules: { "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", ignoreRestSiblings: true }] },
+  },
+  {
+    files: ["scripts/**/*.{js,mjs,cjs}", "tests/**/*.{js,mjs,cjs}", "src/cas/worker.js"],
+    extends: [js.configs.recommended],
+    linterOptions: { reportUnusedDisableDirectives: "error" },
+    rules: { "no-unused-vars": ["error", { argsIgnorePattern: "^_", ignoreRestSiblings: true }] },
+  },
+  {
+    files: ["scripts/**/*.{js,mjs,cjs}"],
+    languageOptions: { globals: globals.node },
+  },
+  {
+    files: ["tests/**/*.{js,mjs,cjs}"],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+    rules: {
+      "no-restricted-syntax": ["error", {
+        selector: "ExpressionStatement > CallExpression[callee.object.name='assert'][callee.property.name=/^(rejects|doesNotReject)$/]",
+        message: "Await or return assert.rejects()/doesNotReject() so the test observes its Promise.",
+      }],
+    },
+  },
+  {
+    files: ["src/cas/worker.js"],
+    languageOptions: { globals: globals.worker },
   },
 ]);

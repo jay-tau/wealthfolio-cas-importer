@@ -1154,7 +1154,7 @@ const startFuzz = async (assets: AddonAssets) => {
   parent.postMessage({ result }, "http://sandbox.test");
 };
 
-window.addEventListener("message", async ({ data }) => {
+async function onMessage({ data }: MessageEvent) {
   // The stubbed page, for checks that read many statements: no parser checks first, no startup
   // pause before the saved password is read, and StubWorker in place of Pyodide.
   if (data.stubbed) {
@@ -1205,5 +1205,8 @@ window.addEventListener("message", async ({ data }) => {
   mount(assets);
   // Only to the test's own pages, all at sandbox.test in sandbox.mjs.
   parent.postMessage({ result }, "http://sandbox.test");
+}
+window.addEventListener("message", (event) => {
+  onMessage(event).catch((error) => { window.reportError(error); });
 });
 parent.postMessage({ ready: true }, "*");

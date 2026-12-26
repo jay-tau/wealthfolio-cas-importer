@@ -1693,7 +1693,7 @@ test("casparser's warnings are said in plain words on both Review screens, namin
     ["HoldingsImport", review(data), "saving"],
   ]) {
     const rendered = renderToStaticMarkup(createElement(components[component], props));
-    assert.ok(!/[\x00-\x1f\x7f]/.test(rendered), component);
+    assert.ok(!/[\x00-\x1f\x7f]/.test(rendered), component); // eslint-disable-line no-control-regex -- The PDF can contain literal controls.
     const shown = text(component, props);
     assert.ok(shown.includes(` Check these against the PDF before ${before} ${line.trim()} `), shown);
     assert.ok(!shown.includes("casparser") && !shown.includes("TransactionType"), component);
@@ -1743,13 +1743,13 @@ test("the Review screen names CDSL demat funds without their fund house, short n
   for (const item of items) assert.equal(item.statementAsset?.name, item.name);
   for (const item of items.filter((i) => isins.includes(i.isin))) {
     const props = { item, label: item.name, units: "1 unit", search: idle, searches, base: "q", amfiOn: false, headingId: "h", action: "save", onAnswer() {} };
-    assert.ok(!/[\x00-\x1f\x7f]/.test(renderToStaticMarkup(createElement(components.QuestionCard, props))));
+    assert.ok(!/[\x00-\x1f\x7f]/.test(renderToStaticMarkup(createElement(components.QuestionCard, props)))); // eslint-disable-line no-control-regex -- The PDF can contain literal controls.
     const card = text("QuestionCard", props);
     assert.ok(card.includes(` ${item.name} `), item.isin);
     for (const printed of ["ASSET MGMT", "LTD#", "MF-", "FICTIVAMF"]) assert.ok(!card.includes(printed), printed);
   }
   const shown = text("HoldingsImport", review(data));
-  assert.ok(!/[\x00-\x1f\x7f]/.test(renderToStaticMarkup(createElement(components.HoldingsImport, review(data)))));
+  assert.ok(!/[\x00-\x1f\x7f]/.test(renderToStaticMarkup(createElement(components.HoldingsImport, review(data))))); // eslint-disable-line no-control-regex -- The PDF can contain literal controls.
   for (const printed of ["ASSET MGMT", "LTD#", "FICTIVAMF"]) assert.ok(!shown.includes(printed), printed);
 
   // A statement-price choice remembered with the name as printed, as version 3.0.0 saved it, goes by

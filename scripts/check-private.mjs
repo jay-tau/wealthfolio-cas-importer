@@ -296,7 +296,9 @@ function writeBaseline(dir, results) {
   } catch {
     try {
       unlinkSync(temp);
-    } catch {}
+    } catch {
+      // Keep the baseline write error if cleanup also fails.
+    }
     throw new CheckError("BaselineWriteFailed");
   }
 }

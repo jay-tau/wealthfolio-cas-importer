@@ -95,7 +95,7 @@ function safePath(path) {
     }
     end = Math.max(end, match.index + match[1].length);
   }
-  return (redacted + path.slice(end)).replace(/[\x00-\x1f\x7f-\x9f]/g, (char) =>
+  return (redacted + path.slice(end)).replace(/\p{Cc}/gu, (char) =>
     `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 

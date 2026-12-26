@@ -1010,7 +1010,7 @@ test("a misread line's warning names every account such lines go to", async () =
 });
 
 test("a misread line's warning leaves out an account whose holdings saved for the date are kept, and is back once they're replaced", async () => {
-  const { run, api, units, misread, saveTo, shown } = await liquidMisread();
+  const { run, api, units, saveTo, shown } = await liquidMisread();
   api.snapshots.getAll = async (id) => (id === "A" ? [{ snapshotDate: "2025-03-31", source: "MANUAL" }] : []);
   await run.flush();
   // The misread line goes to A, and the fund's units to B.

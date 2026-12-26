@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
+import { ESLint } from "eslint";
 
 // A zip of [name, contents] entries, each stored (method 0) or deflated (method 8).
 function archive(entries, method = 0) {
@@ -64,6 +65,18 @@ const ADDON = {
     `licenses/${name}`, await readFile(join("licenses", name)),
   ]))),
 };
+
+test("lint catches unobserved assertion promises and recommended JavaScript bugs", async () => {
+  const eslint = new ESLint();
+  const lint = async (filePath, code) => (await eslint.lintText(code, { filePath }))[0].messages.map(({ ruleId }) => ruleId);
+  const assertion = 'import assert from "node:assert/strict";\n';
+  assert.deepEqual(await lint("tests/lint.mjs", `${assertion}assert.rejects(Promise.resolve());\nassert.doesNotReject(Promise.resolve());`),
+    ["no-restricted-syntax", "no-restricted-syntax"]);
+  assert.deepEqual(await lint("tests/lint.mjs", `${assertion}await assert.rejects(Promise.resolve());\nconst checked = assert.doesNotReject(Promise.resolve());\nexport { checked };`), []);
+  assert.deepEqual(await lint("tests/lint.mjs", `${assertion}export const check = () => assert.rejects(Promise.resolve());`), []);
+  assert.deepEqual(await lint("scripts/lint.mjs", "if (true) console.log('bad');"), ["no-constant-condition"]);
+  assert.deepEqual(await lint("src/cas/worker.js", "self.onmessage = () => postMessage({});"), []);
+});
 
 for (const method of [0, 8]) {
   test(`checks the archived manifest with compression ${method}`, async () => {

@@ -1129,7 +1129,6 @@ test("a summary fund that now prints its ISIN can replace the asset priced from 
 test("an asset several folios added is replaced whole; one that may hold other units is only kept", () => {
   const [first] = plan(statementOf("2025-03-31", folioOf("1", flexi("60")), folioOf("2", flexi("40"))), { asset: () => yahoo });
   const records = recordsOf(first);
-  const both = "Fictiva Mutual Fund, folio 1 and Fictiva Mutual Fund, folio 2";
   // A folio new to the account has no record: its units come in with the others'.
   const later = statementOf("2025-04-30", folioOf("1", flexi("66")), folioOf("2", flexi("44")), folioOf("3", flexi("10")));
   const [shared] = plan(later, { asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id) ?? new Map() });
@@ -1334,7 +1333,6 @@ test("a fund left out for overlap that an earlier import of its folio added need
   assert.equal(noPrice.positions[0].notes[0], "Priced by hand, but the statement prints no price for it. If you keep or import it, enter its price for this date on its asset page after saving.");
 
   // Two folios on the row that each added the fund: both are named, and removing takes all its units.
-  const both = "Fictiva Mutual Fund, folio 1 and Fictiva Mutual Fund, folio 2";
   const twoRecords = recordsOf(plan(statementOf("2025-03-31", folioOf("1", flexi("60")), folioOf("2", flexi("40"))), { asset: () => amfi })[0]);
   const [two] = plan(statementOf("2025-04-30", folioOf("1", flexi("66")), folioOf("2", flexi("44"))), {
     asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => twoRecords.get(s.id), heldElsewhere: tracking,
@@ -1758,7 +1756,7 @@ test("a fund that an earlier import of a folio the statement doesn't list added 
   const march = readHoldings(await fixture("made-up-summary-cams"));
   const [first] = plan(march);
   const records = recordsOf(first);
-  const [liquidFolio, balancedFolio, otherFolio] = march.sources.map((s) => s.id);
+  const [, balancedFolio, otherFolio] = march.sources.map((s) => s.id);
   // April's statement lists only folio 91234567 / 12.
   const april = { ...march, date: "2025-04-30", sources: march.sources.slice(0, 1) };
   const omitted = unlistedOf(records, balancedFolio, otherFolio);
@@ -2413,7 +2411,7 @@ test("a CDSL statement's own demat funds are shown, searched and named without t
     const [account] = plan({ ...holdings, sources: [demat] }, { asset });
     assert.equal(account.positions.find((p) => p.ref === fundRef(fund.isin)).name, fund.name);
     assert.equal(snapshotOf(account, noChoices).holdings.find((h) => h.symbol === fund.isin).name, fund.name);
-    assert.ok(account.positions.every((p) => !/[\x00-\x1f\x7f#]/.test(p.name)));
+    assert.ok(account.positions.every((p) => !/[\x00-\x1f\x7f#]/.test(p.name))); // eslint-disable-line no-control-regex -- The PDF can contain literal controls.
   }
   // Check units names it the same way.
   const checks = checkUnits({ ...holdings, sources: [demat] }, {
@@ -2566,7 +2564,7 @@ test("every statement's names are shown, searched and named readable, and their 
   cdsl.accounts.find((a) => a.type === "Mutual Fund Folios").mutual_funds.forEach((f) => { f.folio = "91234567/12"; });
   const labels = readHoldings(cdsl).sources.filter((s) => s.kind === "folio").map((s) => s.label);
   assert.ok(labels.some((label) => label.includes("(Fictiva Flexi Cap Fund - Direct Plan - Growth")), labels.join(" | "));
-  assert.ok(labels.every((label) => !/[\x00-\x1f\x7f]/.test(label)));
+  assert.ok(labels.every((label) => !/[\x00-\x1f\x7f]/.test(label))); // eslint-disable-line no-control-regex -- The PDF can contain literal controls.
 });
 
 test("npsSymbol builds one symbol per scheme from its printed name", () => {
