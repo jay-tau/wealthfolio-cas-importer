@@ -199,11 +199,15 @@ function check(root, mode, report) {
           const value = match[1].toUpperCase();
           if (MADE_UP_PANS.has(value)) continue;
           const index = base + match.index;
-          const start = view.width === 1 ? index : index * view.width + (view.width === 4 ? view.offset : 0) + (view.little ? 0 : view.width - 1);
+          if (view.width !== 4) {
+            if (!inHash) report(path, "PAN", i + 1);
+            continue;
+          }
+          const start = view.offset + index * 4 + (view.little ? 0 : 3);
           const key = `${start}:${value}`;
-          const score = view.width === 4 ? runLength(view.runs, index) : 0;
+          const score = runLength(view.runs, index);
           // Prefer complete offset-0 views unless a longer hex or adjacent run disproves their exemption.
-          const candidate = { start, value, line: i + 1, inHash, bounded, score, hexLength, adjacent, offset: view.offset || 0, aligned: view.width === 4 && view.offset === 0 && bounded };
+          const candidate = { start, value, line: i + 1, inHash, bounded, score, hexLength, adjacent, offset: view.offset, aligned: view.offset === 0 && bounded };
           const previous = matches.get(key);
           if (!previous) matches.set(key, { best: candidate, finding: bounded && !inHash ? candidate : null, aligned: candidate.aligned ? candidate : null, hash: inHash });
           else {
@@ -218,8 +222,8 @@ function check(root, mode, report) {
     }
     const reports = [];
     for (const match of matches.values()) {
-      const override = match.aligned && match.finding && match.finding.score > match.aligned.score && (match.finding.hexLength > match.aligned.hexLength || match.finding.adjacent);
-      const chosen = match.aligned && !override ? match.aligned : match.finding || (!match.hash ? match.best : null);
+      const override = match.aligned?.inHash && match.finding && (match.finding.adjacent && match.finding.score >= match.aligned.score || match.finding.hexLength > match.aligned.hexLength && match.finding.score > match.aligned.score);
+      const chosen = match.aligned?.inHash && !override ? match.aligned : match.finding || match.aligned || (!match.hash ? match.best : null);
       if (chosen && !chosen.inHash) reports.push(chosen);
     }
     for (const match of reports.sort((a, b) => a.line - b.line || a.start - b.start)) report(path, "PAN", match.line);

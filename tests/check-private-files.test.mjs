@@ -264,6 +264,19 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     unstage(root, name);
   }
 
+  const tied = Buffer.concat([Buffer.from([0]), utf32(`${hashPan}G`, false), Buffer.from([0, 0, 0xd8, 0])]);
+  await put(root, "utf32-adjacent-tie.txt", tied);
+  stage(root, "utf32-adjacent-tie.txt");
+  assert.deepEqual(check(root), [1, "utf32-adjacent-tie.txt:1: PAN\n"]);
+  assert.deepEqual(check(root, ["--all"]), [1, "utf32-adjacent-tie.txt:1: PAN\n"]);
+  unstage(root, "utf32-adjacent-tie.txt");
+
+  const line = Buffer.concat([Buffer.from([0]), utf32(`\u090a${unknown} `, false)]);
+  await put(root, "utf32-line.txt", line);
+  stage(root, "utf32-line.txt");
+  assert.deepEqual(check(root), [1, "utf32-line.txt:1: PAN\n"]);
+  unstage(root, "utf32-line.txt");
+
   const competing = Buffer.concat([
     utf32(` ${["ACEDB", "1111", "A"].join("").padEnd(39, "0")}`),
     Buffer.from([0x61, 0, 0, 0x80]),
@@ -287,6 +300,23 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   stage(root, "utf32-mixed.txt");
   assert.deepEqual(check(root), [1, "utf32-mixed.txt:1: PAN\nutf32-mixed.txt:1: PAN\n"]);
   unstage(root, "utf32-mixed.txt");
+});
+
+test("counts dense raw inputs without retaining each occurrence", async () => {
+  const { root } = await checkout();
+  const pan = ["ACEDB", "1111", "A"].join("");
+  const pattern = Buffer.from(`${pan} `);
+  const block = Buffer.alloc(pattern.length * 1024);
+  for (let i = 0; i < block.length; i += pattern.length) pattern.copy(block, i);
+  for (const size of [8 * 1024 * 1024, 32 * 1024 * 1024]) {
+    const data = Buffer.alloc(size);
+    for (let i = 0; i < size; i += block.length) block.copy(data, i, 0, Math.min(block.length, size - i));
+    await put(root, "dense.txt", data);
+    stage(root, "dense.txt");
+    const count = Math.floor((size - pan.length) / pattern.length) + 1;
+    assert.deepEqual(check(root, ["--ci"]), [1, `PDF: 0\nPAN: ${count}\nsymlink: 0\nunreadable: 0\n`]);
+    unstage(root, "dense.txt");
+  }
 });
 
 test("reads the index, including staged files removed from the working copy, and distinguishes staged from all", async () => {
