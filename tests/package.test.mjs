@@ -75,6 +75,7 @@ test("lint catches unobserved assertion promises and recommended JavaScript bugs
   assert.deepEqual(await lint("tests/lint.mjs", `${assertion}await assert.rejects(Promise.resolve());\nconst checked = assert.doesNotReject(Promise.resolve());\nexport { checked };`), []);
   assert.deepEqual(await lint("tests/lint.mjs", `${assertion}export const check = () => assert.rejects(Promise.resolve());`), []);
   assert.deepEqual(await lint("scripts/lint.mjs", "if (true) console.log('bad');"), ["no-constant-condition"]);
+  assert.deepEqual(await lint("tests/browser/harness.ts", "if (true) { void 0; }\ndebugger;"), ["no-constant-condition", "no-debugger"]);
   assert.deepEqual(await lint("src/cas/worker.js", "self.onmessage = () => postMessage({});"), []);
 });
 

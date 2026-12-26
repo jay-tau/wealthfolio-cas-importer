@@ -24,7 +24,7 @@ export default defineConfig([
   },
   {
     files: ["tests/**/*.{ts,tsx}"],
-    extends: [tseslint.configs.recommended],
+    extends: [js.configs.recommended, tseslint.configs.recommended],
     rules: { "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", ignoreRestSiblings: true }] },
   },
   {
