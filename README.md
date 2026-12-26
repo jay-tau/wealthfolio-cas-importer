@@ -1296,6 +1296,8 @@ changes (the default). Local output redacts PAN-shaped text in paths, gives cont
 lists SHA-256 for rejected PDFs; `--ci` prints counts only. Keep real statements outside Git.
 This is not a general PII check: it cannot catch names, folio numbers, amounts, screenshots, or
 other statement formats and cannot find untracked or unstaged data. It does not scan past commits.
+It misses UTF-32 text that does not start on a 4-byte boundary, for example after stray bytes in a
+specially built file.
 CI runs the scanner from the candidate revision; it is not an independent policy service.
 
 ### Checking real statements offline

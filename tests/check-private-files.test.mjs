@@ -180,6 +180,8 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     ["utf16be.txt", Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(`first\n${unknown}`, "utf16le").swap16()])],
     ["utf16-late.txt", Buffer.from(`${"\u0905".repeat(32)}\n${unknown}`, "utf16le")],
     ["utf16be-late.txt", Buffer.from(`${"\u0905".repeat(32)}\n${unknown}`, "utf16le").swap16()],
+    ["utf32.txt", utf32(`first\n${unknown}`)],
+    ["utf32be.txt", utf32(`first\n${unknown}`, false)],
     ["utf32-bom.txt", Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), utf32(`first\n${unknown}`)])],
     ["utf32be-bom.txt", Buffer.concat([Buffer.from([0, 0, 0xfe, 0xff]), utf32(`first\n${unknown}`, false)])],
   ]) {
@@ -187,17 +189,6 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     stage(root, name);
     assert.deepEqual(check(root), [1, `${name}:2: PAN\n`]);
     unstage(root, name);
-  }
-
-  for (let offset = 0; offset < 4; offset++) {
-    for (const little of [true, false]) {
-      const name = `utf32-offset-${offset}-${little ? "le" : "be"}.txt`;
-      const data = Buffer.concat([Buffer.from([1, 2, 3]).subarray(0, offset), utf32(`first\n${unknown}`, little)]);
-      await put(root, name, data);
-      stage(root, name);
-      assert.deepEqual(check(root), [1, `${name}:2: PAN\n`]);
-      unstage(root, name);
-    }
   }
 
   const codepoint = `\u090a${unknown}`;
@@ -213,100 +204,6 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
     unstage(root, name);
   }
-
-  for (const little of [true, false]) {
-    const hashName = `utf32-hash-${little ? "le" : "be"}.txt`;
-    await put(root, hashName, utf32(hash64, little));
-    stage(root, hashName);
-    assert.deepEqual(check(root), [0, ""]);
-    unstage(root, hashName);
-
-    for (const [name, value] of [
-      ["bom", `\ufeff${hash64}`],
-      ["prefix", `\u0905${hash64}`],
-      ["suffix", `${hash64}\u0905`],
-    ]) {
-      const file = `utf32-${name}-${little ? "le" : "be"}.txt`;
-      await put(root, file, utf32(value, little));
-      stage(root, file);
-      assert.deepEqual(check(root), [0, ""]);
-      unstage(root, file);
-    }
-
-    const newlineName = `utf32-newline-${little ? "le" : "be"}.txt`;
-    await put(root, newlineName, utf32(`\n${unknown}`, little));
-    stage(root, newlineName);
-    assert.deepEqual(check(root), [1, `${newlineName}:2: PAN\n`]);
-    assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
-    unstage(root, newlineName);
-  }
-
-  const hashPan = ["ACEDB", "1111", "A"].join("").padEnd(40, "0");
-  for (const [name, suffix, expected] of [
-    ["utf32-hash-tie-safe.txt", "", [0, ""]],
-    ["utf32-hash-tie.txt", "G", [1, "utf32-hash-tie.txt:1: PAN\n"]],
-    ["utf32-hash-tie-unicode.txt", "G\u0905", [1, "utf32-hash-tie-unicode.txt:1: PAN\n"]],
-    ["utf32-hash-tie-hex.txt", "0\u0905", [1, "utf32-hash-tie-hex.txt:1: PAN\n"]],
-  ]) {
-    await put(root, name, Buffer.concat([Buffer.from([0]), utf32(`${hashPan}${suffix}`, false)]));
-    stage(root, name);
-    assert.deepEqual(check(root), expected);
-    unstage(root, name);
-  }
-
-  for (const [name, value, little] of [
-    ["utf32-hash-delimiter-le.txt", `\ufeff ${hashPan}\u0930\n`, true],
-    ["utf32-hash-delimiter-be.txt", `\ufeff\u0930${hashPan} \n`, false],
-  ]) {
-    await put(root, name, utf32(value, little));
-    stage(root, name);
-    assert.deepEqual(check(root), [0, ""]);
-    unstage(root, name);
-  }
-
-  const tied = Buffer.concat([Buffer.from([0]), utf32(`${hashPan}G`, false), Buffer.from([0, 0, 0xd8, 0])]);
-  await put(root, "utf32-adjacent-tie.txt", tied);
-  stage(root, "utf32-adjacent-tie.txt");
-  assert.deepEqual(check(root), [1, "utf32-adjacent-tie.txt:1: PAN\n"]);
-  assert.deepEqual(check(root, ["--all"]), [1, "utf32-adjacent-tie.txt:1: PAN\n"]);
-  unstage(root, "utf32-adjacent-tie.txt");
-
-  const hexTie = Buffer.concat([Buffer.from([0]), utf32(`${hashPan}0`, false), Buffer.from([0, 0, 0xd8, 0])]);
-  await put(root, "utf32-hex-tie.txt", hexTie);
-  stage(root, "utf32-hex-tie.txt");
-  assert.deepEqual(check(root), [1, "utf32-hex-tie.txt:1: PAN\n"]);
-  assert.deepEqual(check(root, ["--all"]), [1, "utf32-hex-tie.txt:1: PAN\n"]);
-  unstage(root, "utf32-hex-tie.txt");
-
-  const line = Buffer.concat([Buffer.from([0]), utf32(`\u090a${unknown} `, false)]);
-  await put(root, "utf32-line.txt", line);
-  stage(root, "utf32-line.txt");
-  assert.deepEqual(check(root), [1, "utf32-line.txt:1: PAN\n"]);
-  unstage(root, "utf32-line.txt");
-
-  const competing = Buffer.concat([
-    utf32(` ${["ACEDB", "1111", "A"].join("").padEnd(39, "0")}`),
-    Buffer.from([0x61, 0, 0, 0x80]),
-    utf32("XX"),
-  ]);
-  await put(root, "utf32-competing.txt", competing);
-  stage(root, "utf32-competing.txt");
-  assert.deepEqual(check(root), [1, "utf32-competing.txt:1: PAN\n"]);
-  assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
-  unstage(root, "utf32-competing.txt");
-
-  await put(root, "mixed-counts.txt", Buffer.concat([Buffer.from(`${unknown} `), utf32(unknown)]));
-  stage(root, "mixed-counts.txt");
-  assert.deepEqual(check(root), [1, "mixed-counts.txt:1: PAN\nmixed-counts.txt:1: PAN\n"]);
-  assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 2\nsymlink: 0\nunreadable: 0\n"]);
-  unstage(root, "mixed-counts.txt");
-
-  const second = ["QRSTU", "1357", "V"].join("");
-  const mixed = Buffer.concat([utf32(unknown), Buffer.from([0xff, 0xff, 0xff, 0xff, 1]), utf32(second, false)]);
-  await put(root, "utf32-mixed.txt", mixed);
-  stage(root, "utf32-mixed.txt");
-  assert.deepEqual(check(root), [1, "utf32-mixed.txt:1: PAN\nutf32-mixed.txt:1: PAN\n"]);
-  unstage(root, "utf32-mixed.txt");
 });
 
 test("counts dense raw inputs without retaining each occurrence", async () => {

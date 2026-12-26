@@ -21,7 +21,7 @@ const MADE_UP_PANS = new Set([
 ]);
 const PAN = /(?=([A-Za-z]{5}[0-9]{4}[A-Za-z]))/g;
 // ponytail: ignore whole hash-sized hex runs in contents, not paths; fixture pins and licenses contain them.
-const HASH = /[0-9a-f]{10,}/gi;
+const HASH = /(?<![A-Za-z0-9])[0-9a-f]{40,}(?![A-Za-z0-9])/gi;
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]);
 const KINDS = ["PDF", "PAN", "symlink", "unreadable"];
 
@@ -69,57 +69,22 @@ function index(data) {
   return files;
 }
 
-function utf32(data, little, offset) {
-  const view = Buffer.alloc(Math.max(0, Math.floor((data.length - offset) / 4)));
-  const runs = [];
-  let start = -1;
+function utf32(data, little) {
+  const view = Buffer.alloc(Math.floor(data.length / 4));
   for (let i = 0; i < view.length; i++) {
-    const at = offset + i * 4;
-    const code = little ? data.readUInt32LE(at) : data.readUInt32BE(at);
-    const valid = code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
-    if (valid) {
-      if (start < 0) start = i;
-      // Only ASCII PANs and line breaks matter; other code points are separators.
-      view[i] = code < 0x80 ? code : 0x20;
-    } else {
-      view[i] = 0xff;
-      if (start >= 0) {
-        runs.push([start, i]);
-        start = -1;
-      }
-    }
+    const code = little ? data.readUInt32LE(i * 4) : data.readUInt32BE(i * 4);
+    // Only ASCII PANs and line breaks matter; other code points are separators.
+    view[i] = code < 0x80 ? code : 0x20;
   }
-  if (start >= 0) runs.push([start, view.length]);
-  return { text: view.toString("latin1"), runs };
+  return view.toString("ascii");
 }
 
-function runLength(runs, index) {
-  let low = 0, high = runs.length;
-  while (low < high) {
-    const mid = (low + high) >> 1;
-    const [start, end] = runs[mid];
-    if (index < start) high = mid;
-    else if (index >= end) low = mid + 1;
-    else return end - start;
-  }
-  return 0;
-}
-
-function* text(data) {
-  yield { text: data.toString("latin1"), width: 1 };
-  if (!data.includes(0)) return;
+function text(data) {
+  const raw = data.toString("utf8");
+  if (!data.includes(0)) return [raw];
   const even = data.length - data.length % 2;
   const bytes = data.subarray(0, even);
-  yield { text: bytes.toString("utf16le"), width: 2, little: true };
-  yield { text: Buffer.from(bytes).swap16().toString("utf16le"), width: 2, little: false };
-  for (let offset = 0; offset < 4; offset++) {
-    yield { ...utf32(data, true, offset), width: 4, offset, little: true };
-    yield { ...utf32(data, false, offset), width: 4, offset, little: false };
-  }
-}
-
-function better(a, b) {
-  return !b || a.score > b.score || a.score === b.score && (a.hexLength > b.hexLength || a.hexLength === b.hexLength && (a.adjacent && !b.adjacent || a.adjacent === b.adjacent && a.offset < b.offset));
+  return [raw, bytes.toString("utf16le"), Buffer.from(bytes).swap16().toString("utf16le"), utf32(data, true), utf32(data, false)];
 }
 
 function safePath(path) {
@@ -176,11 +141,10 @@ function check(root, mode, report) {
     if (pdf && !fixture) report(path, "PDF", undefined, hash);
     // ponytail: pinned fixture bytes are trusted; binary data can accidentally look like a PAN.
     if (path === "pnpm-lock.yaml" || fixture) continue;
-    const matches = new Map();
-    for (const view of text(data)) {
-      const lines = view.text.split("\n");
-      let base = 0;
-      for (const [i, line] of lines.entries()) {
+    const found = new Map();
+    for (const content of text(data)) {
+      const seen = new Map();
+      for (const [i, line] of content.split("\n").entries()) {
         let hashes, hash;
         for (const match of line.matchAll(PAN)) {
           if (!hashes) {
@@ -188,45 +152,19 @@ function check(root, mode, report) {
             hash = hashes.next().value;
           }
           while (hash && hash.index + hash[0].length <= match.index) hash = hashes.next().value;
-          const contained = Boolean(hash && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length);
-          const hexLength = contained ? hash[0].length : 0;
-          const adjacent = contained && (/[A-Za-z0-9]/.test(line[hash.index - 1] || "") || /[A-Za-z0-9]/.test(line[hash.index + hash[0].length] || ""));
-          const left = !contained || hash.index > 0 || i > 0 || view.width !== 4 || !/[A-Za-z0-9]/.test(data.subarray(0, view.offset).toString("latin1"));
-          const end = view.width === 4 ? view.offset + (base + line.length) * 4 : data.length;
-          const right = !contained || hash.index + hash[0].length < line.length || i < lines.length - 1 || view.width !== 4 || end === data.length;
-          const bounded = left && right;
-          const inHash = contained && [40, 64, 128].includes(hexLength) && !adjacent && bounded;
+          if (hash && [40, 64, 128].includes(hash[0].length) && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length) continue;
           const value = match[1].toUpperCase();
           if (MADE_UP_PANS.has(value)) continue;
-          const index = base + match.index;
-          if (view.width !== 4) {
-            if (!inHash) report(path, "PAN", i + 1);
-            continue;
-          }
-          const start = view.offset + index * 4 + (view.little ? 0 : 3);
-          const key = `${start}:${value}`;
-          const score = runLength(view.runs, index);
-          // Prefer complete offset-0 views unless a longer hex or adjacent run disproves their exemption.
-          const candidate = { start, value, line: i + 1, inHash, bounded, score, hexLength, adjacent, offset: view.offset, aligned: view.offset === 0 && bounded };
-          const previous = matches.get(key);
-          if (!previous) matches.set(key, { best: candidate, finding: bounded && !inHash ? candidate : null, aligned: candidate.aligned ? candidate : null, hash: inHash });
-          else {
-            if (better(candidate, previous.best)) previous.best = candidate;
-            if (bounded && !inHash && better(candidate, previous.finding)) previous.finding = candidate;
-            if (candidate.aligned && better(candidate, previous.aligned)) previous.aligned = candidate;
-            previous.hash ||= inHash;
+          const key = `${i + 1}:${value}`;
+          const occurrence = (seen.get(key) || 0) + 1;
+          seen.set(key, occurrence);
+          if (occurrence > (found.get(key) || 0)) {
+            found.set(key, occurrence);
+            report(path, "PAN", i + 1);
           }
         }
-        base += line.length + 1;
       }
     }
-    const reports = [];
-    for (const match of matches.values()) {
-      const override = match.aligned?.inHash && match.finding && match.finding.score >= match.aligned.score && (match.finding.adjacent || match.finding.hexLength > match.aligned.hexLength);
-      const chosen = match.aligned?.inHash && !override ? match.aligned : match.finding || match.aligned || (!match.hash ? match.best : null);
-      if (chosen && !chosen.inHash) reports.push(chosen);
-    }
-    for (const match of reports.sort((a, b) => a.line - b.line || a.start - b.start)) report(path, "PAN", match.line);
   }
 }
 
