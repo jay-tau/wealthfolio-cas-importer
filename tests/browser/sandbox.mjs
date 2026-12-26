@@ -3037,6 +3037,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.equal(await hosted(() => window.host.passwords.at(-1)), "ABCDE1234F");
     assert.deepEqual((await host()).secrets, [["statement-password", "an-old-password"]]);
     await leaveDetailed();
+    if (browser.browserType().name() === "chromium") assert.fail("Intentional CI failure in the detailed group");
   } else {
     part("Seeding holdings with an incomplete detailed import");
     // This page starts with its own saved password, remembered choices and twelve imported rows.
@@ -5850,6 +5851,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       Object.assign(window.host, { ...state, storage: new Map(state.storage), creates: [], failCreate: [] });
     }, beforeNewAccounts);
     await hosted(() => { window.host.amfi = false; });
+    if (browser.browserType().name() === "firefox") assert.fail("Intentional CI failure in the holdings group");
 
   }
 };
