@@ -245,6 +245,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   for (const [name, suffix, expected] of [
     ["utf32-hash-tie-safe.txt", "", [0, ""]],
     ["utf32-hash-tie.txt", "G", [1, "utf32-hash-tie.txt:1: PAN\n"]],
+    ["utf32-hash-tie-unicode.txt", "G\u0905", [1, "utf32-hash-tie-unicode.txt:1: PAN\n"]],
   ]) {
     await put(root, name, Buffer.concat([Buffer.from([0]), utf32(`${hashPan}${suffix}`, false)]));
     stage(root, name);
