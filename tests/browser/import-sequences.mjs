@@ -86,6 +86,10 @@ const bounded = (promise) => {
  * `url`. Returns whether every example passed.
  */
 export async function checkImportSequences({ open, url }) {
+  const examples = Number(process.env.SEQUENCE_EXAMPLES ?? 15);
+  const stepCount = Number(process.env.SEQUENCE_STEPS ?? 6);
+  const { seed, derandomize } = hegel.resolveSettings();
+  console.log(`  import sequences: ${examples} examples, up to ${stepCount} steps, seed ${seed ?? (derandomize ? "derived from the test's identity" : "random")}`);
   const tab = await open();
   tab.setDefaultTimeout(30_000);
   let frame;
@@ -391,10 +395,6 @@ export async function checkImportSequences({ open, url }) {
   };
 
   let passed = true;
-  const examples = Number(process.env.SEQUENCE_EXAMPLES ?? 15);
-  const stepCount = Number(process.env.SEQUENCE_STEPS ?? 6);
-  const { seed, derandomize } = hegel.resolveSettings();
-  console.log(`  import sequences: ${examples} examples, up to ${stepCount} steps, seed ${seed ?? (derandomize ? "derived from the test's identity" : "random")}`);
   const body = async (tc) => {
     try {
       await start();

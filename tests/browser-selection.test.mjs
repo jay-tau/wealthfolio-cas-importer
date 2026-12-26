@@ -61,3 +61,28 @@ test("mutation is scheduled and uploads its report even when a threshold fails",
   assert.match(mutation, /path: reports\/mutation\/mutation\.html/);
   assert.match(config, /thresholds:\s*\{\s*break:\s*Number\(process\.env\.MUTATION_BREAK \|\| \d+\)/);
 });
+
+test("generated browser checks log their seeds before opening a browser", async (t) => {
+  const env = { HEGEL_SEED: "42", SEQUENCE_EXAMPLES: "2", SEQUENCE_STEPS: "3", FUZZ_SEED: "43", FUZZ_CASES: "4",
+    FUZZ_TRIALS: undefined, FUZZ_REPLAY: undefined };
+  const old = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  const logs = [];
+  t.mock.method(console, "log", (line) => logs.push(line));
+  const { checkImportSequences } = await import("./browser/import-sequences.mjs");
+  const { checkParserFuzz } = await import("./browser/parser-fuzz.mjs");
+  const stop = new Error("stop before opening a browser");
+  const open = () => { throw stop; };
+  await assert.rejects(checkImportSequences({ open }), (error) => error === stop);
+  await assert.rejects(checkParserFuzz({ open }), (error) => error === stop);
+  assert.deepEqual(logs, ["  import sequences: 2 examples, up to 3 steps, seed 42", "  parser fuzz: seed 43, case budget 4"]);
+});
