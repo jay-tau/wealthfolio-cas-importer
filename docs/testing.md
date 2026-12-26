@@ -3,7 +3,7 @@
 `pnpm test:coverage` reports Node's test coverage for `src/`. `pnpm test:mutation` changes code in
 `src/cas` and `src/lib` to see whether a test fails. Both checks are opt-in and have no minimum score.
 The [parser fuzz check](#parser-fuzz-check) reads damaged PDFs with the add-on's parser. CI runs it
-in its Chromium job.
+in `browser (sequences-fuzz)`, alongside the import sequences in Chromium.
 
 Use Node 24.23.0 or a newer 24.x release and pnpm 10.5.1 or a newer 10.x release. Run
 `pnpm install` first.
@@ -122,14 +122,17 @@ uploads `mutation.html` as the `mutation-report` artifact.
 
 `tests/browser/parser-fuzz.mjs` gives the add-on's parser damaged copies of two made-up statements:
 `tests/fixtures/made-up-cas.pdf`, read with its password `ABCDE1234F`, and
-`tests/fixtures/made-up-cas-no-password.pdf`, read with an empty password. It runs at the end of
-Chromium's `pnpm test:browser` run, so CI runs it in the `browser (chromium)` job. To run it alone:
+`tests/fixtures/made-up-cas-no-password.pdf`, read with an empty password. A plain
+`pnpm test:browser` runs it after the import sequences in Chromium; CI runs both separately from
+the browser page checks in `browser (sequences-fuzz)`. To run fuzz alone:
 
 ```bash
 pnpm runtime                               # Pyodide and the wheels the parser loads
 pnpm exec playwright-core install chromium
 pnpm test:browser fuzz
 ```
+
+To run both checks as CI does, use `pnpm test:browser sequences fuzz`.
 
 Its page runs the parser in the same sandboxed frame as the other browser checks. It starts one parser,
 with the add-on's Worker running Pyodide from the packaged files, and reads one PDF at a time through

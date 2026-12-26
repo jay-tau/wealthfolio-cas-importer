@@ -1217,15 +1217,17 @@ segment. It also refuses any backslash, which Wealthfolio reads as `/`; the pack
 
 `pnpm test:browser` runs the parser and the import page inside a copy of Wealthfolio's sandbox
 (sandboxed iframe, the add-on content security policy) in Playwright's browsers, against a fake
-host. Name the browsers to run (default `chromium firefox`), and install them first with
+host. With no names, it runs Chromium (including the two checks below), then Firefox; naming a
+browser runs only its page checks. Install them first with
 `pnpm exec playwright-core install chromium firefox`, adding `webkit` to run WebKit. After each
-browser it prints how long each part of the run took. CI runs it as three jobs at the same time, one
-each for Chromium, Firefox and WebKit. A failure in one doesn't stop the others, and CI fails if any
+run it prints how long each part took. CI runs four jobs side by side: `browser (chromium)`,
+`browser (firefox)` and `browser (webkit)` for the page checks, and `browser (sequences-fuzz)` for
+the two checks together in Chromium. A failure in one doesn't stop the others, and CI fails if any
 of them fails.
 
-Chromium's run ends with two more checks. First, `tests/browser/import-sequences.mjs` checks
-detailed and holdings imports of the same made-up fund in orders that [Hegel](https://hegel.dev/)'s
-stateful testing picks, and the fake host after each import. Its statements,
+First, `tests/browser/import-sequences.mjs` checks detailed and holdings imports of the same made-up
+fund in orders that [Hegel](https://hegel.dev/)'s stateful testing picks, and the fake host after
+each import. Its statements,
 `tests/fixtures/made-up-sequence-*.json`, are parsed statements without a PDF, so these imports don't
 start Python. `pnpm test:browser sequences` runs this check alone, in Chromium. It runs 15 examples of
 up to 6 completed steps each, then two fixed sequences that cover both orders of the two imports. For
@@ -1248,16 +1250,17 @@ in `.hegel/` and try them first next time.
 
 Then `tests/browser/parser-fuzz.mjs` gives the add-on's parser damaged copies of two made-up
 statements, cut short or with bytes changed. Each must read as a statement or end in a read error.
-`pnpm test:browser fuzz` runs this check alone, in Chromium.
+`pnpm test:browser fuzz` runs this check alone, in Chromium; `pnpm test:browser sequences fuzz` runs
+both checks as CI does.
 [docs/testing.md](docs/testing.md#parser-fuzz-check) says how to run more cases and replay a failure.
 
 To run CI's `browser` jobs on your own machine with [act](https://github.com/nektos/act), name one
-browser per run. Run the three one after another, each after the last one ends, so that only one
-browser job uses memory at a time:
+matrix entry per run. Run the four one after another, each after the last one ends, so that only one
+job uses memory at a time:
 
 ```bash
-for browser in chromium firefox webkit; do
-  act pull_request -W .github/workflows/ci.yml -j browser --matrix "browser:$browser" || echo "$browser failed"
+for entry in chromium firefox webkit sequences-fuzz; do
+  act pull_request -W .github/workflows/ci.yml -j browser --matrix "browser:$entry" || echo "$entry failed"
 done
 ```
 

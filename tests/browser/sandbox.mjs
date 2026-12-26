@@ -2,9 +2,9 @@
 // Wealthfolio's add-on CSP, starting its classic Worker from a blob URL. Then parses again
 // without the CSP.
 // Usage: pnpm runtime && node tests/browser/sandbox.mjs [chromium] [firefox] [webkit] [sequences] [fuzz]
-// Name the browsers to run (default `chromium firefox`; CI runs `chromium`, `firefox` and `webkit`,
-// each in a job of its own). Chromium's run ends with tests/browser/import-sequences.mjs and then
-// tests/browser/parser-fuzz.mjs, which `sequences` and `fuzz` run on their own, in Chromium.
+// No names runs Chromium (including import sequences and parser fuzz) then Firefox. Naming Chromium
+// runs only its page checks; `sequences` and `fuzz` run those checks on their own, in Chromium.
+// CI runs `chromium`, `firefox` and `webkit` as page checks and `sequences fuzz` in a fourth job.
 // Needs Playwright's browsers (`pnpm exec playwright-core install chromium firefox`, and `webkit`
 // to run WebKit).
 import assert from "node:assert/strict";
@@ -13,8 +13,9 @@ import { readFile } from "node:fs/promises";
 import tailwindcss from "@tailwindcss/vite";
 import { chromium, firefox, webkit } from "playwright-core";
 import { build } from "vite";
+import { browserRuns } from "./selection.mjs";
 
-const browsers = process.argv.length > 2 ? process.argv.slice(2) : ["chromium", "firefox"];
+const browsers = browserRuns(process.argv.slice(2));
 
 // From wealthfolio/wealthfolio apps/frontend/addon-sandbox.html (v3.11.0), with the hash of
 // Wealthfolio's bootstrap script replaced by the hash of this harness.
@@ -51,7 +52,7 @@ const { output } = await build({
 const wealthfolioCss = output.find((file) => file.fileName.endsWith(".css")).source;
 
 const paths = [];
-if (browsers.some((name) => name !== "sequences")) {
+if (browsers.some(({ name }) => name !== "sequences")) {
   const runtime = JSON.parse(await readFile("assets/runtime/files.json", "utf8"));
   paths.push(...["files.json", ...runtime.files, ...runtime.wasmParts, ...runtime.wheels].map((name) => `assets/runtime/${name}`));
 }
@@ -5895,7 +5896,7 @@ const runBrowser = async (browser, engine) => {
     console.log("  FAILED: CSP messages:", violations);
   }
 };
-for (const name of browsers) {
+for (const { name, checks } of browsers) {
   parts = [];
   checkTimes = new Map();
   part("Launching the browser");
@@ -5910,13 +5911,13 @@ for (const name of browsers) {
       await routeSandbox(tab);
       return tab;
     };
-    if (name === "sequences" || name === "chromium") {
+    if (checks.includes("sequences")) {
       part("Import sequences (#388)");
       const { checkImportSequences, sequenceStatements } = await import("./import-sequences.mjs");
       pages.sequences ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), sequenceStatements);
       if (!(await checkImportSequences({ open, url: `${sandboxUrl}sequences` }))) failed = true;
     }
-    if (name === "fuzz" || name === "chromium") {
+    if (checks.includes("fuzz")) {
       part("Parser fuzz (#402)");
       const { checkParserFuzz } = await import("./parser-fuzz.mjs");
       pages.fuzz ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), null, true);
