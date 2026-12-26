@@ -183,6 +183,20 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     assert.deepEqual(check(root), [1, `${name}:2: PAN\n`]);
     unstage(root, name);
   }
+
+  const codepoint = `\u090a${unknown}`;
+  for (const [name, data] of [
+    ["utf16-codepoint.txt", Buffer.from(codepoint, "utf16le")],
+    ["utf16be-codepoint.txt", Buffer.from(codepoint, "utf16le").swap16()],
+    ["utf32-codepoint.txt", utf32(codepoint)],
+    ["utf32be-codepoint.txt", utf32(codepoint, false)],
+  ]) {
+    await put(root, name, data);
+    stage(root, name);
+    assert.deepEqual(check(root), [1, `${name}:1: PAN\n`]);
+    assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 0\nPAN: 1\nsymlink: 0\nunreadable: 0\n"]);
+    unstage(root, name);
+  }
 });
 
 test("reads the index, including staged files removed from the working copy, and distinguishes staged from all", async () => {

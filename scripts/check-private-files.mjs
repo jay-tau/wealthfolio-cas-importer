@@ -69,12 +69,22 @@ function index(data) {
   return files;
 }
 
+function utf32(data, little) {
+  const view = Buffer.alloc(Math.floor(data.length / 4));
+  for (let i = 0; i < view.length; i++) {
+    const code = little ? data.readUInt32LE(i * 4) : data.readUInt32BE(i * 4);
+    // Only ASCII PANs and line breaks matter; other code points are separators.
+    view[i] = code < 0x80 ? code : 0x20;
+  }
+  return view.toString("ascii");
+}
+
 function text(data) {
   const raw = data.toString("utf8");
   if (!data.includes(0)) return [raw];
   const even = data.length - data.length % 2;
   const bytes = data.subarray(0, even);
-  return [raw, bytes.toString("utf16le"), Buffer.from(bytes).swap16().toString("utf16le"), data.toString("latin1").replace(/\0/g, "")];
+  return [raw, bytes.toString("utf16le"), Buffer.from(bytes).swap16().toString("utf16le"), utf32(data, true), utf32(data, false)];
 }
 
 function safePath(path) {
