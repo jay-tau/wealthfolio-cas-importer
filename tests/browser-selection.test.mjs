@@ -4,31 +4,44 @@ import test from "node:test";
 import { browserRuns } from "./browser/selection.mjs";
 
 test("browser arguments select only their own checks; no arguments keep the local extras", () => {
+  const groups = ["detailed", "holdings"];
   assert.deepEqual(browserRuns([]), [
-    { name: "chromium", checks: ["sequences", "fuzz"] },
-    { name: "firefox", checks: [] },
+    { name: "chromium", groups, checks: ["sequences", "fuzz"] },
+    { name: "firefox", groups, checks: [] },
   ]);
   for (const name of ["chromium", "firefox", "webkit"]) {
-    assert.deepEqual(browserRuns([name]), [{ name, checks: [] }]);
+    assert.deepEqual(browserRuns([name]), [{ name, groups, checks: [] }]);
+    for (const group of groups) {
+      assert.deepEqual(browserRuns([`${name}:${group}`]), [{ name, groups: [group], checks: [] }]);
+    }
   }
   assert.deepEqual(browserRuns(["sequences", "fuzz"]), [
-    { name: "sequences", checks: ["sequences"] },
-    { name: "fuzz", checks: ["fuzz"] },
+    { name: "sequences", groups: [], checks: ["sequences"] },
+    { name: "fuzz", groups: [], checks: ["fuzz"] },
   ]);
   assert.deepEqual(browserRuns(["fuzz", "sequences"]), [
-    { name: "fuzz", checks: ["fuzz"] },
-    { name: "sequences", checks: ["sequences"] },
+    { name: "fuzz", groups: [], checks: ["fuzz"] },
+    { name: "sequences", groups: [], checks: ["sequences"] },
   ]);
-  assert.deepEqual(browserRuns(["chromium", "sequences"]), [
-    { name: "chromium", checks: [] },
-    { name: "sequences", checks: ["sequences"] },
+  assert.deepEqual(browserRuns(["chromium:holdings", "sequences"]), [
+    { name: "chromium", groups: ["holdings"], checks: [] },
+    { name: "sequences", groups: [], checks: ["sequences"] },
   ]);
+  for (const arg of ["detailed", "firefox:", "chromium:summary", "webkit:detailed:extra", "fuzz:holdings"]) {
+    assert.throws(() => browserRuns([arg]), /Unknown browser check/);
+  }
 });
 
-test("the browser matrix preserves job names and gives the extras their own command", async () => {
+test("CI runs the groups separately and keeps the two required check names", async () => {
   const workflow = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-  assert.match(workflow, /browser: \[chromium, firefox, webkit, sequences-fuzz\]/);
-  assert.match(workflow, /pnpm test:browser \$\{\{ matrix\.browser == 'sequences-fuzz' && 'sequences fuzz' \|\| matrix\.browser \}\}/);
+  assert.match(workflow, /browser: \[webkit, sequences-fuzz\]/);
+  assert.match(workflow, /matrix\.browser == 'sequences-fuzz' && 'sequences fuzz'/);
+  for (const name of ["chromium", "firefox"]) {
+    assert.ok(workflow.includes(`name: browser (${name})`));
+    assert.ok(workflow.includes(`needs: [${name}-detailed, ${name}-holdings]`));
+    assert.ok(workflow.includes(`BROWSER_CHECKS: ${name}:detailed`));
+    assert.ok(workflow.includes(`BROWSER_CHECKS: ${name}:holdings`));
+  }
 });
 
 test("random jobs use longer cases and a shared seed without changing fixed PR checks", async () => {
