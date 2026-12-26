@@ -1,10 +1,9 @@
 // Checks the parser where it really runs: in a sandbox="allow-scripts" srcdoc iframe with
 // Wealthfolio's add-on CSP, starting its classic Worker from a blob URL. Then parses again
 // without the CSP.
-// Usage: pnpm runtime && node tests/browser/sandbox.mjs [chromium] [firefox] [webkit] [sequences] [fuzz]
-// No names runs Chromium (including import sequences and parser fuzz) then Firefox. Naming Chromium
-// runs only its page checks; `sequences` and `fuzz` run those checks on their own, in Chromium.
-// CI runs `chromium`, `firefox` and `webkit` as page checks and `sequences fuzz` in a fourth job.
+// Usage: pnpm runtime && pnpm test:browser [chromium[:detailed|:holdings]] [firefox] [webkit] [sequences] [fuzz]
+// A browser name runs both page groups unless one is selected. No names runs Chromium (including
+// import sequences and parser fuzz) then Firefox. The extra checks can also be run on their own.
 // Needs Playwright's browsers (`pnpm exec playwright-core install chromium firefox`, and `webkit`
 // to run WebKit).
 import assert from "node:assert/strict";
@@ -226,576 +225,741 @@ const routeSandbox = (tab) => tab.route(`${sandboxUrl}**`, async (route) => {
   if (Object.hasOwn(pages, path)) return route.fulfill({ contentType: "text/html; charset=utf-8", body: pages[path] });
   return route.fulfill({ body: await readFile(path) });
 });
-const runBrowser = async (browser, engine) => {
-  const tab = await browser.newPage();
-  tab.setDefaultTimeout(30_000);
-  await tab.addInitScript(watchInput);
-  const violations = [];
-  const errors = [];
-  tab.on("console", (message) => {
-    if (/Content.Security.Policy|Refused/i.test(message.text())) violations.push(message.text());
-    if (message.type() === "error") errors.push(message.text());
+const runPageChecks = async (tab, frame, browser, group) => {
+  const host = () => tab.frames()[1].evaluate(() => ({ secrets: [...window.host.secrets], storage: [...window.host.storage] }));
+  const pause = (name) => tab.frames()[1].evaluate((name) => { window.host.pause = name; }, name);
+  const waiting = () => tab.frames()[1].waitForFunction(() => window.host.resume);
+  const resume = () => tab.frames()[1].evaluate(() => window.host.resume());
+  const hosted = (fn, arg) => tab.frames()[1].evaluate(fn, arg);
+  // The fake host's accounts. The add-on sees a change on its next read.
+  const accountList = () => tab.frames()[1].evaluate(() => window.host.accounts);
+  const setAccountList = (accounts) => tab.frames()[1].evaluate((accounts) => { window.host.accounts = accounts; }, accounts);
+  // Changes accounts by ID, adding any that isn't listed.
+  const editAccounts = (changes) => tab.frames()[1].evaluate((changes) => {
+    for (const [id, fields] of Object.entries(changes)) {
+      const account = window.host.accounts.find((a) => a.id === id);
+      if (account) Object.assign(account, fields);
+      else window.host.accounts.push({ id, currency: "INR", isActive: true, isArchived: false, ...fields });
+    }
+  }, changes);
+  const remember = frame.getByRole("checkbox", { name: /^Remember this password/ });
+  const readButton = frame.getByRole("button", { name: "Read statement", exact: true });
+  const passwordBox = frame.locator("#cas-password");
+  // Types the password; with one saved, its field shows once a different password is asked for.
+  const usePassword = async (password) => {
+    if (!(await passwordBox.count())) await frame.getByRole("button", { name: "Use a different password" }).click();
+    await passwordBox.fill(password);
+  };
+  // A control pressed with the keyboard that goes away hands the focus to what takes its place. One
+  // that stays while the page is locked gets it back once the page is unlocked.
+  const focused = async (locator, what) => {
+    await locator.waitFor({ state: "attached" });
+    const element = await locator.elementHandle();
+    try {
+      await tab.frames()[1].waitForFunction((element) => document.activeElement === element, element, { timeout: 5_000 });
+    } catch {
+      const active = await tab.frames()[1].evaluate(() =>
+        document.activeElement === document.body ? "<body>" : document.activeElement?.outerHTML.slice(0, 150));
+      assert.fail(`${what}: the focus is on ${active}`);
+    }
+  };
+  // The line under a Save to box's main account choice says `text` (#364). It's in that select's box,
+  // after the select and before the box's other choices and toggles, and only that select reads it,
+  // last, after any note on numbered accounts.
+  const rememberedNote = timed("rememberedNote", async (select, text) => {
+    await select.waitFor();
+    const found = await select.evaluate((select) => {
+      const note = document.getElementById(select.getAttribute("aria-describedby")?.split(" ").at(-1) ?? "");
+      if (!note) return null;
+      const box = select.closest(".rounded-lg.border");
+      const follows = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return {
+        text: note.textContent,
+        visible: note.checkVisibility({ visibilityProperty: true }),
+        inBox: box.contains(note),
+        afterSelect: follows(select, note),
+        beforeOthers: [...box.querySelectorAll('[data-slot="select-trigger"], [aria-expanded]')].filter((e) => e !== select).every((e) => follows(note, e)),
+        readBy: [...document.querySelectorAll("[aria-describedby]")]
+          .filter((e) => e.getAttribute("aria-describedby").split(" ").includes(note.id))
+          .map((e) => e === select),
+      };
+    });
+    assert.deepEqual(found, { text, visible: true, inBox: true, afterSelect: true, beforeOthers: true, readBy: [true] });
   });
-  await routeSandbox(tab);
-  try {
-    part("The parser's first checks");
-    await tab.goto(sandboxUrl);
-    await tab.waitForFunction(() => window.result, null, { timeout: 180_000 });
-    const { data, ...result } = await tab.evaluate(() => window.result);
-    console.log(engine, result);
-    assert.equal(result.wrongPassword, "password");
-    assert.deepEqual(data, expected);
-    // The add-on's frame. Its document stays until the run without the CSP. Locators from
-    // tab.frameLocator("iframe") look for the iframe again on every call, which took about 115 ms a call in
-    // Chromium and 60 ms in Firefox, against under 2 ms from the frame itself (#346).
-    const frame = tab.frames()[1];
-    // Sent ahead of the part's own calls to the frame, so a write lands after its part is named.
-    namePart = (name) => void frame?.evaluate((name) => { window.host.scenario = name; }, name).catch(() => {});
-    namePart(parts.at(-1)[0]);
-    const host = () => tab.frames()[1].evaluate(() => ({ secrets: [...window.host.secrets], storage: [...window.host.storage] }));
-    const pause = (name) => tab.frames()[1].evaluate((name) => { window.host.pause = name; }, name);
-    const waiting = () => tab.frames()[1].waitForFunction(() => window.host.resume);
-    const resume = () => tab.frames()[1].evaluate(() => window.host.resume());
-    const hosted = (fn, arg) => tab.frames()[1].evaluate(fn, arg);
-    // The fake host's accounts. The add-on sees a change on its next read.
-    const accountList = () => tab.frames()[1].evaluate(() => window.host.accounts);
-    const setAccountList = (accounts) => tab.frames()[1].evaluate((accounts) => { window.host.accounts = accounts; }, accounts);
-    // Changes accounts by ID, adding any that isn't listed.
-    const editAccounts = (changes) => tab.frames()[1].evaluate((changes) => {
-      for (const [id, fields] of Object.entries(changes)) {
-        const account = window.host.accounts.find((a) => a.id === id);
-        if (account) Object.assign(account, fields);
-        else window.host.accounts.push({ id, currency: "INR", isActive: true, isArchived: false, ...fields });
+  // The texts a select's description reads, in order (#412).
+  const descriptionOf = (select) => select.evaluate((trigger) => {
+    const choice = trigger.parentElement.parentElement;
+    return (trigger.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => {
+      const line = document.getElementById(id);
+      if (!line) throw new Error(`No description element with id ${id}`);
+      if (/^(Chosen before|This is also the account for the funds)/.test(line.textContent) && line.parentElement !== choice) {
+        throw new Error(`Description ${id} belongs to another account choice`);
       }
-    }, changes);
-    const remember = frame.getByRole("checkbox", { name: /^Remember this password/ });
-    const readButton = frame.getByRole("button", { name: "Read statement", exact: true });
-    const passwordBox = frame.locator("#cas-password");
-    // Types the password; with one saved, its field shows once a different password is asked for.
-    const usePassword = async (password) => {
-      if (!(await passwordBox.count())) await frame.getByRole("button", { name: "Use a different password" }).click();
-      await passwordBox.fill(password);
-    };
-    // A control pressed with the keyboard that goes away hands the focus to what takes its place. One
-    // that stays while the page is locked gets it back once the page is unlocked.
-    const focused = async (locator, what) => {
-      await locator.waitFor({ state: "attached" });
-      const element = await locator.elementHandle();
-      try {
-        await tab.frames()[1].waitForFunction((element) => document.activeElement === element, element, { timeout: 5_000 });
-      } catch {
-        const active = await tab.frames()[1].evaluate(() =>
-          document.activeElement === document.body ? "<body>" : document.activeElement?.outerHTML.slice(0, 150));
-        assert.fail(`${what}: the focus is on ${active}`);
-      }
-    };
-    // The line under a Save to box's main account choice says `text` (#364). It's in that select's box,
-    // after the select and before the box's other choices and toggles, and only that select reads it,
-    // last, after any note on numbered accounts.
-    const rememberedNote = timed("rememberedNote", async (select, text) => {
-      await select.waitFor();
-      const found = await select.evaluate((select) => {
-        const note = document.getElementById(select.getAttribute("aria-describedby")?.split(" ").at(-1) ?? "");
-        if (!note) return null;
-        const box = select.closest(".rounded-lg.border");
-        const follows = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-        return {
-          text: note.textContent,
-          visible: note.checkVisibility({ visibilityProperty: true }),
-          inBox: box.contains(note),
-          afterSelect: follows(select, note),
-          beforeOthers: [...box.querySelectorAll('[data-slot="select-trigger"], [aria-expanded]')].filter((e) => e !== select).every((e) => follows(note, e)),
-          readBy: [...document.querySelectorAll("[aria-describedby]")]
-            .filter((e) => e.getAttribute("aria-describedby").split(" ").includes(note.id))
-            .map((e) => e === select),
-        };
-      });
-      assert.deepEqual(found, { text, visible: true, inBox: true, afterSelect: true, beforeOthers: true, readBy: [true] });
+      return line.textContent;
     });
-    // The texts a select's description reads, in order (#412).
-    const descriptionOf = (select) => select.evaluate((trigger) => {
-      const choice = trigger.parentElement.parentElement;
-      return (trigger.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => {
-        const line = document.getElementById(id);
-        if (!line) throw new Error(`No description element with id ${id}`);
-        if (/^(Chosen before|This is also the account for the funds)/.test(line.textContent) && line.parentElement !== choice) {
-          throw new Error(`Description ${id} belongs to another account choice`);
+  });
+  // A clipped parent can hide overflow without changing the document's scroll width.
+  const textFits = timed("textFits", async (locator, what) => {
+    const { width, rects } = await locator.evaluate((element) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const rects = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        // Wealthfolio's Select needs its host CSS, which this harness does not load.
+        if (node.parentElement.closest('[data-slot="select-trigger"]')) continue;
+        // A range's rects ignore the clipping on sr-only status text.
+        if (node.parentElement.closest("[role=status].sr-only")) continue;
+        if (!node.nodeValue.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        rects.push(...[...range.getClientRects()].map((r) => ({ text: node.nodeValue, left: r.left, right: r.right })));
+      }
+      return { width: document.documentElement.clientWidth, rects };
+    });
+    assert.ok(rects.length, `${what}: text is rendered`);
+    const outside = rects.filter((r) => r.left < -1 || r.right > width + 1);
+    assert.deepEqual(outside, [], `${what}: text stays inside ${width} px`);
+  });
+  const reviewFits = timed("reviewFits", async (what) => {
+    const review = frame.locator("fieldset").first();
+    await textFits(review, what);
+    const { width, outside } = await review.evaluate((element) => {
+      const width = document.documentElement.clientWidth;
+      const outside = [element, ...element.querySelectorAll("*")]
+        .filter((child) => !child.closest('[data-slot="select-trigger"]'))
+        .flatMap((child) => [...child.getClientRects()].map((r) => ({ tag: child.tagName, left: r.left, right: r.right })))
+        .filter((r) => r.left < -1 || r.right > width + 1);
+      return { width, outside };
+    });
+    assert.deepEqual(outside, [], `${what}: add-on elements stay inside ${width} px`);
+  });
+  // Up to 1,024 px wide, Wealthfolio's CSS makes every .flex and .grid scroll up and down when something
+  // in it, such as a checkbox's touch area, reaches past its top or bottom. With that CSS loaded for
+  // this check alone, at 1,024 px and at a phone's 360 by default, nothing scrolls but what's meant
+  // to: a box with an overflow class of its own. The frame then gets its size back.
+  const scrollsOnlyWhereMeant = timed("scrollsOnlyWhereMeant", async (what, widths = [1024, 360]) => {
+    const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
+    try {
+      for (const width of widths) {
+        await tab.evaluate((width) => {
+          Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+        }, width);
+        const scrolling = await tab.frames()[1].evaluate(async (css) => {
+          const sheet = document.createElement("style");
+          sheet.textContent = css;
+          document.head.append(sheet);
+          try {
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return [...document.body.querySelectorAll("*")].flatMap((element) => {
+              if (/(^|[\s:])overflow(-[xy])?-(auto|scroll)(\s|$)/.test(element.getAttribute("class") ?? "")) return [];
+              const style = getComputedStyle(element);
+              // Firefox counts each line's glyphs, which this page's fallback fonts can make taller than
+              // the line, so a box's text alone can reach a pixel past it. Only more than that counts.
+              const scrolls = [
+                /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth + 1 ? "sideways" : "",
+                /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1 ? "up and down" : "",
+              ].filter(Boolean);
+              if (!scrolls.length) return [];
+              const text = element.textContent.replace(/\s+/g, " ").trim().slice(0, 60);
+              return [`<${element.localName} class="${element.getAttribute("class")}"> ${scrolls.join(", ")}: ` +
+                `${element.scrollWidth}x${element.scrollHeight} in ${element.clientWidth}x${element.clientHeight} "${text}"`];
+            });
+          } finally {
+            sheet.remove();
+          }
+        }, wealthfolioCss);
+        assert.deepEqual(scrolling, [], `${what} at ${width} px: nothing scrolls but what's meant to`);
+      }
+    } finally {
+      await tab.evaluate((style) => {
+        const frame = document.querySelector("iframe");
+        if (style === null) frame.removeAttribute("style");
+        else frame.setAttribute("style", style);
+      }, before);
+      await tab.frames()[1].evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+  });
+  // Below 1,024 px Wealthfolio's Button is at least 44 px tall, link-styled ones too. With its CSS loaded
+  // for this check alone, at a phone's 360 px, where the ready lists are stacked, and at 800 px by default,
+  // each link-styled button showing in a line of text is no taller than its lines of text, so it keeps
+  // the line's height (#250); one on its own line or among buttons (`ALONE`) keeps the 44 px. With a
+  // touch screen's pointer, in Chromium, whose pointer can change in an open page, every one keeps them.
+  // `includes`: links that must be among those measured at some width, by their text. Then the frame gets
+  // its size back.
+  const ALONE = /^(Use another file|Details( · \d+ warnings?)?|Hide details|See every transaction|See the holdings in .+ after saving|Save part of it to another account|Why\?|Why am I asked\?|Show this statement's holdings|Use your saved password|Forget saved password)$/;
+  const linksKeepTheirLine = timed("linksKeepTheirLine", async (what, includes, widths = [360, 800]) => {
+    const inFrame = tab.frames()[1];
+    const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
+    const touch = browser.browserType().name() === "chromium" ? await tab.context().newCDPSession(tab) : null;
+    const measured = new Set();
+    try {
+      await inFrame.evaluate((css) => {
+        const sheet = document.createElement("style");
+        sheet.id = "links-css";
+        sheet.textContent = css;
+        document.head.append(sheet);
+      }, wealthfolioCss);
+      for (const width of widths) {
+        await tab.evaluate((width) => {
+          Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+        }, width);
+        for (const coarse of touch ? [false, true] : [false]) {
+          await touch?.send("Emulation.setTouchEmulationEnabled", { enabled: coarse });
+          const links = await inFrame.evaluate(async () => {
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            // Wealthfolio's buttons transition everything over 200 ms, their sizes too: measure where they end.
+            for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
+            return [...document.querySelectorAll('button[data-variant="link"]')].filter((link) => link.getClientRects().length).map((link) => {
+              const range = document.createRange();
+              range.selectNodeContents(link);
+              const tops = [];
+              for (const { top, height } of range.getClientRects()) if (height && !tops.some((t) => Math.abs(t - top) < 3)) tops.push(top);
+              return {
+                name: link.textContent.replace(/\s+/g, " ").trim(),
+                height: link.getBoundingClientRect().height,
+                lines: tops.length,
+                line: parseFloat(getComputedStyle(link).lineHeight),
+                coarse: matchMedia("(pointer: coarse)").matches,
+              };
+            });
+          });
+          assert.ok(links.length, `${what} at ${width} px: link-styled buttons show`);
+          for (const link of links) {
+            const where = `${what} at ${width} px${coarse ? " on a touch screen" : ""}: ${link.name}`;
+            assert.equal(link.coarse, coarse, `${where}: pointer: coarse matches only on the touch screen`);
+            if (coarse || ALONE.test(link.name)) assert.ok(link.height >= 43.5, `${where} is ${link.height} px tall, not Wealthfolio's 44`);
+            else assert.ok(link.height <= link.lines * link.line + 1, `${where} is ${link.height} px tall for ${link.lines} lines of ${link.line} px`);
+          }
+          for (const link of links) measured.add(link.name);
         }
-        return line.textContent;
-      });
-    });
-    // A clipped parent can hide overflow without changing the document's scroll width.
-    const textFits = timed("textFits", async (locator, what) => {
-      const { width, rects } = await locator.evaluate((element) => {
-        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-        const rects = [];
+      }
+      for (const name of includes) assert.ok(measured.has(name), `${what}: ${name} is measured, among ${[...measured].join(", ")}`);
+    } finally {
+      await touch?.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await touch?.detach();
+      await inFrame.evaluate(() => document.getElementById("links-css")?.remove());
+      await tab.evaluate((style) => {
+        const frame = document.querySelector("iframe");
+        if (style === null) frame.removeAttribute("style");
+        else frame.setAttribute("style", style);
+      }, before);
+      await inFrame.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+  });
+  // Below Tailwind's `sm` width the bar keeps its brief line and its buttons, with Details at the end of
+  // their row saying how many warnings it folds, and folds the rest (#238). Details unfolds it above
+  // the buttons and Hide details folds it again, the focus staying on the toggle; the frame's scroll
+  // padding follows the bar's height each way (WCAG 2.4.11). The frame is left at `width`, 900 px tall.
+  const narrowBar = timed("narrowBar", async (bar, button, { width, brief, folded, warnings }) => {
+    await tab.setViewportSize({ width: 1280, height: 1000 });
+    await tab.evaluate((width) => {
+      Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+    }, width);
+    const summary = bar.locator("[id$='-summary']");
+    const show = bar.getByRole("button", { name: /^Details( · \d+ warnings?)?$/ });
+    const hide = bar.getByRole("button", { name: "Hide details", exact: true });
+    await show.waitFor();
+    assert.match((await summary.innerText()).trim(), brief, `${width} px: the brief line`);
+    assert.equal(await show.getAttribute("aria-expanded"), "false");
+    // `warnings`: how many warnings Details says it folds, if any.
+    const label = (await show.textContent()).replace(/\s+/g, " ").trim();
+    if (warnings) assert.match(label, new RegExp(`^Details · ${warnings.source ?? warnings}$`));
+    else assert.equal(label, "Details");
+    assert.ok(await button.isVisible(), `${width} px: the main button stays`);
+    const hidden = async (state) => {
+      for (const line of folded) assert.equal(await bar.getByText(line, { exact: true }).isVisible(), !state, `${line}: ${state ? "folded" : "shown"}`);
+    };
+    await hidden(true);
+    const height = () => bar.evaluate((b) => b.getBoundingClientRect().height);
+    // Folded, the bar shows only its brief and its buttons, and is no taller than they are with
+    // the bar's spacing (`slack`): the folded lines take no room.
+    const folds = async (what, slack = 40) => {
+      const { stray, parts } = await bar.evaluate((b) => {
+        const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+        const stray = [];
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          // Wealthfolio's Select needs its host CSS, which this harness does not load.
-          if (node.parentElement.closest('[data-slot="select-trigger"]')) continue;
-          // A range's rects ignore the clipping on sr-only status text.
-          if (node.parentElement.closest("[role=status].sr-only")) continue;
-          if (!node.nodeValue.trim()) continue;
           const range = document.createRange();
           range.selectNodeContents(node);
-          rects.push(...[...range.getClientRects()].map((r) => ({ text: node.nodeValue, left: r.left, right: r.right })));
+          if (!node.nodeValue.trim() || !range.getClientRects().length) continue;
+          if (!node.parentElement.closest("[id$='-summary'], button")) stray.push(node.nodeValue);
         }
-        return { width: document.documentElement.clientWidth, rects };
+        // The bar's last child: its buttons' row.
+        const row = b.lastElementChild;
+        const parts = b.querySelector("[id$='-summary']").getBoundingClientRect().height + row.getBoundingClientRect().height;
+        return { stray, parts };
       });
-      assert.ok(rects.length, `${what}: text is rendered`);
-      const outside = rects.filter((r) => r.left < -1 || r.right > width + 1);
-      assert.deepEqual(outside, [], `${what}: text stays inside ${width} px`);
-    });
-    const reviewFits = timed("reviewFits", async (what) => {
-      const review = frame.locator("fieldset").first();
-      await textFits(review, what);
-      const { width, outside } = await review.evaluate((element) => {
-        const width = document.documentElement.clientWidth;
-        const outside = [element, ...element.querySelectorAll("*")]
-          .filter((child) => !child.closest('[data-slot="select-trigger"]'))
-          .flatMap((child) => [...child.getClientRects()].map((r) => ({ tag: child.tagName, left: r.left, right: r.right })))
-          .filter((r) => r.left < -1 || r.right > width + 1);
-        return { width, outside };
-      });
-      assert.deepEqual(outside, [], `${what}: add-on elements stay inside ${width} px`);
-    });
-    // Up to 1,024 px wide, Wealthfolio's CSS makes every .flex and .grid scroll up and down when something
-    // in it, such as a checkbox's touch area, reaches past its top or bottom. With that CSS loaded for
-    // this check alone, at 1,024 px and at a phone's 360 by default, nothing scrolls but what's meant
-    // to: a box with an overflow class of its own. The frame then gets its size back.
-    const scrollsOnlyWhereMeant = timed("scrollsOnlyWhereMeant", async (what, widths = [1024, 360]) => {
-      const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
+      assert.deepEqual(stray, [], `${what}: only the brief and the buttons show`);
+      assert.ok((await height()) <= parts + slack, `${what}: ${await height()} px for ${parts} px of brief and buttons`);
+    };
+    await folds(`${width} px, folded`);
+    const padded = async (what) => {
       try {
-        for (const width of widths) {
-          await tab.evaluate((width) => {
-            Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
-          }, width);
-          const scrolling = await tab.frames()[1].evaluate(async (css) => {
-            const sheet = document.createElement("style");
-            sheet.textContent = css;
-            document.head.append(sheet);
-            try {
-              await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-              return [...document.body.querySelectorAll("*")].flatMap((element) => {
-                if (/(^|[\s:])overflow(-[xy])?-(auto|scroll)(\s|$)/.test(element.getAttribute("class") ?? "")) return [];
-                const style = getComputedStyle(element);
-                // Firefox counts each line's glyphs, which this page's fallback fonts can make taller than
-                // the line, so a box's text alone can reach a pixel past it. Only more than that counts.
-                const scrolls = [
-                  /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth + 1 ? "sideways" : "",
-                  /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1 ? "up and down" : "",
-                ].filter(Boolean);
-                if (!scrolls.length) return [];
-                const text = element.textContent.replace(/\s+/g, " ").trim().slice(0, 60);
-                return [`<${element.localName} class="${element.getAttribute("class")}"> ${scrolls.join(", ")}: ` +
-                  `${element.scrollWidth}x${element.scrollHeight} in ${element.clientWidth}x${element.clientHeight} "${text}"`];
-              });
-            } finally {
-              sheet.remove();
-            }
-          }, wealthfolioCss);
-          assert.deepEqual(scrolling, [], `${what} at ${width} px: nothing scrolls but what's meant to`);
-        }
-      } finally {
-        await tab.evaluate((style) => {
-          const frame = document.querySelector("iframe");
-          if (style === null) frame.removeAttribute("style");
-          else frame.setAttribute("style", style);
-        }, before);
-        await tab.frames()[1].evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await tab.frames()[1].waitForFunction((b) =>
+          document.documentElement.style.scrollPaddingBottom === `${Math.ceil(b.getBoundingClientRect().height) + 8}px`,
+        await bar.elementHandle(), { timeout: 5_000 });
+      } catch {
+        assert.fail(`${what}: the scroll padding is the bar's height, ${await height()} px, and 8`);
       }
-    });
-    // Below 1,024 px Wealthfolio's Button is at least 44 px tall, link-styled ones too. With its CSS loaded
-    // for this check alone, at a phone's 360 px, where the ready lists are stacked, and at 800 px by default,
-    // each link-styled button showing in a line of text is no taller than its lines of text, so it keeps
-    // the line's height (#250); one on its own line or among buttons (`ALONE`) keeps the 44 px. With a
-    // touch screen's pointer, in Chromium, whose pointer can change in an open page, every one keeps them.
-    // `includes`: links that must be among those measured at some width, by their text. Then the frame gets
-    // its size back.
-    const ALONE = /^(Use another file|Details( · \d+ warnings?)?|Hide details|See every transaction|See the holdings in .+ after saving|Save part of it to another account|Why\?|Why am I asked\?|Show this statement's holdings|Use your saved password|Forget saved password)$/;
-    const linksKeepTheirLine = timed("linksKeepTheirLine", async (what, includes, widths = [360, 800]) => {
-      const inFrame = tab.frames()[1];
-      const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
-      const touch = browser.browserType().name() === "chromium" ? await tab.context().newCDPSession(tab) : null;
-      const measured = new Set();
-      try {
-        await inFrame.evaluate((css) => {
-          const sheet = document.createElement("style");
-          sheet.id = "links-css";
-          sheet.textContent = css;
-          document.head.append(sheet);
-        }, wealthfolioCss);
-        for (const width of widths) {
-          await tab.evaluate((width) => {
-            Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
-          }, width);
-          for (const coarse of touch ? [false, true] : [false]) {
-            await touch?.send("Emulation.setTouchEmulationEnabled", { enabled: coarse });
-            const links = await inFrame.evaluate(async () => {
-              await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-              // Wealthfolio's buttons transition everything over 200 ms, their sizes too: measure where they end.
-              for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
-              return [...document.querySelectorAll('button[data-variant="link"]')].filter((link) => link.getClientRects().length).map((link) => {
-                const range = document.createRange();
-                range.selectNodeContents(link);
-                const tops = [];
-                for (const { top, height } of range.getClientRects()) if (height && !tops.some((t) => Math.abs(t - top) < 3)) tops.push(top);
-                return {
-                  name: link.textContent.replace(/\s+/g, " ").trim(),
-                  height: link.getBoundingClientRect().height,
-                  lines: tops.length,
-                  line: parseFloat(getComputedStyle(link).lineHeight),
-                  coarse: matchMedia("(pointer: coarse)").matches,
-                };
-              });
-            });
-            assert.ok(links.length, `${what} at ${width} px: link-styled buttons show`);
-            for (const link of links) {
-              const where = `${what} at ${width} px${coarse ? " on a touch screen" : ""}: ${link.name}`;
-              assert.equal(link.coarse, coarse, `${where}: pointer: coarse matches only on the touch screen`);
-              if (coarse || ALONE.test(link.name)) assert.ok(link.height >= 43.5, `${where} is ${link.height} px tall, not Wealthfolio's 44`);
-              else assert.ok(link.height <= link.lines * link.line + 1, `${where} is ${link.height} px tall for ${link.lines} lines of ${link.line} px`);
-            }
-            for (const link of links) measured.add(link.name);
-          }
-        }
-        for (const name of includes) assert.ok(measured.has(name), `${what}: ${name} is measured, among ${[...measured].join(", ")}`);
-      } finally {
-        await touch?.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-        await touch?.detach();
-        await inFrame.evaluate(() => document.getElementById("links-css")?.remove());
-        await tab.evaluate((style) => {
-          const frame = document.querySelector("iframe");
-          if (style === null) frame.removeAttribute("style");
-          else frame.setAttribute("style", style);
-        }, before);
-        await inFrame.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      }
-    });
-    // Below Tailwind's `sm` width the bar keeps its brief line and its buttons, with Details at the end of
-    // their row saying how many warnings it folds, and folds the rest (#238). Details unfolds it above
-    // the buttons and Hide details folds it again, the focus staying on the toggle; the frame's scroll
-    // padding follows the bar's height each way (WCAG 2.4.11). The frame is left at `width`, 900 px tall.
-    const narrowBar = timed("narrowBar", async (bar, button, { width, brief, folded, warnings }) => {
-      await tab.setViewportSize({ width: 1280, height: 1000 });
-      await tab.evaluate((width) => {
-        Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
-      }, width);
-      const summary = bar.locator("[id$='-summary']");
-      const show = bar.getByRole("button", { name: /^Details( · \d+ warnings?)?$/ });
-      const hide = bar.getByRole("button", { name: "Hide details", exact: true });
-      await show.waitFor();
-      assert.match((await summary.innerText()).trim(), brief, `${width} px: the brief line`);
-      assert.equal(await show.getAttribute("aria-expanded"), "false");
-      // `warnings`: how many warnings Details says it folds, if any.
-      const label = (await show.textContent()).replace(/\s+/g, " ").trim();
-      if (warnings) assert.match(label, new RegExp(`^Details · ${warnings.source ?? warnings}$`));
-      else assert.equal(label, "Details");
-      assert.ok(await button.isVisible(), `${width} px: the main button stays`);
-      const hidden = async (state) => {
-        for (const line of folded) assert.equal(await bar.getByText(line, { exact: true }).isVisible(), !state, `${line}: ${state ? "folded" : "shown"}`);
-      };
-      await hidden(true);
-      const height = () => bar.evaluate((b) => b.getBoundingClientRect().height);
-      // Folded, the bar shows only its brief and its buttons, and is no taller than they are with
-      // the bar's spacing (`slack`): the folded lines take no room.
-      const folds = async (what, slack = 40) => {
-        const { stray, parts } = await bar.evaluate((b) => {
-          const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
-          const stray = [];
-          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-            const range = document.createRange();
-            range.selectNodeContents(node);
-            if (!node.nodeValue.trim() || !range.getClientRects().length) continue;
-            if (!node.parentElement.closest("[id$='-summary'], button")) stray.push(node.nodeValue);
-          }
-          // The bar's last child: its buttons' row.
-          const row = b.lastElementChild;
-          const parts = b.querySelector("[id$='-summary']").getBoundingClientRect().height + row.getBoundingClientRect().height;
-          return { stray, parts };
-        });
-        assert.deepEqual(stray, [], `${what}: only the brief and the buttons show`);
-        assert.ok((await height()) <= parts + slack, `${what}: ${await height()} px for ${parts} px of brief and buttons`);
-      };
-      await folds(`${width} px, folded`);
-      const padded = async (what) => {
-        try {
-          await tab.frames()[1].waitForFunction((b) =>
-            document.documentElement.style.scrollPaddingBottom === `${Math.ceil(b.getBoundingClientRect().height) + 8}px`,
-          await bar.elementHandle(), { timeout: 5_000 });
-        } catch {
-          assert.fail(`${what}: the scroll padding is the bar's height, ${await height()} px, and 8`);
-        }
-      };
-      await padded(`${width} px, folded`);
-      const closed = await height();
+    };
+    await padded(`${width} px, folded`);
+    const closed = await height();
+    await show.press("Enter");
+    await focused(hide, `${width} px: Details`);
+    assert.equal(await hide.getAttribute("aria-expanded"), "true");
+    await hidden(false);
+    assert.match((await summary.innerText()).trim(), brief, `${width} px: the brief stays`);
+    const open = await height();
+    assert.ok(open > closed, `${width} px: open ${open} > closed ${closed}`);
+    await padded(`${width} px, open`);
+    await textFits(bar, `the open bar at ${width} px`);
+    await hide.press("Enter");
+    await focused(show, `${width} px: Hide details`);
+    await hidden(true);
+    await folds(`${width} px, folded again`);
+    assert.equal(await height(), closed);
+    await padded(`${width} px, folded again`);
+    // With Wealthfolio's CSS (close enough: wealthfolio.css), folded, the bar is its brief and its
+    // buttons' row, 44 px tall from Wealthfolio's touch targets, with its 8 px of padding above and
+    // below, the 8 px between them and its 1 px border. Opened in a frame 300 px tall, its details
+    // fit between the page's sticky header and the buttons: the brief below the header, the buttons
+    // inside the frame.
+    try {
+      await tab.frames()[1].evaluate((css) => {
+        const sheet = document.createElement("style");
+        sheet.id = "narrow-bar-css";
+        sheet.textContent = css;
+        document.head.append(sheet);
+      }, wealthfolioCss);
+      await bar.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await folds(`${width} px with Wealthfolio's CSS`, 26);
+      await tab.evaluate(() => { document.querySelector("iframe").style.height = "300px"; });
       await show.press("Enter");
-      await focused(hide, `${width} px: Details`);
-      assert.equal(await hide.getAttribute("aria-expanded"), "true");
-      await hidden(false);
-      assert.match((await summary.innerText()).trim(), brief, `${width} px: the brief stays`);
-      const open = await height();
-      assert.ok(open > closed, `${width} px: open ${open} > closed ${closed}`);
-      await padded(`${width} px, open`);
-      await textFits(bar, `the open bar at ${width} px`);
-      await hide.press("Enter");
-      await focused(show, `${width} px: Hide details`);
-      await hidden(true);
-      await folds(`${width} px, folded again`);
-      assert.equal(await height(), closed);
-      await padded(`${width} px, folded again`);
-      // With Wealthfolio's CSS (close enough: wealthfolio.css), folded, the bar is its brief and its
-      // buttons' row, 44 px tall from Wealthfolio's touch targets, with its 8 px of padding above and
-      // below, the 8 px between them and its 1 px border. Opened in a frame 300 px tall, its details
-      // fit between the page's sticky header and the buttons: the brief below the header, the buttons
-      // inside the frame.
-      try {
-        await tab.frames()[1].evaluate((css) => {
-          const sheet = document.createElement("style");
-          sheet.id = "narrow-bar-css";
-          sheet.textContent = css;
-          document.head.append(sheet);
-        }, wealthfolioCss);
-        await bar.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        await folds(`${width} px with Wealthfolio's CSS`, 26);
-        await tab.evaluate(() => { document.querySelector("iframe").style.height = "300px"; });
-        await show.press("Enter");
-        await hide.waitFor();
-        const place = () => bar.evaluate((b) => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
-          const header = document.querySelector("header");
-          const brief = b.querySelector("[id$='-summary']").getBoundingClientRect();
-          const details = b.querySelector("[id$='-details']");
-          const box = details.getBoundingClientRect();
-          const style = getComputedStyle(details);
-          resolve({
-            header: header && getComputedStyle(header).position === "sticky" ? header.getBoundingClientRect().bottom : 0,
-            brief: brief.top,
-            buttons: b.lastElementChild.getBoundingClientRect().bottom,
-            frame: innerHeight,
-            details: [box.left + parseFloat(style.paddingLeft) - brief.left, box.right - parseFloat(style.paddingRight) - brief.right],
-          });
-        }))));
-        const at = await place();
-        assert.ok(at.brief >= at.header - 1 && at.buttons <= at.frame + 1,
-          `${width} by 300 px, opened: ${JSON.stringify(at)}: the brief below the header, the buttons in the frame`);
-        assert.ok(at.details.every((edge) => Math.abs(edge) <= 1),
-          `${width} px: Details' padding leaves its lines aligned with the brief and just as wide`);
-        await hide.press("Enter");
-        await show.waitFor();
-      } finally {
-        await tab.evaluate(() => { document.querySelector("iframe").style.height = "900px"; });
-        await tab.frames()[1].evaluate(() => document.getElementById("narrow-bar-css")?.remove());
-        await bar.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      }
-    });
-    // The same rule cuts what reaches past a .flex's or .grid's sides, and past its top and bottom where
-    // it scrolls: a control's focus ring, 4 px outside it, and a checkbox's or radio's touch area, with
-    // negative insets of 12 px sideways and 8 px vertically. With that CSS loaded for this check alone,
-    // Tab reaches each control with its whole ring, and its whole touch area inside the frame: by
-    // default at 744 px and at the rule's 1,024 px, and at 1,100 px without it, 900 px tall, in light and
-    // dark, and at the first width with Wealthfolio main's rule, which clips only sideways. The page lets
-    // rings and touch areas reach past those boxes and clips all four sides itself (#344). Nothing that
-    // shows may reach past the page's sides, and no text past the row that holds it, long unbroken text
-    // included. Then the frame gets its size, scroll and focus back. Returns the controls Tab reached
-    // in each pass.
-    const ringsWhole = timed("ringsWhole", async (what, { widths = [744, 1024, 1100], height = 900 } = {}) => {
-      const passes = [
-        ...widths.flatMap((width) => ["light", "dark"].map((theme) => ({ width, theme, rule: "3.13.0" }))),
-        { width: widths[0], theme: "light", rule: "main" },
-      ];
-      const inFrame = tab.frames()[1];
-      const webkit = browser.browserType().name() === "webkit";
-      const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
-      const focusedBefore = await inFrame.evaluateHandle(() => document.activeElement);
-      const scrolledBefore = await inFrame.evaluate(() => [scrollX, scrollY]);
-      const cuts = [];
-      // The controls Tab reached in each pass, for checks of their own.
-      const reaches = new Map();
-      try {
-        await inFrame.evaluate((css) => {
-          const sheet = document.createElement("style");
-          sheet.id = "rings-css";
-          sheet.textContent = css;
-          document.head.append(sheet);
-          // Tab starts after one and stops at the other, so the focus never leaves the frame.
-          for (const [id, place] of [["rings-start", "prepend"], ["rings-end", "append"]]) {
-            const edge = document.createElement("span");
-            edge.id = id;
-            edge.tabIndex = id === "rings-start" ? -1 : 0;
-            document.body[place](edge);
-          }
-        }, wealthfolioCss);
-        for (const { width, theme, rule } of passes) {
-          await tab.evaluate(({ width, height }) => {
-            Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: `${height}px` });
-          }, { width, height });
-          const past = await inFrame.evaluate(async ({ dark, main }) => {
-            document.documentElement.classList.toggle("dark", dark);
-            document.documentElement.toggleAttribute("data-wealthfolio-main", main);
-            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            // Wealthfolio's buttons transition everything over 200 ms, their sizes too, from before this
-            // CSS or this width: measure where they end.
-            for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
-            document.getElementById("rings-start").focus();
-            // What shows of each box and line of text, after the boxes inside the page that clip it: none
-            // of it reaches past the page's sides, which clip it too.
-            // The add-on's page: its content's parent.
-            const page = document.querySelector("[data-page-content]").parentElement;
-            const { left: pageLeft, right: pageRight } = page.getBoundingClientRect();
-            const shown = new Map([[page, [-Infinity, Infinity]]]);
-            const shownIn = (box) => {
-              if (!shown.has(box)) {
-                let [left, right] = shownIn(box.parentElement);
-                if (getComputedStyle(box).overflowX !== "visible") {
-                  const r = box.getBoundingClientRect();
-                  left = Math.max(left, r.left + box.clientLeft);
-                  right = Math.min(right, r.left + box.clientLeft + box.clientWidth);
-                }
-                shown.set(box, [left, right]);
-              }
-              return shown.get(box);
-            };
-            const out = [];
-            const { overflowX, overflowY } = getComputedStyle(page);
-            if (overflowX !== "clip" || overflowY !== "clip") {
-              out.push(`the page needs overflow: clip (#344), got overflow-x: ${overflowX} and overflow-y: ${overflowY}`);
-            }
-            const walker = document.createTreeWalker(page, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-              const text = node.nodeType === Node.TEXT_NODE;
-              if (text && !node.nodeValue.trim()) continue;
-              const range = text && document.createRange();
-              if (text) range.selectNodeContents(node);
-              const rects = text ? [...range.getClientRects()] : [node.getBoundingClientRect()];
-              const [left, right] = shownIn(node.parentElement);
-              const what = text ? `"${node.nodeValue.trim().slice(0, 60)}"` : `<${node.localName} class="${node.getAttribute("class")}">`;
-              // Explicit size utilities still win over the page's zero automatic minima.
-              if (!text && node.classList.contains("min-h-input-height") && !(parseFloat(getComputedStyle(node).minHeight) > 0)) {
-                out.push(`${what} loses its explicit minimum height`);
-              }
-              // Text mustn't show past the row or box that holds it either, now that one no longer cuts it there.
-              const row = text && node.parentElement.closest(".flex:not([class*=overflow]), .grid:not([class*=overflow])");
-              const held = row && page.contains(row) ? row.getBoundingClientRect() : null;
-              for (const r of rects) {
-                const shownLeft = Math.max(r.left, left);
-                const shownRight = Math.min(r.right, right);
-                if (!r.width || shownRight <= shownLeft) continue;
-                const reach = Math.max(pageLeft - shownLeft, shownRight - pageRight);
-                if (reach > 0.5) out.push(`${what} reaches ${Math.round(reach)} px past the page's side`);
-                const spill = held ? Math.max(held.left - shownLeft, shownRight - held.right) : 0;
-                if (spill > 1) out.push(`${what} reaches ${Math.round(spill)} px past <${row.localName} class="${row.getAttribute("class")}">`);
-              }
-            }
-            return out;
-          }, { dark: theme === "dark", main: rule === "main" });
-          const pass = `${width} px, ${theme}, Wealthfolio ${rule}'s rule`;
-          cuts.push(...past.map((line) => `${pass}: ${line}`));
-          for (let i = 0; ; i++) {
-            assert.ok(i < 400, `${what}, ${pass}: Tab reaches the end of the page`);
-            await tab.keyboard.press("Tab");
-            const found = await inFrame.evaluate(async (webkit) => {
-              // WebKit can scroll to the focused control on a zero-delay timer after Tab returns.
-              // This timer is scheduled later, so it runs after that scroll (#358).
-              if (webkit) await new Promise((resolve) => setTimeout(resolve));
-              const control = document.activeElement;
-              if (control.id === "rings-end") return null;
-              // Wealthfolio's buttons transition everything over 200 ms, their ring too: measure its end.
-              for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
-              const labelledBy = control.getAttribute("aria-labelledby")?.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
-              const name = (control.getAttribute("aria-label") ?? labelledBy ?? control.labels?.[0]?.textContent ??
-                control.closest("label")?.textContent ?? control.textContent).replace(/\s+/g, " ").trim().slice(0, 80);
-              // The ring is the control's, or for a control drawn inside another, such as a file field's
-              // button, the nearest box that draws one around it.
-              let ringed = control;
-              while (ringed !== document.body && getComputedStyle(ringed).outlineStyle === "none") ringed = ringed.parentElement;
-              const reached = `${control.localName} "${name}"`;
-              const page = document.querySelector("[data-page-content]").parentElement;
-              if (ringed === document.body) return { reached, cuts: [`${reached} has no focus ring`] };
-              const style = getComputedStyle(ringed);
-              const reach = Math.max(0, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
-              const r = ringed.getBoundingClientRect();
-              const areas = [["ring", { left: r.left - reach, right: r.right + reach, top: r.top - reach, bottom: r.bottom + reach }, ringed]];
-              const touch = getComputedStyle(control, "::after");
-              if (touch.content !== "none" && touch.position === "absolute") {
-                const c = control.getBoundingClientRect();
-                const left = c.left + control.clientLeft;
-                const top = c.top + control.clientTop;
-                areas.push(["touch area", {
-                  left: left + parseFloat(touch.left), right: left + control.clientWidth - parseFloat(touch.right),
-                  top: top + parseFloat(touch.top), bottom: top + control.clientHeight - parseFloat(touch.bottom),
-                }, control]);
-              }
-              const cuts = areas.flatMap(([area, box, from]) => {
-                const out = [];
-                for (let box2 = from.parentElement; box2 !== document.body; box2 = box2.parentElement) {
-                  const s = getComputedStyle(box2);
-                  // The frame already limits touch areas sideways. Check the page's top and bottom.
-                  const x = (area === "ring" || box2 !== page) && s.overflowX !== "visible";
-                  const y = s.overflowY !== "visible";
-                  if (!x && !y) continue;
-                  const b = box2.getBoundingClientRect();
-                  const left = b.left + box2.clientLeft;
-                  const top = b.top + box2.clientTop;
-                  const cut = {
-                    left: x ? left - box.left : 0, right: x ? box.right - (left + box2.clientWidth) : 0,
-                    top: y ? top - box.top : 0, bottom: y ? box.bottom - (top + box2.clientHeight) : 0,
-                  };
-                  const sides = Object.entries(cut).filter(([, px]) => px > 0.5).map(([side, px]) => `${side} ${Math.round(px)} px`);
-                  if (sides.length) out.push(`${area} cut ${sides.join(", ")} by <${box2.localName} class="${box2.getAttribute("class")}">`);
-                }
-                // But a ring must fit in the frame.
-                const frameWidth = document.documentElement.clientWidth;
-                if (area === "ring" && (box.left < -0.5 || box.right > frameWidth + 0.5)) out.push("ring cut by the frame's side");
-                return out.map((cut) => `${reached}: ${cut}`);
-              });
-              return { reached, cuts };
-            }, webkit);
-            if (found === null) break;
-            if (!reaches.has(pass)) reaches.set(pass, []);
-            reaches.get(pass).push(found.reached);
-            cuts.push(...found.cuts.map((cut) => `${pass}: ${cut}`));
-          }
-        }
-      } finally {
-        await inFrame.evaluate(() => {
-          for (const id of ["rings-css", "rings-start", "rings-end"]) document.getElementById(id)?.remove();
-          document.documentElement.classList.remove("dark");
-          document.documentElement.removeAttribute("data-wealthfolio-main");
+      await hide.waitFor();
+      const place = () => bar.evaluate((b) => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const header = document.querySelector("header");
+        const brief = b.querySelector("[id$='-summary']").getBoundingClientRect();
+        const details = b.querySelector("[id$='-details']");
+        const box = details.getBoundingClientRect();
+        const style = getComputedStyle(details);
+        resolve({
+          header: header && getComputedStyle(header).position === "sticky" ? header.getBoundingClientRect().bottom : 0,
+          brief: brief.top,
+          buttons: b.lastElementChild.getBoundingClientRect().bottom,
+          frame: innerHeight,
+          details: [box.left + parseFloat(style.paddingLeft) - brief.left, box.right - parseFloat(style.paddingRight) - brief.right],
         });
-        await tab.evaluate((style) => {
-          const frame = document.querySelector("iframe");
-          if (style === null) frame.removeAttribute("style");
-          else frame.setAttribute("style", style);
-        }, before);
-        await inFrame.evaluate(async ([x, y]) => {
+      }))));
+      const at = await place();
+      assert.ok(at.brief >= at.header - 1 && at.buttons <= at.frame + 1,
+        `${width} by 300 px, opened: ${JSON.stringify(at)}: the brief below the header, the buttons in the frame`);
+      assert.ok(at.details.every((edge) => Math.abs(edge) <= 1),
+        `${width} px: Details' padding leaves its lines aligned with the brief and just as wide`);
+      await hide.press("Enter");
+      await show.waitFor();
+    } finally {
+      await tab.evaluate(() => { document.querySelector("iframe").style.height = "900px"; });
+      await tab.frames()[1].evaluate(() => document.getElementById("narrow-bar-css")?.remove());
+      await bar.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+  });
+  // The same rule cuts what reaches past a .flex's or .grid's sides, and past its top and bottom where
+  // it scrolls: a control's focus ring, 4 px outside it, and a checkbox's or radio's touch area, with
+  // negative insets of 12 px sideways and 8 px vertically. With that CSS loaded for this check alone,
+  // Tab reaches each control with its whole ring, and its whole touch area inside the frame: by
+  // default at 744 px and at the rule's 1,024 px, and at 1,100 px without it, 900 px tall, in light and
+  // dark, and at the first width with Wealthfolio main's rule, which clips only sideways. The page lets
+  // rings and touch areas reach past those boxes and clips all four sides itself (#344). Nothing that
+  // shows may reach past the page's sides, and no text past the row that holds it, long unbroken text
+  // included. Then the frame gets its size, scroll and focus back. Returns the controls Tab reached
+  // in each pass.
+  const ringsWhole = timed("ringsWhole", async (what, { widths = [744, 1024, 1100], height = 900 } = {}) => {
+    const passes = [
+      ...widths.flatMap((width) => ["light", "dark"].map((theme) => ({ width, theme, rule: "3.13.0" }))),
+      { width: widths[0], theme: "light", rule: "main" },
+    ];
+    const inFrame = tab.frames()[1];
+    const webkit = browser.browserType().name() === "webkit";
+    const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
+    const focusedBefore = await inFrame.evaluateHandle(() => document.activeElement);
+    const scrolledBefore = await inFrame.evaluate(() => [scrollX, scrollY]);
+    const cuts = [];
+    // The controls Tab reached in each pass, for checks of their own.
+    const reaches = new Map();
+    try {
+      await inFrame.evaluate((css) => {
+        const sheet = document.createElement("style");
+        sheet.id = "rings-css";
+        sheet.textContent = css;
+        document.head.append(sheet);
+        // Tab starts after one and stops at the other, so the focus never leaves the frame.
+        for (const [id, place] of [["rings-start", "prepend"], ["rings-end", "append"]]) {
+          const edge = document.createElement("span");
+          edge.id = id;
+          edge.tabIndex = id === "rings-start" ? -1 : 0;
+          document.body[place](edge);
+        }
+      }, wealthfolioCss);
+      for (const { width, theme, rule } of passes) {
+        await tab.evaluate(({ width, height }) => {
+          Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: `${height}px` });
+        }, { width, height });
+        const past = await inFrame.evaluate(async ({ dark, main }) => {
+          document.documentElement.classList.toggle("dark", dark);
+          document.documentElement.toggleAttribute("data-wealthfolio-main", main);
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-          scrollTo(x, y);
-        }, scrolledBefore);
-        await focusedBefore.evaluate((element) => (element === document.body ? document.activeElement.blur() : element.focus()));
+          // Wealthfolio's buttons transition everything over 200 ms, their sizes too, from before this
+          // CSS or this width: measure where they end.
+          for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
+          document.getElementById("rings-start").focus();
+          // What shows of each box and line of text, after the boxes inside the page that clip it: none
+          // of it reaches past the page's sides, which clip it too.
+          // The add-on's page: its content's parent.
+          const page = document.querySelector("[data-page-content]").parentElement;
+          const { left: pageLeft, right: pageRight } = page.getBoundingClientRect();
+          const shown = new Map([[page, [-Infinity, Infinity]]]);
+          const shownIn = (box) => {
+            if (!shown.has(box)) {
+              let [left, right] = shownIn(box.parentElement);
+              if (getComputedStyle(box).overflowX !== "visible") {
+                const r = box.getBoundingClientRect();
+                left = Math.max(left, r.left + box.clientLeft);
+                right = Math.min(right, r.left + box.clientLeft + box.clientWidth);
+              }
+              shown.set(box, [left, right]);
+            }
+            return shown.get(box);
+          };
+          const out = [];
+          const { overflowX, overflowY } = getComputedStyle(page);
+          if (overflowX !== "clip" || overflowY !== "clip") {
+            out.push(`the page needs overflow: clip (#344), got overflow-x: ${overflowX} and overflow-y: ${overflowY}`);
+          }
+          const walker = document.createTreeWalker(page, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const text = node.nodeType === Node.TEXT_NODE;
+            if (text && !node.nodeValue.trim()) continue;
+            const range = text && document.createRange();
+            if (text) range.selectNodeContents(node);
+            const rects = text ? [...range.getClientRects()] : [node.getBoundingClientRect()];
+            const [left, right] = shownIn(node.parentElement);
+            const what = text ? `"${node.nodeValue.trim().slice(0, 60)}"` : `<${node.localName} class="${node.getAttribute("class")}">`;
+            // Explicit size utilities still win over the page's zero automatic minima.
+            if (!text && node.classList.contains("min-h-input-height") && !(parseFloat(getComputedStyle(node).minHeight) > 0)) {
+              out.push(`${what} loses its explicit minimum height`);
+            }
+            // Text mustn't show past the row or box that holds it either, now that one no longer cuts it there.
+            const row = text && node.parentElement.closest(".flex:not([class*=overflow]), .grid:not([class*=overflow])");
+            const held = row && page.contains(row) ? row.getBoundingClientRect() : null;
+            for (const r of rects) {
+              const shownLeft = Math.max(r.left, left);
+              const shownRight = Math.min(r.right, right);
+              if (!r.width || shownRight <= shownLeft) continue;
+              const reach = Math.max(pageLeft - shownLeft, shownRight - pageRight);
+              if (reach > 0.5) out.push(`${what} reaches ${Math.round(reach)} px past the page's side`);
+              const spill = held ? Math.max(held.left - shownLeft, shownRight - held.right) : 0;
+              if (spill > 1) out.push(`${what} reaches ${Math.round(spill)} px past <${row.localName} class="${row.getAttribute("class")}">`);
+            }
+          }
+          return out;
+        }, { dark: theme === "dark", main: rule === "main" });
+        const pass = `${width} px, ${theme}, Wealthfolio ${rule}'s rule`;
+        cuts.push(...past.map((line) => `${pass}: ${line}`));
+        for (let i = 0; ; i++) {
+          assert.ok(i < 400, `${what}, ${pass}: Tab reaches the end of the page`);
+          await tab.keyboard.press("Tab");
+          const found = await inFrame.evaluate(async (webkit) => {
+            // WebKit can scroll to the focused control on a zero-delay timer after Tab returns.
+            // This timer is scheduled later, so it runs after that scroll (#358).
+            if (webkit) await new Promise((resolve) => setTimeout(resolve));
+            const control = document.activeElement;
+            if (control.id === "rings-end") return null;
+            // Wealthfolio's buttons transition everything over 200 ms, their ring too: measure its end.
+            for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
+            const labelledBy = control.getAttribute("aria-labelledby")?.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
+            const name = (control.getAttribute("aria-label") ?? labelledBy ?? control.labels?.[0]?.textContent ??
+              control.closest("label")?.textContent ?? control.textContent).replace(/\s+/g, " ").trim().slice(0, 80);
+            // The ring is the control's, or for a control drawn inside another, such as a file field's
+            // button, the nearest box that draws one around it.
+            let ringed = control;
+            while (ringed !== document.body && getComputedStyle(ringed).outlineStyle === "none") ringed = ringed.parentElement;
+            const reached = `${control.localName} "${name}"`;
+            const page = document.querySelector("[data-page-content]").parentElement;
+            if (ringed === document.body) return { reached, cuts: [`${reached} has no focus ring`] };
+            const style = getComputedStyle(ringed);
+            const reach = Math.max(0, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
+            const r = ringed.getBoundingClientRect();
+            const areas = [["ring", { left: r.left - reach, right: r.right + reach, top: r.top - reach, bottom: r.bottom + reach }, ringed]];
+            const touch = getComputedStyle(control, "::after");
+            if (touch.content !== "none" && touch.position === "absolute") {
+              const c = control.getBoundingClientRect();
+              const left = c.left + control.clientLeft;
+              const top = c.top + control.clientTop;
+              areas.push(["touch area", {
+                left: left + parseFloat(touch.left), right: left + control.clientWidth - parseFloat(touch.right),
+                top: top + parseFloat(touch.top), bottom: top + control.clientHeight - parseFloat(touch.bottom),
+              }, control]);
+            }
+            const cuts = areas.flatMap(([area, box, from]) => {
+              const out = [];
+              for (let box2 = from.parentElement; box2 !== document.body; box2 = box2.parentElement) {
+                const s = getComputedStyle(box2);
+                // The frame already limits touch areas sideways. Check the page's top and bottom.
+                const x = (area === "ring" || box2 !== page) && s.overflowX !== "visible";
+                const y = s.overflowY !== "visible";
+                if (!x && !y) continue;
+                const b = box2.getBoundingClientRect();
+                const left = b.left + box2.clientLeft;
+                const top = b.top + box2.clientTop;
+                const cut = {
+                  left: x ? left - box.left : 0, right: x ? box.right - (left + box2.clientWidth) : 0,
+                  top: y ? top - box.top : 0, bottom: y ? box.bottom - (top + box2.clientHeight) : 0,
+                };
+                const sides = Object.entries(cut).filter(([, px]) => px > 0.5).map(([side, px]) => `${side} ${Math.round(px)} px`);
+                if (sides.length) out.push(`${area} cut ${sides.join(", ")} by <${box2.localName} class="${box2.getAttribute("class")}">`);
+              }
+              // But a ring must fit in the frame.
+              const frameWidth = document.documentElement.clientWidth;
+              if (area === "ring" && (box.left < -0.5 || box.right > frameWidth + 0.5)) out.push("ring cut by the frame's side");
+              return out.map((cut) => `${reached}: ${cut}`);
+            });
+            return { reached, cuts };
+          }, webkit);
+          if (found === null) break;
+          if (!reaches.has(pass)) reaches.set(pass, []);
+          reaches.get(pass).push(found.reached);
+          cuts.push(...found.cuts.map((cut) => `${pass}: ${cut}`));
+        }
       }
-      assert.deepEqual(cuts, [], `${what}: the page clips both ways and every focus ring and touch area is whole`);
-      return reaches;
-    });
-    // A click outside the add-on while the page is locked, such as on Wealthfolio's own menu, keeps
-    // the focus there once the page is unlocked, as it would on Wealthfolio's own pages.
-    const clickOutside = async () => {
-      const frameBox = await tab.locator("iframe").boundingBox();
-      // Beside the frame, near the top of the window: the page scrolls when the frame is taller than
-      // the window, and a click above the window is lost.
-      await tab.mouse.click(frameBox.x + frameBox.width + 20, 20);
-      assert.equal(await tab.frames()[1].evaluate(() => document.hasFocus()), false);
-    };
-    const stayedOutside = async (what) => {
-      assert.equal(await tab.evaluate(() => document.activeElement.tagName), "BODY", what);
-      assert.equal(await tab.frames()[1].evaluate(() => document.hasFocus()), false, what);
-    };
-    const amfiBanner = frame.getByRole("alert").filter({ hasText: /^Add Indian mutual fund data \(recommended\)/ });
-    const checkAgain = amfiBanner.getByRole("button", { name: "I've added AMFI: check" });
-    // What the check found, which stays when the banner goes.
-    const amfiOutcome = frame.locator("fieldset > [role=status]");
-    const fileInput = frame.locator("#cas-file");
-    // Shows the same mounted page again, as when it's opened again in Wealthfolio.
-    const revisit = () => hosted(() => window.host.revisit());
-    const providerChecks = () => hosted(() => window.host.providerChecks);
+    } finally {
+      await inFrame.evaluate(() => {
+        for (const id of ["rings-css", "rings-start", "rings-end"]) document.getElementById(id)?.remove();
+        document.documentElement.classList.remove("dark");
+        document.documentElement.removeAttribute("data-wealthfolio-main");
+      });
+      await tab.evaluate((style) => {
+        const frame = document.querySelector("iframe");
+        if (style === null) frame.removeAttribute("style");
+        else frame.setAttribute("style", style);
+      }, before);
+      await inFrame.evaluate(async ([x, y]) => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        scrollTo(x, y);
+      }, scrolledBefore);
+      await focusedBefore.evaluate((element) => (element === document.body ? document.activeElement.blur() : element.focus()));
+    }
+    assert.deepEqual(cuts, [], `${what}: the page clips both ways and every focus ring and touch area is whole`);
+    return reaches;
+  });
+  // A click outside the add-on while the page is locked, such as on Wealthfolio's own menu, keeps
+  // the focus there once the page is unlocked, as it would on Wealthfolio's own pages.
+  const clickOutside = async () => {
+    const frameBox = await tab.locator("iframe").boundingBox();
+    // Beside the frame, near the top of the window: the page scrolls when the frame is taller than
+    // the window, and a click above the window is lost.
+    await tab.mouse.click(frameBox.x + frameBox.width + 20, 20);
+    assert.equal(await tab.frames()[1].evaluate(() => document.hasFocus()), false);
+  };
+  const stayedOutside = async (what) => {
+    assert.equal(await tab.evaluate(() => document.activeElement.tagName), "BODY", what);
+    assert.equal(await tab.frames()[1].evaluate(() => document.hasFocus()), false, what);
+  };
+  const amfiBanner = frame.getByRole("alert").filter({ hasText: /^Add Indian mutual fund data \(recommended\)/ });
+  const checkAgain = amfiBanner.getByRole("button", { name: "I've added AMFI: check" });
+  // What the check found, which stays when the banner goes.
+  const amfiOutcome = frame.locator("fieldset > [role=status]");
+  const fileInput = frame.locator("#cas-file");
+  // Shows the same mounted page again, as when it's opened again in Wealthfolio.
+  const revisit = () => hosted(() => window.host.revisit());
+  const providerChecks = () => hosted(() => window.host.providerChecks);
+
+  const investor = "ANANYA R TESTWALA";
+  const fictivaFolio = "Fictiva Mutual Fund folio 91234567 / 12";
+  const testbridgeFolio = "Testbridge Mutual Fund folio 1040012345";
+  const transactionsHeading = frame.getByRole("heading", { name: /^Transactions, / });
+  const dFooter = frame.locator("div.sticky.bottom-0");
+  // The footer's summary, which takes the focus once every question is answered.
+  const dSummary = dFooter.locator("[tabindex='-1']");
+  const dSaid = frame.locator("[role=status][id$='-status']");
+  const importButton = dFooter.getByRole("button", { name: /^Import( \d+ transactions?)?$/ });
+  const literal = (text) => text.replace(/\s+/g, " ").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const storage = async () => Object.fromEntries((await host()).storage);
+  const saveChoices = (choices) => hosted((choices) => {
+    for (const [key, id] of choices) window.host.storage.set(key, id);
+  }, choices);
+  const restoreChoices = (saved) => hosted((saved) => { window.host.storage = new Map(Object.entries(saved)); }, saved);
+  // Lets React render what a click or a host change started.
+  const painted = () => hosted(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // The window is taller than the frame, so a select's list opened near the frame's bottom stays in view.
+  // Tables become stacked lists on a media query's change event, at the frame's next rendering update:
+  // the frame then renders at its new width before anything is measured (#346).
+  const sizeFrame = async (width) => {
+    await tab.setViewportSize({ width: 1280, height: 1000 });
+    await tab.evaluate((width) => {
+      Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+    }, width);
+    await painted();
+  };
+  // Waits until each fund is looked up and what will be imported is worked out.
+  const dSettled = async () => {
+    await painted();
+    await dFooter.getByText(/^Looking up \d+ funds?…$/).waitFor({ state: "detached" });
+    await frame.getByRole("heading", { name: "Transactions in this statement", exact: true }).waitFor();
+  };
+  // Leaves the review for the file form, discarding what it changed.
+  const leaveDetailed = async () => {
+    const another = frame.getByRole("button", { name: "Use another file", exact: true });
+    if (!(await another.count())) return;
+    await another.click();
+    // "Leave and choose another file" for an unfinished result.
+    const discard = frame.getByRole("button", { name: /^(Discard|Leave) and choose another file$/ });
+    if (await discard.count()) await discard.click();
+    await transactionsHeading.waitFor({ state: "detached" });
+  };
+  const readStatement = async (file = "tests/fixtures/made-up-cas.pdf") => {
+    await leaveDetailed();
+    await frame.locator("#cas-file").setInputFiles(file);
+    await usePassword("ABCDE1234F");
+    await readButton.click();
+    await transactionsHeading.waitFor({ timeout: 180_000 });
+    await dSettled();
+  };
+  // Save to: a box per PAN, named by its investor, with Save part of it to another account for its folios.
+  const fundsSelect = (who = investor) => frame.getByRole("combobox", { name: `${who}'s funds`, exact: true });
+  const fundsBox = (who = investor) => frame.getByRole("group", { name: `${who}'s funds`, exact: true });
+  // The bank account's select, named for its box.
+  const bankSelect = (title = `${investor}'s funds`) =>
+    frame.getByRole("combobox", { name: new RegExp(`^Bank account for purchases and payouts \\(optional\\)\\s*:\\s*${literal(title)}$`) });
+  const folioSelect = (folio) => frame.getByRole("combobox", { name: new RegExp(`^${literal(folio)}( · \\d+ funds?)?$`) });
+  const folioBankSelect = (folio) => frame.getByRole("combobox", { name: `Bank account for ${folio}`, exact: true });
+  const partToggle = (title = `${investor}'s funds`) => frame.getByRole("button", { name: `Save part of it to another account: ${title}`, exact: true });
+  const openPart = async (title) => {
+    const toggle = partToggle(title);
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  };
+  const pickOption = async (select, option) => {
+    await select.click();
+    await frame.getByRole("option", { name: option, exact: true }).click();
+    await dSettled();
+  };
+  const chooseAgain = (account) => `Chosen before: ${account}, so choose again.`;
+  const unavailable = chooseAgain;
+  const missing = chooseAgain("an account that's no longer available");
+  // Questions for you: a card per fund still to confirm, found by the name the statement prints.
+  const fundQuestion = (name) => frame.locator("section section").filter({ hasText: new RegExp(`On your statement: ${literal(name)} ·`) });
+  const fundQuestions = frame.locator("section section").filter({ has: frame.getByRole("heading", { name: "Which fund is this?", exact: true }) });
+  const statementNameOf = async (card) =>
+    (await card.locator("p").first().innerText()).replace(/^On your statement:\s*/, "").replace(/\s+·.*$/s, "");
+  // Answers a fund's question with its only result, a result picked by position, or Skip.
+  const useResult = async (name, how = 0) => {
+    const card = fundQuestion(name);
+    await card.getByText(/Searching…/).waitFor({ state: "detached" });
+    if (how === "skip") {
+      await card.getByRole("button", { name: /^Skip this fund: / }).click();
+    } else {
+      const single = card.getByRole("button", { name: /^Use this fund: / });
+      if (await single.count()) {
+        await single.click();
+      } else {
+        await card.getByRole("radio").nth(how).dispatchEvent("click");
+        await card.getByRole("button", { name: /^Use this fund for / }).click();
+      }
+    }
+    await card.waitFor({ state: "detached" });
+  };
+  const answerFunds = async (how = () => 0) => {
+    while (await fundQuestions.count()) {
+      const name = await statementNameOf(fundQuestions.first());
+      await useResult(name, how(name));
+    }
+    await dSettled();
+  };
+  // Ready to import: a row per fund in an account, with Change named for it.
+  const readyFund = (text) => frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) }).filter({ hasText: text });
+  const readyFunds = frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) });
+  // Each cell's text, its lines apart: the harness has no CSS to put them on lines of their own.
+  const cellsOf = (rows) => rows.evaluateAll((all) => all.map((row) => [...row.querySelectorAll("td")].map((td) =>
+    [...td.childNodes].map((node) => node.textContent.trim()).filter(Boolean).join(" "))));
+  const transactionsBox = frame.locator("section").filter({ has: frame.getByRole("heading", { name: "Transactions in this statement", exact: true }) });
+  const transactionParts = () => transactionsBox.locator("p").nth(1).innerText();
+  const notIncluded = frame.locator("section").filter({ has: frame.getByRole("heading", { name: "Not included in this import", exact: true }) });
+  // A rare question's card, by its heading.
+  const askCard = (title) => frame.getByRole("region", { name: title, exact: typeof title === "string" });
+  // A card's buttons by text and look: "Skip this fund outline".
+  const answerLooks = (card) => card.getByRole("button").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
+  // Sets each holding the statement no longer lists to zero, by its question.
+  const zeroNotListed = async () => {
+    const notListed = frame.getByRole("region", { name: /isn't on this statement$/ });
+    while (await notListed.count()) {
+      await notListed.first().getByRole("button", { name: /^Set it to zero on \d+ \w+: / }).click();
+      await painted();
+    }
+  };
+  // An answered question's Change answer, opening Show answers when every question is answered.
+  const changeAnswer = async (name) => {
+    const show = frame.getByRole("button", { name: "Show answers", exact: true });
+    if (await show.count()) await show.click();
+    const button = frame.getByRole("button", { name, exact: true });
+    await button.waitFor();
+    return button;
+  };
+  // See every transaction: today's activity table, read-only, above the footer.
+  const everyTable = frame.getByRole("table", { name: "Every transaction on this statement", exact: true });
+  const seeEvery = async () => {
+    const toggle = dFooter.getByRole("button", { name: "See every transaction", exact: true });
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    await everyTable.waitFor();
+  };
+  // The result's units check, as one line, with each fund whose units differ.
+  // Unstyled here, so its text is read node by node.
+  const unitsCheck = async () => (await frame.locator("[id$='-result-units']").evaluate((element) => {
+    const texts = [];
+    const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) texts.push(walk.currentNode.textContent);
+    return texts.join(" ");
+  })).replace(/\s+/g, " ").replace(/ ([.,:;])/g, "$1").trim();
+  const matchingUnits = /^✓ Checked in Wealthfolio: units match the statement for (?:the fund|both funds|all (?:[3-9]|[1-9]\d+) funds)\.$/;
+  // The import result's title: how many of the transactions approved went in. `count` alone means
+  // all of them; with no count, any title says they all went in.
+  const importTitle = frame.locator("[id$='-result-title']");
+  const imported = async (count, total = count) => {
+    await importTitle.waitFor();
+    const title = await importTitle.textContent();
+    if (count === undefined) return assert.match(title, /^\d+ transactions? imported$/);
+    assert.equal(title, count === total ? `${count} transaction${count === 1 ? "" : "s"} imported` : `${count} of ${total} transactions imported`);
+  };
+  // The rows of a made-up statement's funds, by ISIN, as the add-on's metadata gives them (#389).
+  const statementRows = (statement, isins) => statement.folios.flatMap((folio) => folio.schemes
+    .filter((scheme) => isins.includes(scheme.isin))
+    .flatMap((scheme) => scheme.transactions.map((row) => ({ day: row.date, folio: folio.folio, casparserType: row.type, description: row.description }))));
+  const activityCount = () => hosted(() => window.host.activities.length);
+  // The host appends rows during a save. Fixture edits can reuse activity IDs between saves.
+  const leftOut = async (from, rows, what) => {
+    const added = await hosted((from) => window.host.activities.slice(from).map((a) => {
+      const { folio, casparserType, description } = a.metadata?.addons?.["cas-importer"] ?? {};
+      return { id: a.id, type: a.activityType, day: a.date.slice(0, 10), folio, casparserType, description };
+    }), from);
+    assert.ok(added.every(({ folio, casparserType, description }) =>
+      typeof folio === "string" && typeof casparserType === "string" && typeof description === "string"
+    ), `${what}: every new activity has the add-on's row metadata`);
+    const same = (a, row) => a.day === row.day && a.folio === row.folio && a.casparserType === row.casparserType && a.description === row.description;
+    assert.deepEqual(added.filter((a) => rows.some((row) => same(a, row))), [], `${what}: rows left out added no activities`);
+    return added;
+  };
+  // What a refused or stopped save leaves as it was (#389): taken after the test's fixture edits,
+  // and compared once the save has settled, before any retry.
+  const written = () => hosted(() => {
+    const { activities, assets, pricingModes, updates, links, spending: { splits, assignments } } = window.host;
+    return { activities, assets, pricingModes, updates, links, splits, assignments };
+  });
+  const leftAsItWas = async (before, what) => assert.deepEqual(await written(), before, `${what}: Wealthfolio is left as it was`);
+  // Rows the made-up statement's Flexi Cap fund has, which wait for earlier purchases.
+  const flexiRows = statementRows(expected, ["INFZ90K01FC8"]);
+  const badges = (locator) => locator.locator("[data-slot=badge]").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
+  const inUsd = "The statement's prices and amounts are in rupees, but this asset is quoted in USD. Check that it's the right listing.";
+  const quotedIn = (locator) => locator.getByText(/^The statement's prices and amounts are in rupees, but /);
+  const otherInvestor = "BHAVYA R TESTWALA";
+  const oldFunds = chooseAgain("Old funds, which is archived in Wealthfolio");
+
+  if (group === "detailed") {
     part();
     // A slow secret load cannot override an editable Remember opt-out.
     await waiting();
@@ -1079,191 +1243,6 @@ const runBrowser = async (browser, engine) => {
       corporate: "Testbridge Corporate Bond Fund - Regular Plan - IDCW Payout",
       overnight: "Testbridge Overnight Fund - Direct Plan - Growth",
     };
-    const investor = "ANANYA R TESTWALA";
-    const fictivaFolio = "Fictiva Mutual Fund folio 91234567 / 12";
-    const testbridgeFolio = "Testbridge Mutual Fund folio 1040012345";
-    const transactionsHeading = frame.getByRole("heading", { name: /^Transactions, / });
-    const dFooter = frame.locator("div.sticky.bottom-0");
-    // The footer's summary, which takes the focus once every question is answered.
-    const dSummary = dFooter.locator("[tabindex='-1']");
-    const dSaid = frame.locator("[role=status][id$='-status']");
-    const importButton = dFooter.getByRole("button", { name: /^Import( \d+ transactions?)?$/ });
-    const literal = (text) => text.replace(/\s+/g, " ").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const storage = async () => Object.fromEntries((await host()).storage);
-    const saveChoices = (choices) => hosted((choices) => {
-      for (const [key, id] of choices) window.host.storage.set(key, id);
-    }, choices);
-    const restoreChoices = (saved) => hosted((saved) => { window.host.storage = new Map(Object.entries(saved)); }, saved);
-    // Lets React render what a click or a host change started.
-    const painted = () => hosted(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    // The window is taller than the frame, so a select's list opened near the frame's bottom stays in view.
-    // Tables become stacked lists on a media query's change event, at the frame's next rendering update:
-    // the frame then renders at its new width before anything is measured (#346).
-    const sizeFrame = async (width) => {
-      await tab.setViewportSize({ width: 1280, height: 1000 });
-      await tab.evaluate((width) => {
-        Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
-      }, width);
-      await painted();
-    };
-    // Waits until each fund is looked up and what will be imported is worked out.
-    const dSettled = async () => {
-      await painted();
-      await dFooter.getByText(/^Looking up \d+ funds?…$/).waitFor({ state: "detached" });
-      await frame.getByRole("heading", { name: "Transactions in this statement", exact: true }).waitFor();
-    };
-    // Leaves the review for the file form, discarding what it changed.
-    const leaveDetailed = async () => {
-      const another = frame.getByRole("button", { name: "Use another file", exact: true });
-      if (!(await another.count())) return;
-      await another.click();
-      // "Leave and choose another file" for an unfinished result.
-      const discard = frame.getByRole("button", { name: /^(Discard|Leave) and choose another file$/ });
-      if (await discard.count()) await discard.click();
-      await transactionsHeading.waitFor({ state: "detached" });
-    };
-    const readStatement = async (file = "tests/fixtures/made-up-cas.pdf") => {
-      await leaveDetailed();
-      await frame.locator("#cas-file").setInputFiles(file);
-      await usePassword("ABCDE1234F");
-      await readButton.click();
-      await transactionsHeading.waitFor({ timeout: 180_000 });
-      await dSettled();
-    };
-    // Save to: a box per PAN, named by its investor, with Save part of it to another account for its folios.
-    const fundsSelect = (who = investor) => frame.getByRole("combobox", { name: `${who}'s funds`, exact: true });
-    const fundsBox = (who = investor) => frame.getByRole("group", { name: `${who}'s funds`, exact: true });
-    // The bank account's select, named for its box.
-    const bankSelect = (title = `${investor}'s funds`) =>
-      frame.getByRole("combobox", { name: new RegExp(`^Bank account for purchases and payouts \\(optional\\)\\s*:\\s*${literal(title)}$`) });
-    const folioSelect = (folio) => frame.getByRole("combobox", { name: new RegExp(`^${literal(folio)}( · \\d+ funds?)?$`) });
-    const folioBankSelect = (folio) => frame.getByRole("combobox", { name: `Bank account for ${folio}`, exact: true });
-    const partToggle = (title = `${investor}'s funds`) => frame.getByRole("button", { name: `Save part of it to another account: ${title}`, exact: true });
-    const openPart = async (title) => {
-      const toggle = partToggle(title);
-      if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-    };
-    const pickOption = async (select, option) => {
-      await select.click();
-      await frame.getByRole("option", { name: option, exact: true }).click();
-      await dSettled();
-    };
-    const chooseAgain = (account) => `Chosen before: ${account}, so choose again.`;
-    const unavailable = chooseAgain;
-    const missing = chooseAgain("an account that's no longer available");
-    // Questions for you: a card per fund still to confirm, found by the name the statement prints.
-    const fundQuestion = (name) => frame.locator("section section").filter({ hasText: new RegExp(`On your statement: ${literal(name)} ·`) });
-    const fundQuestions = frame.locator("section section").filter({ has: frame.getByRole("heading", { name: "Which fund is this?", exact: true }) });
-    const statementNameOf = async (card) =>
-      (await card.locator("p").first().innerText()).replace(/^On your statement:\s*/, "").replace(/\s+·.*$/s, "");
-    // Answers a fund's question with its only result, a result picked by position, or Skip.
-    const useResult = async (name, how = 0) => {
-      const card = fundQuestion(name);
-      await card.getByText(/Searching…/).waitFor({ state: "detached" });
-      if (how === "skip") {
-        await card.getByRole("button", { name: /^Skip this fund: / }).click();
-      } else {
-        const single = card.getByRole("button", { name: /^Use this fund: / });
-        if (await single.count()) {
-          await single.click();
-        } else {
-          await card.getByRole("radio").nth(how).dispatchEvent("click");
-          await card.getByRole("button", { name: /^Use this fund for / }).click();
-        }
-      }
-      await card.waitFor({ state: "detached" });
-    };
-    const answerFunds = async (how = () => 0) => {
-      while (await fundQuestions.count()) {
-        const name = await statementNameOf(fundQuestions.first());
-        await useResult(name, how(name));
-      }
-      await dSettled();
-    };
-    // Ready to import: a row per fund in an account, with Change named for it.
-    const readyFund = (text) => frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) }).filter({ hasText: text });
-    const readyFunds = frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) });
-    // Each cell's text, its lines apart: the harness has no CSS to put them on lines of their own.
-    const cellsOf = (rows) => rows.evaluateAll((all) => all.map((row) => [...row.querySelectorAll("td")].map((td) =>
-      [...td.childNodes].map((node) => node.textContent.trim()).filter(Boolean).join(" "))));
-    const transactionsBox = frame.locator("section").filter({ has: frame.getByRole("heading", { name: "Transactions in this statement", exact: true }) });
-    const transactionParts = () => transactionsBox.locator("p").nth(1).innerText();
-    const notIncluded = frame.locator("section").filter({ has: frame.getByRole("heading", { name: "Not included in this import", exact: true }) });
-    // A rare question's card, by its heading.
-    const askCard = (title) => frame.getByRole("region", { name: title, exact: typeof title === "string" });
-    // A card's buttons by text and look: "Skip this fund outline".
-    const answerLooks = (card) => card.getByRole("button").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
-    // Sets each holding the statement no longer lists to zero, by its question.
-    const zeroNotListed = async () => {
-      const notListed = frame.getByRole("region", { name: /isn't on this statement$/ });
-      while (await notListed.count()) {
-        await notListed.first().getByRole("button", { name: /^Set it to zero on \d+ \w+: / }).click();
-        await painted();
-      }
-    };
-    // An answered question's Change answer, opening Show answers when every question is answered.
-    const changeAnswer = async (name) => {
-      const show = frame.getByRole("button", { name: "Show answers", exact: true });
-      if (await show.count()) await show.click();
-      const button = frame.getByRole("button", { name, exact: true });
-      await button.waitFor();
-      return button;
-    };
-    // See every transaction: today's activity table, read-only, above the footer.
-    const everyTable = frame.getByRole("table", { name: "Every transaction on this statement", exact: true });
-    const seeEvery = async () => {
-      const toggle = dFooter.getByRole("button", { name: "See every transaction", exact: true });
-      if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
-      await everyTable.waitFor();
-    };
-    // The result's units check, as one line, with each fund whose units differ.
-    // Unstyled here, so its text is read node by node.
-    const unitsCheck = async () => (await frame.locator("[id$='-result-units']").evaluate((element) => {
-      const texts = [];
-      const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-      while (walk.nextNode()) texts.push(walk.currentNode.textContent);
-      return texts.join(" ");
-    })).replace(/\s+/g, " ").replace(/ ([.,:;])/g, "$1").trim();
-    const matchingUnits = /^✓ Checked in Wealthfolio: units match the statement for (?:the fund|both funds|all (?:[3-9]|[1-9]\d+) funds)\.$/;
-    // The import result's title: how many of the transactions approved went in. `count` alone means
-    // all of them; with no count, any title says they all went in.
-    const importTitle = frame.locator("[id$='-result-title']");
-    const imported = async (count, total = count) => {
-      await importTitle.waitFor();
-      const title = await importTitle.textContent();
-      if (count === undefined) return assert.match(title, /^\d+ transactions? imported$/);
-      assert.equal(title, count === total ? `${count} transaction${count === 1 ? "" : "s"} imported` : `${count} of ${total} transactions imported`);
-    };
-    // The rows of a made-up statement's funds, by ISIN, as the add-on's metadata gives them (#389).
-    const statementRows = (statement, isins) => statement.folios.flatMap((folio) => folio.schemes
-      .filter((scheme) => isins.includes(scheme.isin))
-      .flatMap((scheme) => scheme.transactions.map((row) => ({ day: row.date, folio: folio.folio, casparserType: row.type, description: row.description }))));
-    const activityCount = () => hosted(() => window.host.activities.length);
-    // The host appends rows during a save. Fixture edits can reuse activity IDs between saves.
-    const leftOut = async (from, rows, what) => {
-      const added = await hosted((from) => window.host.activities.slice(from).map((a) => {
-        const { folio, casparserType, description } = a.metadata?.addons?.["cas-importer"] ?? {};
-        return { id: a.id, type: a.activityType, day: a.date.slice(0, 10), folio, casparserType, description };
-      }), from);
-      assert.ok(added.every(({ folio, casparserType, description }) =>
-        typeof folio === "string" && typeof casparserType === "string" && typeof description === "string"
-      ), `${what}: every new activity has the add-on's row metadata`);
-      const same = (a, row) => a.day === row.day && a.folio === row.folio && a.casparserType === row.casparserType && a.description === row.description;
-      assert.deepEqual(added.filter((a) => rows.some((row) => same(a, row))), [], `${what}: rows left out added no activities`);
-      return added;
-    };
-    // What a refused or stopped save leaves as it was (#389): taken after the test's fixture edits,
-    // and compared once the save has settled, before any retry.
-    const written = () => hosted(() => {
-      const { activities, assets, pricingModes, updates, links, spending: { splits, assignments } } = window.host;
-      return { activities, assets, pricingModes, updates, links, splits, assignments };
-    });
-    const leftAsItWas = async (before, what) => assert.deepEqual(await written(), before, `${what}: Wealthfolio is left as it was`);
-    // Rows the made-up statement's Flexi Cap fund has, which wait for earlier purchases.
-    const flexiRows = statementRows(expected, ["INFZ90K01FC8"]);
-    const badges = (locator) => locator.locator("[data-slot=badge]").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
-    const inUsd = "The statement's prices and amounts are in rupees, but this asset is quoted in USD. Check that it's the right listing.";
-    const quotedIn = (locator) => locator.getByText(/^The statement's prices and amounts are in rupees, but /);
     await sizeFrame(1000);
     await dSettled();
     await scrollsOnlyWhereMeant("A detailed statement's questions");
@@ -1708,8 +1687,6 @@ const runBrowser = async (browser, engine) => {
     assert.equal(new Set(savedRows.map((a) => a.sourceRecordId)).size, savedRows.length, "the remaining batch imported each row once");
     assert.equal(await frame.locator("[id$='-result-units']").count(), 0);
     assert.equal(await frame.getByText(/^Nothing was imported/).count(), 0);
-    // The holdings checks below start from the twelve transactions imported before the missing one.
-    const baseline = await hosted(() => ({ activities: window.host.activities, storage: [...window.host.storage] }));
 
     part();
     // The next read finds just the missing transaction. Once it is saved, a failed units check says
@@ -2110,7 +2087,6 @@ const runBrowser = async (browser, engine) => {
 
     part();
     // A family statement: a box per PAN, named by its investor, and a group of ready funds for each.
-    const otherInvestor = "BHAVYA R TESTWALA";
     await hosted(() => {
       window.host.otherInvestorFolio = "1040012345";
       window.host.activities = [];
@@ -2211,7 +2187,6 @@ const runBrowser = async (browser, engine) => {
     // Save part of it to another account, which Go to the question opens. Their choices need making
     // again, even to go with the PAN's.
     const hiddenFunds = chooseAgain("Hidden funds, which is hidden in Wealthfolio");
-    const oldFunds = chooseAgain("Old funds, which is archived in Wealthfolio");
     await saveChoices([[fictivaKey, "hidden-1"], [testbridgeKey, "gone-1"], [`bank-${fictivaKey}`, "archived-2"], [`bank-${testbridgeKey}`, "hidden-1"], [bankKey, "bank-1"]]);
     await hosted(() => { window.host.activities = []; });
     await readStatement();
@@ -2945,19 +2920,159 @@ const runBrowser = async (browser, engine) => {
     assert.equal(await createAndImport.isDisabled(), false);
     await leaveDetailed();
     await hosted((state) => { Object.assign(window.host, { ...state, storage: new Map(state.storage) }); }, beforeYahooLabel);
+    if (!(await passwordBox.count())) await frame.getByRole("button", { name: "Use a different password" }).click();
+    await frame.getByRole("button", { name: "Forget saved password" }).click();
+    await frame.getByRole("button", { name: "Forget saved password" }).waitFor({ state: "hidden" });
+    assert.deepEqual((await host()).secrets, []);
 
     part();
-    // A detailed statement read in the holdings checks below starts from the import above that
-    // Wealthfolio rejected a row of: its activities, and the account and two funds it chose.
-    await resetBank();
-    await setAccountList(allAccounts);
-    const holdingsStart = baseline.storage.filter(([key]) => key === panKey || key === "isin:INFZ90K01BA1" || key === "isin:INFZ91T01CB6");
-    assert.equal(holdingsStart.length, 3);
-    await hosted((state) => {
-      window.host.amfi = false;
-      window.host.answers = {};
-      Object.assign(window.host, { ...state, storage: new Map(state.storage) });
-    }, { activities: baseline.activities, assets: {}, storage: holdingsStart, searches: [], failHistory: true, rejectLine: 1, skipLine: undefined });
+    // A parser that stops, hits a fatal Python error, never starts or never answers says so in plain
+    // words, with Try again, which starts a new parser and reads the same file with the password
+    // typed, without choosing either again.
+    await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
+    await usePassword("ABCDE1234F");
+    const workers = () => hosted(() => window.host.workers);
+    const couldntFinish = frame.getByRole("alert").filter({ hasText: /^We couldn't finish reading this PDF\. Nothing was saved\./ });
+    const readerRetry = couldntFinish.getByRole("button", { name: "Try again", exact: true });
+    const failRead = async (fault, control = readButton) => {
+      await hosted((fault) => window.host.breakWorkers(fault), fault);
+      const before = await workers();
+      await control.press("Enter");
+      await couldntFinish.waitFor({ timeout: 180_000 });
+      assert.equal(await frame.getByText(/The parser/).count(), 0, "the parser's own words go to the log");
+      await frame.locator("#cas-file:enabled").waitFor();
+      await focused(readerRetry, `A read that failed with ${fault}`);
+      assert.equal(await fileInput.evaluate((input) => input.files[0]?.name), "made-up-cas.pdf");
+      assert.equal(await passwordBox.inputValue(), "ABCDE1234F");
+      return (await workers()) - before;
+    };
+    const readAfterFault = async () => {
+      await hosted(() => window.host.breakWorkers(""));
+      const before = await hosted(() => ({ workers: window.host.workers, parsed: window.host.parsed }));
+      await readerRetry.press("Enter");
+      await tab.frames()[1].waitForFunction((n) => window.host.parsed > n, before.parsed, { timeout: 180_000 });
+      // The statement opens its Review screen; the next read starts from the file form again.
+      await transactionsHeading.waitFor({ timeout: 180_000 });
+      assert.equal(await workers(), before.workers + 1, "a new parser");
+      await leaveDetailed();
+      assert.equal(await couldntFinish.count(), 0);
+      await frame.locator("#cas-file:enabled").waitFor();
+      await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
+      await usePassword("ABCDE1234F");
+    };
+    assert.equal(await failRead("stop"), 0);
+    await readAfterFault();
+    assert.equal(await failRead("stop"), 0);
+    // The stopped parser's replacement never gets Python's files.
+    assert.equal(await failRead("no-ready"), 1);
+    await readAfterFault();
+    assert.equal(await failRead("fatal"), 0);
+    await readAfterFault();
+    assert.equal(await failRead("no-reply", passwordBox), 0);
+    await readAfterFault();
+
+    part();
+    // A file that isn't a CAS says so, with Choose another file in place of Read statement; a new file
+    // clears it.
+    await frame.locator("#cas-file").setInputFiles({ name: "not-a-cas.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 not a statement") });
+    await readButton.press("Enter");
+    await notCas.waitFor({ timeout: 180_000 });
+    const chooseAnother = notCas.getByRole("button", { name: "Choose another file", exact: true });
+    await focused(chooseAnother, "Read statement, not a CAS");
+    assert.equal(await readButton.count(), 0);
+    await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
+    await notCas.waitFor({ state: "detached" });
+    await readButton.waitFor();
+
+    part();
+    // A saved password that no longer opens the statement says so, and asks for its password in its
+    // field, which takes the focus. The saved one stays, for other statements.
+    await hosted(() => { window.host.secrets.set("statement-password", "an-old-password"); });
+    // Opened afresh, the add-on reads the saved password again.
+    await hosted(() => window.host.reopen());
+    await frame.getByText("Using your saved password", { exact: true }).waitFor();
+    await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
+    await readButton.press("Enter");
+    const staleSaved = frame.getByText("Your saved password didn't open this PDF. Type its password.", { exact: true });
+    await staleSaved.waitFor({ timeout: 180_000 });
+    await focused(passwordBox, "Read statement, saved password stale");
+    assert.ok((await passwordBox.getAttribute("aria-describedby")).split(" ").includes(await staleSaved.getAttribute("id")));
+    assert.equal(await passwordBox.inputValue(), "");
+    assert.deepEqual((await host()).secrets, [["statement-password", "an-old-password"]]);
+    await frame.getByRole("checkbox", { name: "Remember this password (replaces the saved one)" }).waitFor({ state: "attached" });
+    await passwordBox.fill("ABCDE1234F");
+    await passwordBox.press("Enter");
+    await transactionsHeading.waitFor({ timeout: 180_000 });
+    assert.deepEqual((await host()).secrets, [["statement-password", "an-old-password"]], "not replaced unless asked");
+    await leaveDetailed();
+    // For the next statement, Use your saved password goes back to it, and Use a different password,
+    // in its place, takes the focus. made-up-cas-no-password.pdf opens with any password, so the read
+    // shows which one it was given.
+    const readWithSaved = async (what) => {
+      await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas-no-password.pdf");
+      await savedPassword.press("Enter");
+      await frame.getByText("Using your saved password", { exact: true }).waitFor();
+      await focused(differentPassword, what);
+      await readButton.press("Enter");
+      await transactionsHeading.waitFor({ timeout: 180_000 });
+      assert.equal(await hosted(() => window.host.passwords.at(-1)), "an-old-password", what);
+      await leaveDetailed();
+    };
+    assert.equal(await passwordBox.inputValue(), "ABCDE1234F", "the field keeps the password typed");
+    await readWithSaved("Use your saved password, after it didn't open another PDF");
+    // So it does after Use a different password, which shows the password typed before.
+    await differentPassword.press("Enter");
+    await focused(passwordBox, "Use a different password, after the saved one was used again");
+    assert.equal(await passwordBox.inputValue(), "ABCDE1234F", "the field keeps the password typed");
+    await readWithSaved("Use your saved password, after Use a different password");
+    // When the saved password doesn't open a PDF again, the file and the password typed before stay.
+    await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
+    await readButton.press("Enter");
+    await staleSaved.waitFor({ timeout: 180_000 });
+    await focused(passwordBox, "Read statement, saved password stale again");
+    assert.equal(await passwordBox.inputValue(), "ABCDE1234F");
+    assert.equal(await fileInput.evaluate((input) => input.files[0]?.name), "made-up-cas.pdf");
+    await passwordBox.press("Enter");
+    await transactionsHeading.waitFor({ timeout: 180_000 });
+    assert.equal(await hosted(() => window.host.passwords.at(-1)), "ABCDE1234F");
+    assert.deepEqual((await host()).secrets, [["statement-password", "an-old-password"]]);
+    await leaveDetailed();
+  } else {
+    part("Seeding holdings with an incomplete detailed import");
+    // This page starts with its own saved password, remembered choices and twelve imported rows.
+    await waiting();
+    await hosted(() => { window.host.secrets.set("statement-password", "ABCDE1234F"); });
+    await resume();
+    await frame.getByText("Using your saved password", { exact: true }).waitFor();
+    await amfiBanner.getByRole("button", { name: "Open Market data settings", exact: true }).click();
+    await hosted(() => { window.host.providers = "fail"; });
+    await revisit();
+    await sizeFrame(1000);
+    await readStatement();
+    await pickOption(fundsSelect(), "Mutual funds (INR)");
+    await dFooter.getByText("5 questions left before importing.", { exact: true }).waitFor();
+    await answerFunds();
+    await pause("import");
+    await importButton.click();
+    await waiting();
+    await hosted(() => {
+      window.host.rejectLine = 1;
+      window.host.failSettings = true;
+    });
+    await resume();
+    await imported(12, 13);
+    await leaveDetailed();
+    await hosted(() => {
+      window.host.failSettings = false;
+      window.host.assets = {};
+      window.host.searches = [];
+      for (const key of window.host.storage.keys()) {
+        if (!key.startsWith("pan:") && key !== "isin:INFZ90K01BA1" && key !== "isin:INFZ91T01CB6") {
+          window.host.storage.delete(key);
+        }
+      }
+    });
+    assert.equal((await host()).storage.length, 3);
     // A summary or depository statement's holdings go to accounts that track holdings, as snapshots,
     // on one Review screen: where they're saved, what needs an answer, and what will be saved.
     const unindexedAside = `holdings-imported:${createHash("sha256")
@@ -5738,132 +5853,43 @@ const runBrowser = async (browser, engine) => {
       Object.assign(window.host, { ...state, storage: new Map(state.storage), creates: [], failCreate: [] });
     }, beforeNewAccounts);
     await hosted(() => { window.host.amfi = false; });
+  }
+};
 
-    await leaveReview();
-
-    if (!(await passwordBox.count())) await frame.getByRole("button", { name: "Use a different password" }).click();
-    await frame.getByRole("button", { name: "Forget saved password" }).click();
-    await frame.getByRole("button", { name: "Forget saved password" }).waitFor({ state: "hidden" });
-    assert.deepEqual((await host()).secrets, []);
-
-    part();
-    // A parser that stops, hits a fatal Python error, never starts or never answers says so in plain
-    // words, with Try again, which starts a new parser and reads the same file with the password
-    // typed, without choosing either again.
-    await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
-    await usePassword("ABCDE1234F");
-    const workers = () => hosted(() => window.host.workers);
-    const couldntFinish = frame.getByRole("alert").filter({ hasText: /^We couldn't finish reading this PDF\. Nothing was saved\./ });
-    const readerRetry = couldntFinish.getByRole("button", { name: "Try again", exact: true });
-    const failRead = async (fault, control = readButton) => {
-      await hosted((fault) => window.host.breakWorkers(fault), fault);
-      const before = await workers();
-      await control.press("Enter");
-      await couldntFinish.waitFor({ timeout: 180_000 });
-      assert.equal(await frame.getByText(/The parser/).count(), 0, "the parser's own words go to the log");
-      await frame.locator("#cas-file:enabled").waitFor();
-      await focused(readerRetry, `A read that failed with ${fault}`);
-      assert.equal(await fileInput.evaluate((input) => input.files[0]?.name), "made-up-cas.pdf");
-      assert.equal(await passwordBox.inputValue(), "ABCDE1234F");
-      return (await workers()) - before;
-    };
-    const readAfterFault = async () => {
-      await hosted(() => window.host.breakWorkers(""));
-      const before = await hosted(() => ({ workers: window.host.workers, parsed: window.host.parsed }));
-      await readerRetry.press("Enter");
-      await tab.frames()[1].waitForFunction((n) => window.host.parsed > n, before.parsed, { timeout: 180_000 });
-      // The statement opens its Review screen; the next read starts from the file form again.
-      await transactionsHeading.waitFor({ timeout: 180_000 });
-      assert.equal(await workers(), before.workers + 1, "a new parser");
-      await leaveDetailed();
-      assert.equal(await couldntFinish.count(), 0);
-      await frame.locator("#cas-file:enabled").waitFor();
-      await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
-      await usePassword("ABCDE1234F");
-    };
-    assert.equal(await failRead("stop"), 0);
-    await readAfterFault();
-    assert.equal(await failRead("stop"), 0);
-    // The stopped parser's replacement never gets Python's files.
-    assert.equal(await failRead("no-ready"), 1);
-    await readAfterFault();
-    assert.equal(await failRead("fatal"), 0);
-    await readAfterFault();
-    assert.equal(await failRead("no-reply", passwordBox), 0);
-    await readAfterFault();
-
-    part();
-    // A file that isn't a CAS says so, with Choose another file in place of Read statement; a new file
-    // clears it.
-    await frame.locator("#cas-file").setInputFiles({ name: "not-a-cas.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 not a statement") });
-    await readButton.press("Enter");
-    await notCas.waitFor({ timeout: 180_000 });
-    const chooseAnother = notCas.getByRole("button", { name: "Choose another file", exact: true });
-    await focused(chooseAnother, "Read statement, not a CAS");
-    assert.equal(await readButton.count(), 0);
-    await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
-    await notCas.waitFor({ state: "detached" });
-    await readButton.waitFor();
-
-    part();
-    // A saved password that no longer opens the statement says so, and asks for its password in its
-    // field, which takes the focus. The saved one stays, for other statements.
-    await hosted(() => { window.host.secrets.set("statement-password", "an-old-password"); });
-    // Opened afresh, the add-on reads the saved password again.
-    await hosted(() => window.host.reopen());
-    await frame.getByText("Using your saved password", { exact: true }).waitFor();
-    await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
-    await readButton.press("Enter");
-    const staleSaved = frame.getByText("Your saved password didn't open this PDF. Type its password.", { exact: true });
-    await staleSaved.waitFor({ timeout: 180_000 });
-    await focused(passwordBox, "Read statement, saved password stale");
-    assert.ok((await passwordBox.getAttribute("aria-describedby")).split(" ").includes(await staleSaved.getAttribute("id")));
-    assert.equal(await passwordBox.inputValue(), "");
-    assert.deepEqual((await host()).secrets, [["statement-password", "an-old-password"]]);
-    await frame.getByRole("checkbox", { name: "Remember this password (replaces the saved one)" }).waitFor({ state: "attached" });
-    await passwordBox.fill("ABCDE1234F");
-    await passwordBox.press("Enter");
-    await transactionsHeading.waitFor({ timeout: 180_000 });
-    assert.deepEqual((await host()).secrets, [["statement-password", "an-old-password"]], "not replaced unless asked");
-    await leaveDetailed();
-    // For the next statement, Use your saved password goes back to it, and Use a different password,
-    // in its place, takes the focus. made-up-cas-no-password.pdf opens with any password, so the read
-    // shows which one it was given.
-    const readWithSaved = async (what) => {
-      await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas-no-password.pdf");
-      await savedPassword.press("Enter");
-      await frame.getByText("Using your saved password", { exact: true }).waitFor();
-      await focused(differentPassword, what);
-      await readButton.press("Enter");
-      await transactionsHeading.waitFor({ timeout: 180_000 });
-      assert.equal(await hosted(() => window.host.passwords.at(-1)), "an-old-password", what);
-      await leaveDetailed();
-    };
-    assert.equal(await passwordBox.inputValue(), "ABCDE1234F", "the field keeps the password typed");
-    await readWithSaved("Use your saved password, after it didn't open another PDF");
-    // So it does after Use a different password, which shows the password typed before.
-    await differentPassword.press("Enter");
-    await focused(passwordBox, "Use a different password, after the saved one was used again");
-    assert.equal(await passwordBox.inputValue(), "ABCDE1234F", "the field keeps the password typed");
-    await readWithSaved("Use your saved password, after Use a different password");
-    // When the saved password doesn't open a PDF again, the file and the password typed before stay.
-    await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas.pdf");
-    await readButton.press("Enter");
-    await staleSaved.waitFor({ timeout: 180_000 });
-    await focused(passwordBox, "Read statement, saved password stale again");
-    assert.equal(await passwordBox.inputValue(), "ABCDE1234F");
-    assert.equal(await fileInput.evaluate((input) => input.files[0]?.name), "made-up-cas.pdf");
-    await passwordBox.press("Enter");
-    await transactionsHeading.waitFor({ timeout: 180_000 });
-    assert.equal(await hosted(() => window.host.passwords.at(-1)), "ABCDE1234F");
-    assert.deepEqual((await host()).secrets, [["statement-password", "an-old-password"]]);
-    await leaveDetailed();
+const runBrowser = async (browser, engine, group) => {
+  const tab = await browser.newPage();
+  tab.setDefaultTimeout(30_000);
+  await tab.addInitScript(watchInput);
+  const violations = [];
+  const errors = [];
+  tab.on("console", (message) => {
+    if (/Content.Security.Policy|Refused/i.test(message.text())) violations.push(message.text());
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await routeSandbox(tab);
+  try {
+    part("The parser's first checks");
+    await tab.goto(sandboxUrl);
+    await tab.waitForFunction(() => window.result, null, { timeout: 180_000 });
+    const { data, ...result } = await tab.evaluate(() => window.result);
+    console.log(engine, result);
+    assert.equal(result.wrongPassword, "password");
+    assert.deepEqual(data, expected);
+    // The add-on's frame. Its document stays until the run without the CSP. Locators from
+    // tab.frameLocator("iframe") look for the iframe again on every call, which took about 115 ms a call in
+    // Chromium and 60 ms in Firefox, against under 2 ms from the frame itself (#346).
+    const frame = tab.frames()[1];
+    // Sent ahead of the part's own calls to the frame, so a write lands after its part is named.
+    namePart = (name) => void frame?.evaluate((name) => { window.host.scenario = name; }, name).catch(() => {});
+    namePart(parts.at(-1)[0]);
+    await runPageChecks(tab, frame, browser, group);
   } catch (error) {
     failed = true;
     console.log(`  FAILED: ${engine} ${error.stack}`);
     await reportState(tab, sandboxUrl, errors);
   }
   namePart = undefined;
+  part("Checking the fake host's writes");
   // Each activity write that broke a rule as it landed fails the run, with the part it landed in and
   // the rule (#389), also when a later step failed because of it.
   const addonFrame = tab.url() === sandboxUrl ? tab.frames()[1] : undefined;
@@ -5895,8 +5921,9 @@ const runBrowser = async (browser, engine) => {
     failed = true;
     console.log("  FAILED: CSP messages:", violations);
   }
+  await tab.close();
 };
-for (const { name, checks } of browsers) {
+for (const { name, groups, checks } of browsers) {
   parts = [];
   checkTimes = new Map();
   part("Launching the browser");
@@ -5905,7 +5932,10 @@ for (const { name, checks } of browsers) {
   try {
     browser = await engines[name === "sequences" || name === "fuzz" ? "chromium" : name].launch();
     engine = `${name} ${browser.version()}`;
-    if (name !== "sequences" && name !== "fuzz") await runBrowser(browser, engine);
+    for (const group of groups) {
+      part(`Opening the ${group} page`);
+      await runBrowser(browser, `${engine} (${group})`, group);
+    }
     const open = async () => {
       const tab = await browser.newPage();
       await routeSandbox(tab);
