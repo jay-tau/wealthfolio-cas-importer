@@ -16,8 +16,6 @@ import { build } from "vite";
 import { browserRuns } from "./selection.mjs";
 
 const browsers = browserRuns(process.argv.slice(2));
-const trial = process.env.CAS_BROWSER_TRIAL;
-const trace = process.env.CAS_BROWSER_TRACE;
 
 // From wealthfolio/wealthfolio apps/frontend/addon-sandbox.html (v3.11.0), with the hash of
 // Wealthfolio's bootstrap script replaced by the hash of this harness.
@@ -44,10 +42,7 @@ const hash = createHash("sha256").update(script).digest("base64");
 // its release, so the click missed (#252). Other sr-only spans stay inline: positioned, they would be blocks,
 // and Playwright would put a space before them in accessible names.
 const statusCss = "[role=status].sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border-width:0}";
-const motionCss = trial === "no-animation"
-  ? "*,*::before,*::after{animation:none!important;transition:none!important}"
-  : "";
-const srcdoc = (head) => `<!doctype html>${head}<style>${statusCss}${motionCss}</style><script>${script}</script>`;
+const srcdoc = (head) => `<!doctype html>${head}<style>${statusCss}</style><script>${script}</script>`;
 const { output } = await build({
   configFile: false,
   logLevel: "silent",
@@ -233,7 +228,6 @@ const routeSandbox = (tab) => tab.route(`${sandboxUrl}**`, async (route) => {
 });
 const runBrowser = async (browser, engine) => {
   const tab = await browser.newPage();
-  if (trace) await tab.context().tracing.start();
   tab.setDefaultTimeout(30_000);
   await tab.addInitScript(watchInput);
   const violations = [];
@@ -255,18 +249,6 @@ const runBrowser = async (browser, engine) => {
     // tab.frameLocator("iframe") look for the iframe again on every call, which took about 115 ms a call in
     // Chromium and 60 ms in Firefox, against under 2 ms from the frame itself (#346).
     const frame = tab.frames()[1];
-    const setFrameStyle = async (style) => {
-      const size = await tab.evaluate((style) => {
-        const iframe = document.querySelector("iframe");
-        if (style === null) iframe.removeAttribute("style");
-        else if (typeof style === "string") iframe.setAttribute("style", style);
-        else Object.assign(iframe.style, style);
-        return [iframe.clientWidth, iframe.clientHeight];
-      }, style);
-      if (trial === "headless") {
-        await frame.waitForFunction(([width, height]) => innerWidth === width && innerHeight === height, size);
-      }
-    };
     // Sent ahead of the part's own calls to the frame, so a write lands after its part is named.
     namePart = (name) => void frame?.evaluate((name) => { window.host.scenario = name; }, name).catch(() => {});
     namePart(parts.at(-1)[0]);
@@ -384,7 +366,9 @@ const runBrowser = async (browser, engine) => {
       const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
       try {
         for (const width of widths) {
-          await setFrameStyle({ width: `${width}px`, height: "900px" });
+          await tab.evaluate((width) => {
+            Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+          }, width);
           const scrolling = await tab.frames()[1].evaluate(async (css) => {
             const sheet = document.createElement("style");
             sheet.textContent = css;
@@ -412,7 +396,11 @@ const runBrowser = async (browser, engine) => {
           assert.deepEqual(scrolling, [], `${what} at ${width} px: nothing scrolls but what's meant to`);
         }
       } finally {
-        await setFrameStyle(before);
+        await tab.evaluate((style) => {
+          const frame = document.querySelector("iframe");
+          if (style === null) frame.removeAttribute("style");
+          else frame.setAttribute("style", style);
+        }, before);
         await tab.frames()[1].evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       }
     });
@@ -427,8 +415,7 @@ const runBrowser = async (browser, engine) => {
     const linksKeepTheirLine = timed("linksKeepTheirLine", async (what, includes, widths = [360, 800]) => {
       const inFrame = tab.frames()[1];
       const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
-      const touch = browser.browserType().name() === "chromium"
-        ? await tab.context().newCDPSession(trial === "headless" ? inFrame : tab) : null;
+      const touch = browser.browserType().name() === "chromium" ? await tab.context().newCDPSession(tab) : null;
       const measured = new Set();
       try {
         await inFrame.evaluate((css) => {
@@ -438,7 +425,9 @@ const runBrowser = async (browser, engine) => {
           document.head.append(sheet);
         }, wealthfolioCss);
         for (const width of widths) {
-          await setFrameStyle({ width: `${width}px`, height: "900px" });
+          await tab.evaluate((width) => {
+            Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+          }, width);
           for (const coarse of touch ? [false, true] : [false]) {
             await touch?.send("Emulation.setTouchEmulationEnabled", { enabled: coarse });
             const links = await inFrame.evaluate(async () => {
@@ -474,7 +463,11 @@ const runBrowser = async (browser, engine) => {
         await touch?.send("Emulation.setTouchEmulationEnabled", { enabled: false });
         await touch?.detach();
         await inFrame.evaluate(() => document.getElementById("links-css")?.remove());
-        await setFrameStyle(before);
+        await tab.evaluate((style) => {
+          const frame = document.querySelector("iframe");
+          if (style === null) frame.removeAttribute("style");
+          else frame.setAttribute("style", style);
+        }, before);
         await inFrame.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       }
     });
@@ -484,7 +477,9 @@ const runBrowser = async (browser, engine) => {
     // padding follows the bar's height each way (WCAG 2.4.11). The frame is left at `width`, 900 px tall.
     const narrowBar = timed("narrowBar", async (bar, button, { width, brief, folded, warnings }) => {
       await tab.setViewportSize({ width: 1280, height: 1000 });
-      await setFrameStyle({ width: `${width}px`, height: "900px" });
+      await tab.evaluate((width) => {
+        Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+      }, width);
       const summary = bar.locator("[id$='-summary']");
       const show = bar.getByRole("button", { name: /^Details( · \d+ warnings?)?$/ });
       const hide = bar.getByRole("button", { name: "Hide details", exact: true });
@@ -562,7 +557,7 @@ const runBrowser = async (browser, engine) => {
         }, wealthfolioCss);
         await bar.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await folds(`${width} px with Wealthfolio's CSS`, 26);
-        await setFrameStyle({ height: "300px" });
+        await tab.evaluate(() => { document.querySelector("iframe").style.height = "300px"; });
         await show.press("Enter");
         await hide.waitFor();
         const place = () => bar.evaluate((b) => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -587,7 +582,7 @@ const runBrowser = async (browser, engine) => {
         await hide.press("Enter");
         await show.waitFor();
       } finally {
-        await setFrameStyle({ height: "900px" });
+        await tab.evaluate(() => { document.querySelector("iframe").style.height = "900px"; });
         await tab.frames()[1].evaluate(() => document.getElementById("narrow-bar-css")?.remove());
         await bar.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       }
@@ -630,7 +625,9 @@ const runBrowser = async (browser, engine) => {
           }
         }, wealthfolioCss);
         for (const { width, theme, rule } of passes) {
-          await setFrameStyle({ width: `${width}px`, height: `${height}px` });
+          await tab.evaluate(({ width, height }) => {
+            Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: `${height}px` });
+          }, { width, height });
           const past = await inFrame.evaluate(async ({ dark, main }) => {
             document.documentElement.classList.toggle("dark", dark);
             document.documentElement.toggleAttribute("data-wealthfolio-main", main);
@@ -764,7 +761,11 @@ const runBrowser = async (browser, engine) => {
           document.documentElement.classList.remove("dark");
           document.documentElement.removeAttribute("data-wealthfolio-main");
         });
-        await setFrameStyle(before);
+        await tab.evaluate((style) => {
+          const frame = document.querySelector("iframe");
+          if (style === null) frame.removeAttribute("style");
+          else frame.setAttribute("style", style);
+        }, before);
         await inFrame.evaluate(async ([x, y]) => {
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           scrollTo(x, y);
@@ -1100,7 +1101,9 @@ const runBrowser = async (browser, engine) => {
     // the frame then renders at its new width before anything is measured (#346).
     const sizeFrame = async (width) => {
       await tab.setViewportSize({ width: 1280, height: 1000 });
-      await setFrameStyle({ width: `${width}px`, height: "900px" });
+      await tab.evaluate((width) => {
+        Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+      }, width);
       await painted();
     };
     // Waits until each fund is looked up and what will be imported is worked out.
@@ -5892,7 +5895,6 @@ const runBrowser = async (browser, engine) => {
     failed = true;
     console.log("  FAILED: CSP messages:", violations);
   }
-  if (trace) await tab.context().tracing.stop({ path: trace });
 };
 for (const { name, checks } of browsers) {
   parts = [];
@@ -5901,16 +5903,8 @@ for (const { name, checks } of browsers) {
   let browser;
   let engine = name;
   try {
-    const options = trial === "headless" ? { channel: "chromium" }
-      : trial === "no-gpu" ? { args: ["--disable-gpu"] } : undefined;
-    browser = await engines[name === "sequences" || name === "fuzz" ? "chromium" : name].launch(options);
+    browser = await engines[name === "sequences" || name === "fuzz" ? "chromium" : name].launch();
     engine = `${name} ${browser.version()}`;
-    if (trace && name === "chromium") {
-      const session = await browser.newBrowserCDPSession();
-      const { gpu } = await session.send("SystemInfo.getInfo");
-      console.log("Rendering:", JSON.stringify({ renderer: gpu.auxAttributes?.glRenderer, features: gpu.featureStatus }));
-      await session.detach();
-    }
     if (name !== "sequences" && name !== "fuzz") await runBrowser(browser, engine);
     const open = async () => {
       const tab = await browser.newPage();
