@@ -20,7 +20,7 @@ const MADE_UP_PANS = new Set([
   "KLMNO5678K", "KLMPS6789Q", "OTHER1234F", "PQRST5678G", "PQRST6789Z", "ZZZZZ9999Z",
 ]);
 const PAN = /(?=([A-Za-z]{5}[0-9]{4}[A-Za-z]))/g;
-// ponytail: ignore long hex hashes in contents, not paths; fixture pins and licenses contain them.
+// ponytail: ignore hash-sized hex runs in contents, not paths; fixture pins and licenses contain them.
 const HASH = /[0-9a-f]{40,}/gi;
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]);
 const KINDS = ["PDF", "PAN", "symlink", "unreadable"];
@@ -70,16 +70,11 @@ function index(data) {
 }
 
 function text(data) {
+  const raw = data.toString("utf8");
+  if (!data.includes(0)) return [raw];
   const even = data.length - data.length % 2;
-  const be = () => Buffer.from(data.subarray(0, even)).swap16().toString("utf16le");
-  if (data[0] === 0xff && data[1] === 0xfe) return [data.toString("utf8"), data.subarray(2, even).toString("utf16le")];
-  if (data[0] === 0xfe && data[1] === 0xff) return [data.toString("utf8"), be().slice(1)];
-  const zeros = [0, 0];
-  const sample = data.subarray(0, 64);
-  for (let i = 0; i < sample.length; i++) if (sample[i] === 0) zeros[i % 2]++;
-  if (sample.length >= 4 && zeros[1] > sample.length / 4) return [data.toString("utf8"), data.subarray(0, even).toString("utf16le")];
-  if (sample.length >= 4 && zeros[0] > sample.length / 4) return [data.toString("utf8"), be()];
-  return [data.toString("utf8")];
+  const bytes = data.subarray(0, even);
+  return [raw, bytes.toString("utf16le"), Buffer.from(bytes).swap16().toString("utf16le")];
 }
 
 function safePath(path) {
@@ -95,7 +90,7 @@ function safePath(path) {
 }
 
 function check(root, mode, report) {
-  const selected = mode === "all" ? null : records(git(["diff", "--cached", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=ACMTU", "-z", "--"], root));
+  const selected = mode === "all" ? null : records(git(["diff", "--cached", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--diff-filter=ACMTU", "-z", "--"], root));
   if (mode !== "all" && !selected) {
     report("Git index", "unreadable");
     return;
@@ -131,15 +126,17 @@ function check(root, mode, report) {
       continue;
     }
     const pdf = /\.pdf$/i.test(path) || data.subarray(0, 1024).includes(PDF);
-    if (pdf && FIXTURES.get(path) !== createHash("sha256").update(data).digest("hex")) report(path, "PDF");
-    if (path === "pnpm-lock.yaml") continue;
+    const fixture = pdf && FIXTURES.get(path) === createHash("sha256").update(data).digest("hex");
+    if (pdf && !fixture) report(path, "PDF");
+    // ponytail: pinned fixture bytes are trusted; binary data can accidentally look like a PAN.
+    if (path === "pnpm-lock.yaml" || fixture) continue;
     for (const content of text(data)) {
       for (const [i, line] of content.split("\n").entries()) {
         const hashes = line.matchAll(HASH);
         let hash = hashes.next().value;
         for (const match of line.matchAll(PAN)) {
           while (hash && hash.index + hash[0].length <= match.index) hash = hashes.next().value;
-          if (hash && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length) continue;
+          if (hash && [40, 64, 128].includes(hash[0].length) && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length) continue;
           if (!MADE_UP_PANS.has(match[1].toUpperCase())) report(path, "PAN", i + 1);
         }
       }

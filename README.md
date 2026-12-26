@@ -1275,12 +1275,16 @@ Enable the pre-commit check in this checkout (it is not enabled by `pnpm install
 git config core.hooksPath .githooks
 ```
 
+The hook and scanner run from the current checkout with your user permissions. Enable them only in
+trusted checkouts and inspect changes to either file before committing.
+
 It checks staged Git index contents, not the working copy, and refuses symlinks and files it can't
 read. Only the 12 made-up PDFs at their listed paths and SHA-256 hashes in
 `scripts/check-private-files.mjs` are allowed; a changed or renamed fixture is refused. It also
 checks paths and contents for PAN-shaped strings outside the made-up values listed there;
-`pnpm-lock.yaml` is skipped for PANs because its hashes can look like one, as are long hexadecimal
-hashes in other file contents (not paths). Run
+`pnpm-lock.yaml` is skipped for PANs because its hashes can look like one, as are 40-, 64- and
+128-character hexadecimal hashes in other file contents (not paths). Exact fixture PDFs are trusted
+as made-up; their binary bytes are not scanned for PANs. Run
 `node scripts/check-private-files.mjs --all` for every tracked file, or `--staged` for staged
 changes (the default). Local output redacts PAN-shaped text in paths and gives content line numbers;
 `--ci` prints counts only. Keep real statements outside Git.

@@ -34,6 +34,7 @@ async function checkout() {
   command(root, ["init", "-q"]);
   command(root, ["config", "user.name", "Made Up"]);
   command(root, ["config", "user.email", "made-up@example.invalid"]);
+  command(root, ["config", "commit.gpgsign", "false"]);
   return { dir, root };
 }
 
@@ -82,6 +83,9 @@ test("checks PDF extensions, contents and exact fixture paths and hashes", async
   await put(root, fixture, "made-up changed fixture");
   stage(root, fixture);
   assert.deepEqual(check(root), [1, `${fixture}: PDF\n`]);
+  await put(root, fixture, unknown);
+  stage(root, fixture);
+  assert.deepEqual(check(root), [1, `${fixture}: PDF\n${fixture}:1: PAN\n`]);
   await put(root, fixture, original);
   stage(root, fixture);
 
@@ -124,7 +128,8 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
 
   const safe = ["safe_", "pqrst", "6789", "z.txt"].join("");
   const shortHash = ["cbdfa", "2354", "e"].join("").padEnd(40, "0");
-  await put(root, safe, `ABCDE1234F\npqrst6789z\n7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383\n${shortHash}\n`);
+  const longHash = "0".repeat(118) + ["cbdfa", "2354", "e"].join("");
+  await put(root, safe, `ABCDE1234F\npqrst6789z\n7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383\n${shortHash}\n${longHash}\n`);
   stage(root, safe);
   await put(root, "pnpm-lock.yaml", `${unknown}\n`);
   stage(root, "pnpm-lock.yaml");
@@ -134,10 +139,17 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
 
   const afterHash = ["ABC", "PZ", "2468", "Q"].join("");
   const beforeHash = ["LMNOP", "2468", "A"].join("");
-  await put(root, "hash-boundary.txt", `${shortHash}${afterHash}\n${beforeHash}${shortHash}`);
+  const boundaryHash = "0".repeat(40);
+  await put(root, "hash-boundary.txt", `${boundaryHash}${afterHash}\n${beforeHash}${boundaryHash}`);
   stage(root, "hash-boundary.txt");
   assert.deepEqual(check(root), [1, "hash-boundary.txt:1: PAN\nhash-boundary.txt:2: PAN\n"]);
   unstage(root, "hash-boundary.txt");
+
+  const oddHash = ["ACEDB", "1111", "A"].join("").padEnd(58, "0");
+  await put(root, "odd-hash.txt", oddHash);
+  stage(root, "odd-hash.txt");
+  assert.deepEqual(check(root), [1, "odd-hash.txt:1: PAN\n"]);
+  unstage(root, "odd-hash.txt");
 
   const known = ["safe_", "ABCDE", "1234", "F.PDF"].join("");
   await put(root, known, "not a PDF");
@@ -148,6 +160,8 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   for (const [name, data] of [
     ["utf16.txt", Buffer.from(`first\n${unknown}`, "utf16le")],
     ["utf16be.txt", Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(`first\n${unknown}`, "utf16le").swap16()])],
+    ["utf16-late.txt", Buffer.from(`${"\u0905".repeat(32)}\n${unknown}`, "utf16le")],
+    ["utf16be-late.txt", Buffer.from(`${"\u0905".repeat(32)}\n${unknown}`, "utf16le").swap16()],
   ]) {
     await put(root, name, data);
     stage(root, name);
@@ -198,6 +212,18 @@ test("refuses symlinks without opening their targets and fails closed on unreada
   assert.deepEqual(check(dir), [1, "Git index: unreadable\n"]);
 });
 
+test("refuses staged gitlinks even when Git is configured to ignore submodules", async () => {
+  const { root } = await checkout();
+  await put(root, "safe.txt", "safe");
+  stage(root, "safe.txt");
+  command(root, ["commit", "-qm", "made-up baseline"]);
+  const oid = command(root, ["rev-parse", "HEAD"]);
+  command(root, ["config", "diff.ignoreSubmodules", "all"]);
+  command(root, ["update-index", "--add", "--cacheinfo", "160000", oid, "module"]);
+  assert.deepEqual(check(root), [1, "module: unreadable\n"]);
+  assert.deepEqual(check(root, ["--all"]), [1, "module: unreadable\n"]);
+});
+
 test("does not redirect temporary repositories to the caller's Git hook environment", async () => {
   const caller = await checkout();
   await put(caller.root, "sentinel.txt", "safe");
@@ -232,6 +258,7 @@ test("does not redirect temporary repositories to the caller's Git hook environm
 
 test("the opt-in hook stops a commit and CI reports zero counts for a clean index", async () => {
   const { root } = await checkout();
+  assert.equal(command(root, ["config", "--local", "commit.gpgsign"]), "false");
   await put(root, "safe.txt", "safe");
   stage(root, "safe.txt");
   command(root, ["commit", "-qm", "made-up baseline"]);
