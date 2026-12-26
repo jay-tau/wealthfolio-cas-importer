@@ -254,6 +254,16 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     unstage(root, name);
   }
 
+  for (const [name, value, little] of [
+    ["utf32-hash-delimiter-le.txt", `\ufeff ${hashPan}\u0930\n`, true],
+    ["utf32-hash-delimiter-be.txt", `\ufeff\u0930${hashPan} \n`, false],
+  ]) {
+    await put(root, name, utf32(value, little));
+    stage(root, name);
+    assert.deepEqual(check(root), [0, ""]);
+    unstage(root, name);
+  }
+
   const competing = Buffer.concat([
     utf32(` ${["ACEDB", "1111", "A"].join("").padEnd(39, "0")}`),
     Buffer.from([0x61, 0, 0, 0x80]),
