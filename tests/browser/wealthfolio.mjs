@@ -108,10 +108,11 @@ try {
   await page.getByRole("dialog").getByRole("button", { name: "Approve & install", exact: true }).click();
   await page.getByRole("link", { name: "CAS Importer (India)", exact: true }).click();
   const frame = page.frameLocator("iframe[sandbox]");
+  const readButton = frame.getByRole("button", { name: "Read statement", exact: true });
   const read = async () => {
     await frame.locator("#cas-file").setInputFiles(`${fixture}.pdf`);
     await frame.locator("#cas-password").fill("ABCDE1234F");
-    await frame.getByRole("button", { name: "Read statement", exact: true }).click();
+    await readButton.click();
     await frame.getByRole("heading", { name: /^Transactions, / }).waitFor({ timeout: 35_000 });
   };
   console.log("Installed the CAS Importer ZIP through Wealthfolio");
@@ -144,9 +145,17 @@ try {
   assert.deepEqual([...importedTransactions].sort(), expected, "Wealthfolio stored all 13 statement transactions");
   console.log("Verified the 13 imported transactions in Wealthfolio");
 
-  await page.reload();
+  // Stay in the add-on so its next read waits for the pending writes of the choices above.
+  await frame.getByRole("button", { name: "Use another file", exact: true }).click();
+  const leave = frame.getByRole("button", { name: "Leave and choose another file", exact: true });
+  await leave.or(readButton).waitFor();
+  if (await leave.isVisible()) await leave.click();
   await read();
-  await frame.getByText("13 imported before, skipped · 26 waiting for earlier purchases", { exact: true }).waitFor();
+  const summary = frame.getByRole("region", { name: "Transactions in this statement" });
+  await summary.getByText("13 imported before, skipped · 26 waiting for earlier purchases", { exact: true }).waitFor().catch(async (error) => {
+    const text = await summary.innerText({ timeout: 1_000 }).catch(() => "No transaction summary shown");
+    throw new Error(`Unexpected reread summary: ${text}`, { cause: error });
+  });
   await frame.getByRole("heading", { name: "Ready to import (0)", exact: true }).waitFor();
   await frame.getByRole("button", { name: "Finish", exact: true }).click();
   await frame.getByText("Finished: nothing from made-up-cas.pdf was imported.", { exact: true }).waitFor();
