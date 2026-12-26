@@ -135,7 +135,11 @@ function check(root, mode, report) {
     if (path === "pnpm-lock.yaml") continue;
     for (const content of text(data)) {
       for (const [i, line] of content.split("\n").entries()) {
-        for (const match of line.replace(HASH, " ").matchAll(PAN)) {
+        const hashes = line.matchAll(HASH);
+        let hash = hashes.next().value;
+        for (const match of line.matchAll(PAN)) {
+          while (hash && hash.index + hash[0].length <= match.index) hash = hashes.next().value;
+          if (hash && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length) continue;
           if (!MADE_UP_PANS.has(match[1].toUpperCase())) report(path, "PAN", i + 1);
         }
       }

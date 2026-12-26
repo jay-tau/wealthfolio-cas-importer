@@ -132,6 +132,13 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   unstage(root, safe);
   unstage(root, "pnpm-lock.yaml");
 
+  const afterHash = ["ABC", "PZ", "2468", "Q"].join("");
+  const beforeHash = ["LMNOP", "2468", "A"].join("");
+  await put(root, "hash-boundary.txt", `${shortHash}${afterHash}\n${beforeHash}${shortHash}`);
+  stage(root, "hash-boundary.txt");
+  assert.deepEqual(check(root), [1, "hash-boundary.txt:1: PAN\nhash-boundary.txt:2: PAN\n"]);
+  unstage(root, "hash-boundary.txt");
+
   const known = ["safe_", "ABCDE", "1234", "F.PDF"].join("");
   await put(root, known, "not a PDF");
   stage(root, known);
