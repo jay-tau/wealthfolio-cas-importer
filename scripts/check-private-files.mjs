@@ -74,7 +74,7 @@ function text(data) {
   if (!data.includes(0)) return [raw];
   const even = data.length - data.length % 2;
   const bytes = data.subarray(0, even);
-  return [raw, bytes.toString("utf16le"), Buffer.from(bytes).swap16().toString("utf16le")];
+  return [raw, bytes.toString("utf16le"), Buffer.from(bytes).swap16().toString("utf16le"), data.toString("latin1").replace(/\0/g, "")];
 }
 
 function safePath(path) {
@@ -126,18 +126,29 @@ function check(root, mode, report) {
       continue;
     }
     const pdf = /\.pdf$/i.test(path) || data.subarray(0, 1024).includes(PDF);
-    const fixture = pdf && FIXTURES.get(path) === createHash("sha256").update(data).digest("hex");
-    if (pdf && !fixture) report(path, "PDF");
+    const hash = pdf ? createHash("sha256").update(data).digest("hex") : null;
+    const fixture = pdf && FIXTURES.get(path) === hash;
+    if (pdf && !fixture) report(path, "PDF", undefined, hash);
     // ponytail: pinned fixture bytes are trusted; binary data can accidentally look like a PAN.
     if (path === "pnpm-lock.yaml" || fixture) continue;
+    const found = new Map();
     for (const content of text(data)) {
+      const seen = new Map();
       for (const [i, line] of content.split("\n").entries()) {
         const hashes = line.matchAll(HASH);
         let hash = hashes.next().value;
         for (const match of line.matchAll(PAN)) {
           while (hash && hash.index + hash[0].length <= match.index) hash = hashes.next().value;
           if (hash && [40, 64, 128].includes(hash[0].length) && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length) continue;
-          if (!MADE_UP_PANS.has(match[1].toUpperCase())) report(path, "PAN", i + 1);
+          const value = match[1].toUpperCase();
+          if (MADE_UP_PANS.has(value)) continue;
+          const key = `${i + 1}:${value}`;
+          const occurrence = (seen.get(key) || 0) + 1;
+          seen.set(key, occurrence);
+          if (occurrence > (found.get(key) || 0)) {
+            found.set(key, occurrence);
+            report(path, "PAN", i + 1);
+          }
         }
       }
     }
@@ -158,9 +169,9 @@ for (const arg of args) {
 }
 if (process.exitCode !== 2) {
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, 0]));
-  const report = (path, kind, line) => {
+  const report = (path, kind, line, hash) => {
     counts[kind]++;
-    if (!ci) process.stdout.write(`${safePath(path)}${line ? `:${line}` : ""}: ${kind}\n`);
+    if (!ci) process.stdout.write(`${safePath(path)}${line ? `:${line}` : ""}: ${kind}${hash ? ` (SHA-256: ${hash})` : ""}\n`);
   };
   try {
     const root = git(["rev-parse", "--show-toplevel"]);

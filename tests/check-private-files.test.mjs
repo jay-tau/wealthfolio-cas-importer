@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +13,13 @@ const unknown = ["LMNOP", "2468", "Q"].join("");
 const pdf = Buffer.concat([Buffer.from("made-up\n"), Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]), Buffer.from("1.7\n")]);
 const dirs = [];
 const emptyCounts = "PDF: 0\nPAN: 0\nsymlink: 0\nunreadable: 0\n";
+const digest = (data) => createHash("sha256").update(data).digest("hex");
+const pdfReport = (path, data) => `${path}: PDF (SHA-256: ${digest(data)})\n`;
+const utf32 = (value, little = true) => {
+  const data = Buffer.alloc(value.length * 4);
+  for (let i = 0; i < value.length; i++) data[little ? "writeUInt32LE" : "writeUInt32BE"](value.charCodeAt(i), i * 4);
+  return data;
+};
 after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
@@ -35,6 +43,8 @@ async function checkout() {
   command(root, ["config", "user.name", "Made Up"]);
   command(root, ["config", "user.email", "made-up@example.invalid"]);
   command(root, ["config", "commit.gpgsign", "false"]);
+  await mkdir(join(root, ".git", "no-hooks"));
+  command(root, ["config", "core.hooksPath", ".git/no-hooks"]);
   return { dir, root };
 }
 
@@ -72,25 +82,26 @@ test("checks PDF extensions, contents and exact fixture paths and hashes", async
 
   await put(root, "plain.PDF", "made-up text");
   stage(root, "plain.PDF");
-  assert.deepEqual(check(root), [1, "plain.PDF: PDF\n"]);
+  assert.deepEqual(check(root), [1, pdfReport("plain.PDF", "made-up text")]);
+  assert.deepEqual(check(root, ["--ci"]), [1, "PDF: 1\nPAN: 0\nsymlink: 0\nunreadable: 0\n"]);
   unstage(root, "plain.PDF");
 
   await put(root, "statement.bin", pdf);
   stage(root, "statement.bin");
-  assert.deepEqual(check(root), [1, "statement.bin: PDF\n"]);
+  assert.deepEqual(check(root), [1, pdfReport("statement.bin", pdf)]);
   unstage(root, "statement.bin");
 
   await put(root, fixture, "made-up changed fixture");
   stage(root, fixture);
-  assert.deepEqual(check(root), [1, `${fixture}: PDF\n`]);
+  assert.deepEqual(check(root), [1, pdfReport(fixture, "made-up changed fixture")]);
   await put(root, fixture, unknown);
   stage(root, fixture);
-  assert.deepEqual(check(root), [1, `${fixture}: PDF\n${fixture}:1: PAN\n`]);
+  assert.deepEqual(check(root), [1, `${pdfReport(fixture, unknown)}${fixture}:1: PAN\n`]);
   await put(root, fixture, original);
   stage(root, fixture);
 
   command(root, ["mv", fixture, "tests/fixtures/renamed.pdf"]);
-  assert.deepEqual(check(root), [1, "tests/fixtures/renamed.pdf: PDF\n"]);
+  assert.deepEqual(check(root), [1, pdfReport("tests/fixtures/renamed.pdf", original)]);
 });
 
 test("finds unlisted PANs in paths and contents, redacts paths and never prints matched text or context", async () => {
@@ -109,7 +120,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
 
   for (const [name, data, output] of [
     [`CAS${unknown}tail.txt`, "safe", "CAS[PAN]tail.txt: PAN\n"],
-    [`CAS${unknown}.pdf`, "not a PDF", "CAS[PAN].pdf: PAN\nCAS[PAN].pdf: PDF\n"],
+    [`CAS${unknown}.pdf`, "not a PDF", `CAS[PAN].pdf: PAN\n${pdfReport("CAS[PAN].pdf", "not a PDF")}`],
     ["adjacent.txt", `prefix${unknown}suffix`, "adjacent.txt:1: PAN\n"],
     ["hex.txt", ["ABCDE", "5678", "A"].join(""), "hex.txt:1: PAN\n"],
   ]) {
@@ -154,7 +165,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   const known = ["safe_", "ABCDE", "1234", "F.PDF"].join("");
   await put(root, known, "not a PDF");
   stage(root, known);
-  assert.deepEqual(check(root), [1, "safe_[PAN].PDF: PDF\n"]);
+  assert.deepEqual(check(root), [1, pdfReport("safe_[PAN].PDF", "not a PDF")]);
   unstage(root, known);
 
   for (const [name, data] of [
@@ -162,6 +173,10 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     ["utf16be.txt", Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(`first\n${unknown}`, "utf16le").swap16()])],
     ["utf16-late.txt", Buffer.from(`${"\u0905".repeat(32)}\n${unknown}`, "utf16le")],
     ["utf16be-late.txt", Buffer.from(`${"\u0905".repeat(32)}\n${unknown}`, "utf16le").swap16()],
+    ["utf32.txt", utf32(`first\n${unknown}`)],
+    ["utf32be.txt", utf32(`first\n${unknown}`, false)],
+    ["utf32-bom.txt", Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), utf32(`first\n${unknown}`)])],
+    ["utf32be-bom.txt", Buffer.concat([Buffer.from([0, 0, 0xfe, 0xff]), utf32(`first\n${unknown}`, false)])],
   ]) {
     await put(root, name, data);
     stage(root, name);
@@ -254,6 +269,30 @@ test("does not redirect temporary repositories to the caller's Git hook environm
   assert.equal(command(caller.root, ["rev-parse", "HEAD"]), before);
   assert.equal(await readFile(join(caller.root, "sentinel.txt"), "utf8"), "safe");
   await assert.rejects(readFile(variables.GIT_INDEX_FILE), { code: "ENOENT" });
+});
+
+test("isolates temporary commits from globally configured hooks", async () => {
+  const dir = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/var/tmp", "cas-privacy-"));
+  dirs.push(dir);
+  const home = join(dir, "home"), hooks = join(dir, "global-hooks");
+  await mkdir(home);
+  await mkdir(hooks);
+  await writeFile(join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n");
+  await chmod(join(hooks, "pre-commit"), 0o755);
+  command(dir, ["config", "--file", join(home, ".gitconfig"), "core.hooksPath", hooks]);
+  const saved = process.env.HOME;
+  try {
+    process.env.HOME = home;
+    const { root } = await checkout();
+    assert.equal(command(root, ["config", "--local", "core.hooksPath"]), ".git/no-hooks");
+    await put(root, "safe.txt", "safe");
+    stage(root, "safe.txt");
+    command(root, ["commit", "-qm", "made-up baseline"]);
+    assert.equal(command(root, ["log", "-1", "--format=%s"]), "made-up baseline");
+  } finally {
+    if (saved === undefined) delete process.env.HOME;
+    else process.env.HOME = saved;
+  }
 });
 
 test("the opt-in hook stops a commit and CI reports zero counts for a clean index", async () => {
