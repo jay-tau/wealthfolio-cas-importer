@@ -183,7 +183,9 @@ test("the opt-in hook stops a commit and CI reports zero counts for a clean inde
   const name = `bad_${unknown}.txt`;
   await put(root, name, "safe");
   stage(root, name);
-  const result = spawnSync("git", ["commit", "-qm", "made-up bad commit"], { cwd: root, encoding: "utf8" });
+  const result = spawnSync("git", ["commit", "-qm", "made-up bad commit"], {
+    cwd: root, encoding: "utf8", env: { ...process.env, CI: "", GITHUB_ACTIONS: "" },
+  });
   assert.equal(result.status, 1);
   assert.equal(result.stdout + result.stderr, "bad_[PAN].txt: PAN\n");
   assert.ok(!result.stderr.includes(unknown));
