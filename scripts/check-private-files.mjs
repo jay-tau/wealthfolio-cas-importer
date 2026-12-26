@@ -20,8 +20,8 @@ const MADE_UP_PANS = new Set([
   "KLMNO5678K", "KLMPS6789Q", "OTHER1234F", "PQRST5678G", "PQRST6789Z", "ZZZZZ9999Z",
 ]);
 const PAN = /(?=([A-Za-z]{5}[0-9]{4}[A-Za-z]))/g;
-// ponytail: ignore hash-sized hex runs in contents, not paths; fixture pins and licenses contain them.
-const HASH = /(?<![A-Za-z0-9])[0-9a-f]{40,}(?![A-Za-z0-9])/gi;
+// ponytail: ignore whole hash-sized hex runs in contents, not paths; fixture pins and licenses contain them.
+const HASH = /[0-9a-f]{10,}/gi;
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]);
 const KINDS = ["PDF", "PAN", "symlink", "unreadable"];
 
@@ -179,11 +179,17 @@ function check(root, mode, report) {
       const seen = new Map();
       let base = 0;
       for (const [i, line] of view.text.split("\n").entries()) {
-        const hashes = line.matchAll(HASH);
-        let hash = hashes.next().value;
+        let hashes, hash;
         for (const match of line.matchAll(PAN)) {
+          if (!hashes) {
+            hashes = line.matchAll(HASH);
+            hash = hashes.next().value;
+          }
           while (hash && hash.index + hash[0].length <= match.index) hash = hashes.next().value;
-          const inHash = Boolean(hash && [40, 64, 128].includes(hash[0].length) && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length);
+          const contained = Boolean(hash && hash.index <= match.index && match.index + match[1].length <= hash.index + hash[0].length);
+          const hexLength = contained ? hash[0].length : 0;
+          const adjacent = contained && (/[A-Za-z0-9]/.test(line[hash.index - 1] || "") || /[A-Za-z0-9]/.test(line[hash.index + hash[0].length] || ""));
+          const inHash = contained && [40, 64, 128].includes(hexLength) && !adjacent;
           const value = match[1].toUpperCase();
           if (MADE_UP_PANS.has(value)) continue;
           if (view.offset !== undefined) {
@@ -192,9 +198,9 @@ function check(root, mode, report) {
             const key = `${start}:${value}`;
             const score = runLength(view.runs, index);
             const previous = utf32Matches.get(key);
-            // Shifted byte orders can decode the same bytes; prefer the longest valid run.
-            if (!previous || score > previous.score || (score === previous.score && (inHash && !previous.inHash || inHash === previous.inHash && view.offset < previous.offset))) {
-              utf32Matches.set(key, { start, value, line: i + 1, inHash, score, offset: view.offset });
+            // Shifted byte orders can decode the same bytes; longer hex runs and adjacent letters disambiguate ties.
+            if (!previous || score > previous.score || score === previous.score && (hexLength > previous.hexLength || hexLength === previous.hexLength && (adjacent && !previous.adjacent || adjacent === previous.adjacent && view.offset < previous.offset))) {
+              utf32Matches.set(key, { start, value, line: i + 1, inHash, score, hexLength, adjacent, offset: view.offset });
             }
             continue;
           }

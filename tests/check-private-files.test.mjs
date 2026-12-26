@@ -229,6 +229,17 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     unstage(root, newlineName);
   }
 
+  const hashPan = ["ACEDB", "1111", "A"].join("").padEnd(40, "0");
+  for (const [name, suffix, expected] of [
+    ["utf32-hash-tie-safe.txt", "", [0, ""]],
+    ["utf32-hash-tie.txt", "G", [1, "utf32-hash-tie.txt:1: PAN\n"]],
+  ]) {
+    await put(root, name, Buffer.concat([Buffer.from([0]), utf32(`${hashPan}${suffix}`, false)]));
+    stage(root, name);
+    assert.deepEqual(check(root), expected);
+    unstage(root, name);
+  }
+
   const second = ["QRSTU", "1357", "V"].join("");
   const mixed = Buffer.concat([utf32(unknown), Buffer.from([0xff, 0xff, 0xff, 0xff, 1]), utf32(second, false)]);
   await put(root, "utf32-mixed.txt", mixed);
