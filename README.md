@@ -1278,21 +1278,23 @@ git config core.hooksPath .githooks
 The hook and scanner run from the current checkout with your user permissions. Enable them only in
 trusted checkouts and inspect changes to either file before committing. If you already use hooks,
 check `git config --show-origin --get core.hooksPath` first: the command above replaces that setting.
-To keep an existing trusted hook setup, call `node scripts/check-private-files.mjs --staged` from
-its pre-commit hook instead.
+Also inspect Git's default hooks directory with `git rev-parse --git-path hooks`. Preserve or restore
+your existing hooks; to keep their chain, call `node scripts/check-private-files.mjs --staged` from
+its pre-commit hook instead. Remove that call when switching to a branch without the scanner.
 
 It checks staged Git index contents, not the working copy, and refuses symlinks and files it can't
 read. Only the 12 made-up PDFs at their listed paths and SHA-256 hashes in
 `scripts/check-private-files.mjs` are allowed; a changed or renamed fixture is refused. It also
 checks paths and contents for PAN-shaped strings outside the made-up values listed there;
-`pnpm-lock.yaml` is skipped for PANs because its hashes can look like one, as are 40-, 64- and
-128-character hexadecimal hashes in other file contents (not paths). Exact fixture PDFs are trusted
+`pnpm-lock.yaml` is skipped for PANs because its hashes can look like one, as are whole 40-, 64- and
+128-character hexadecimal tokens in other file contents (not paths). Exact fixture PDFs are trusted
 as made-up; their binary bytes are not scanned for PANs. Run
 `node scripts/check-private-files.mjs --all` for every tracked file, or `--staged` for staged
 changes (the default). Local output redacts PAN-shaped text in paths, gives content line numbers and
 lists SHA-256 for rejected PDFs; `--ci` prints counts only. Keep real statements outside Git.
 This is not a general PII check: it cannot catch names, folio numbers, amounts, screenshots, or
 other statement formats and cannot find untracked or unstaged data. It does not scan past commits.
+CI runs the scanner from the candidate revision; it is not an independent policy service.
 
 ### Checking real statements offline
 

@@ -21,7 +21,7 @@ const MADE_UP_PANS = new Set([
 ]);
 const PAN = /(?=([A-Za-z]{5}[0-9]{4}[A-Za-z]))/g;
 // ponytail: ignore hash-sized hex runs in contents, not paths; fixture pins and licenses contain them.
-const HASH = /[0-9a-f]{40,}/gi;
+const HASH = /(?<![A-Za-z0-9])[0-9a-f]{40,}(?![A-Za-z0-9])/gi;
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]);
 const KINDS = ["PDF", "PAN", "symlink", "unreadable"];
 
@@ -69,22 +69,29 @@ function index(data) {
   return files;
 }
 
-function utf32(data, little) {
-  const view = Buffer.alloc(Math.floor(data.length / 4));
+function utf32(data, little, offset) {
+  const view = Buffer.alloc(Math.max(0, Math.floor((data.length - offset) / 4)));
   for (let i = 0; i < view.length; i++) {
-    const code = little ? data.readUInt32LE(i * 4) : data.readUInt32BE(i * 4);
+    const at = offset + i * 4;
+    const code = little ? data.readUInt32LE(at) : data.readUInt32BE(at);
     // Only ASCII PANs and line breaks matter; other code points are separators.
     view[i] = code < 0x80 ? code : 0x20;
   }
   return view.toString("ascii");
 }
 
-function text(data) {
+function* text(data) {
   const raw = data.toString("utf8");
-  if (!data.includes(0)) return [raw];
+  yield raw;
+  if (!data.includes(0)) return;
   const even = data.length - data.length % 2;
   const bytes = data.subarray(0, even);
-  return [raw, bytes.toString("utf16le"), Buffer.from(bytes).swap16().toString("utf16le"), utf32(data, true), utf32(data, false)];
+  yield bytes.toString("utf16le");
+  yield Buffer.from(bytes).swap16().toString("utf16le");
+  for (let offset = 0; offset < 4; offset++) {
+    yield utf32(data, true, offset);
+    yield utf32(data, false, offset);
+  }
 }
 
 function safePath(path) {

@@ -140,7 +140,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   const safe = ["safe_", "pqrst", "6789", "z.txt"].join("");
   const shortHash = ["cbdfa", "2354", "e"].join("").padEnd(40, "0");
   const longHash = "0".repeat(118) + ["cbdfa", "2354", "e"].join("");
-  await put(root, safe, `ABCDE1234F\npqrst6789z\n7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383\n${shortHash}\n${longHash}\n`);
+  await put(root, safe, ["ABCDE1234F", "pqrst6789z", "7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383", shortHash, longHash, ""].join("\n"));
   stage(root, safe);
   await put(root, "pnpm-lock.yaml", `${unknown}\n`);
   stage(root, "pnpm-lock.yaml");
@@ -162,6 +162,12 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   assert.deepEqual(check(root), [1, "odd-hash.txt:1: PAN\n"]);
   unstage(root, "odd-hash.txt");
 
+  const embeddedHash = ["ACEDB", "1111", "A"].join("").padEnd(64, "0");
+  await put(root, "embedded-hash.txt", `prefix${embeddedHash}suffix`);
+  stage(root, "embedded-hash.txt");
+  assert.deepEqual(check(root), [1, "embedded-hash.txt:1: PAN\n"]);
+  unstage(root, "embedded-hash.txt");
+
   const known = ["safe_", "ABCDE", "1234", "F.PDF"].join("");
   await put(root, known, "not a PDF");
   stage(root, known);
@@ -173,8 +179,6 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     ["utf16be.txt", Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(`first\n${unknown}`, "utf16le").swap16()])],
     ["utf16-late.txt", Buffer.from(`${"\u0905".repeat(32)}\n${unknown}`, "utf16le")],
     ["utf16be-late.txt", Buffer.from(`${"\u0905".repeat(32)}\n${unknown}`, "utf16le").swap16()],
-    ["utf32.txt", utf32(`first\n${unknown}`)],
-    ["utf32be.txt", utf32(`first\n${unknown}`, false)],
     ["utf32-bom.txt", Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), utf32(`first\n${unknown}`)])],
     ["utf32be-bom.txt", Buffer.concat([Buffer.from([0, 0, 0xfe, 0xff]), utf32(`first\n${unknown}`, false)])],
   ]) {
@@ -182,6 +186,17 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     stage(root, name);
     assert.deepEqual(check(root), [1, `${name}:2: PAN\n`]);
     unstage(root, name);
+  }
+
+  for (let offset = 0; offset < 4; offset++) {
+    for (const little of [true, false]) {
+      const name = `utf32-offset-${offset}-${little ? "le" : "be"}.txt`;
+      const data = Buffer.concat([Buffer.from([1, 2, 3]).subarray(0, offset), utf32(`first\n${unknown}`, little)]);
+      await put(root, name, data);
+      stage(root, name);
+      assert.deepEqual(check(root), [1, `${name}:2: PAN\n`]);
+      unstage(root, name);
+    }
   }
 
   const codepoint = `\u090a${unknown}`;
