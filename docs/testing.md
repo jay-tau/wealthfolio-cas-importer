@@ -47,7 +47,9 @@ and the import sequences; it overrides Hegel's per-test identity seeds in the `c
 `FUZZ_SEED` gives the parser the same seed, since it explicitly sets its own Hegel seed. The
 workflow's optional `seed` input can replay a run: enter the seed printed in its log. Rerunning
 the same GitHub run keeps its run ID and seed. A new manual or scheduled run gets a new ID.
-If a browser job takes over an hour, lower its cases or steps in `.github/workflows/random.yml`.
+GitHub only lists a new workflow for manual dispatch once it exists on `main`; until then, PR CI
+still runs the fixed checks. If a browser job takes over an hour, lower its cases or steps in
+`.github/workflows/random.yml`.
 
 To rerun generated cases locally with the logged seed and budgets:
 

@@ -51,6 +51,7 @@ test("random jobs use longer cases and a shared seed without changing fixed PR c
 
 test("mutation is scheduled and uploads its report even when a threshold fails", async () => {
   const mutation = await readFile(new URL("../.github/workflows/mutation.yml", import.meta.url), "utf8");
+  const config = await readFile(new URL("../stryker.config.mjs", import.meta.url), "utf8");
   assert.match(mutation, /schedule:\s+- cron:/);
   assert.match(mutation, /workflow_dispatch:\s+inputs:\s+threshold:/);
   assert.match(mutation, /contents: read/);
@@ -58,4 +59,5 @@ test("mutation is scheduled and uploads its report even when a threshold fails",
   assert.match(mutation, /MUTATION_BREAK: \$\{\{ inputs\.threshold \}\}/);
   assert.match(mutation, /uses: actions\/upload-artifact@[^\n]+\s+if: \$\{\{ !cancelled\(\) \}\}/);
   assert.match(mutation, /path: reports\/mutation\/mutation\.html/);
+  assert.match(config, /thresholds:\s*\{\s*break:\s*Number\(process\.env\.MUTATION_BREAK \|\| \d+\)/);
 });
