@@ -271,6 +271,13 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   assert.deepEqual(check(root, ["--all"]), [1, "utf32-adjacent-tie.txt:1: PAN\n"]);
   unstage(root, "utf32-adjacent-tie.txt");
 
+  const hexTie = Buffer.concat([Buffer.from([0]), utf32(`${hashPan}0`, false), Buffer.from([0, 0, 0xd8, 0])]);
+  await put(root, "utf32-hex-tie.txt", hexTie);
+  stage(root, "utf32-hex-tie.txt");
+  assert.deepEqual(check(root), [1, "utf32-hex-tie.txt:1: PAN\n"]);
+  assert.deepEqual(check(root, ["--all"]), [1, "utf32-hex-tie.txt:1: PAN\n"]);
+  unstage(root, "utf32-hex-tie.txt");
+
   const line = Buffer.concat([Buffer.from([0]), utf32(`\u090a${unknown} `, false)]);
   await put(root, "utf32-line.txt", line);
   stage(root, "utf32-line.txt");

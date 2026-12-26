@@ -222,7 +222,7 @@ function check(root, mode, report) {
     }
     const reports = [];
     for (const match of matches.values()) {
-      const override = match.aligned?.inHash && match.finding && (match.finding.adjacent && match.finding.score >= match.aligned.score || match.finding.hexLength > match.aligned.hexLength && match.finding.score > match.aligned.score);
+      const override = match.aligned?.inHash && match.finding && match.finding.score >= match.aligned.score && (match.finding.adjacent || match.finding.hexLength > match.aligned.hexLength);
       const chosen = match.aligned?.inHash && !override ? match.aligned : match.finding || match.aligned || (!match.hash ? match.best : null);
       if (chosen && !chosen.inHash) reports.push(chosen);
     }
