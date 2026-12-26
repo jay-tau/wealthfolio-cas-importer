@@ -166,23 +166,25 @@ jobs:
             exit 1
           fi
 
-  # The page checks per browser and Chromium's import sequences and parser fuzz run side by side.
-  # One failing doesn't cancel the others, and CI fails if any of them does.
+  # WebKit runs both page groups in one job. Chromium's import sequences and parser fuzz
+  # share a separate job. One failing doesn't cancel the others.
   browser:
-    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    if: &browser-events github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, firefox, webkit, sequences-fuzz]
+        browser: [webkit, sequences-fuzz]
+    env:
+      BROWSER_CHECKS: ${{ matrix.browser == 'sequences-fuzz' && 'sequences fuzz' || matrix.browser }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Playwright's image has Node 24, the browsers and the Ubuntu packages they need; downloading
     # those packages took some runs past the time limit. Update the tag and digest together when
     # changing playwright-core in package.json.
-    container:
+    container: &playwright-container
       image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       options: --user 1001
-    steps:
+    steps: &browser-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -196,4 +198,72 @@ jobs:
           path: .cache/runtime
           key: runtime-${{ hashFiles('pnpm-lock.yaml', 'runtime.json', 'runtime-requirements.txt') }}
       - run: pnpm runtime
-      - run: pnpm test:browser ${{ matrix.browser == 'sequences-fuzz' && 'sequences fuzz' || matrix.browser }}
+      - name: Run browser checks
+        shell: bash
+        run: |
+          read -r -a checks <<< "$BROWSER_CHECKS"
+          pnpm test:browser "${checks[@]}"
+
+  chromium-detailed:
+    if: *browser-events
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: *playwright-container
+    env:
+      BROWSER_CHECKS: chromium:detailed
+    steps: *browser-steps
+
+  chromium-holdings:
+    if: *browser-events
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: *playwright-container
+    env:
+      BROWSER_CHECKS: chromium:holdings
+    steps: *browser-steps
+
+  firefox-detailed:
+    if: *browser-events
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: *playwright-container
+    env:
+      BROWSER_CHECKS: firefox:detailed
+    steps: *browser-steps
+
+  firefox-holdings:
+    if: *browser-events
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: *playwright-container
+    env:
+      BROWSER_CHECKS: firefox:holdings
+    steps: *browser-steps
+
+  # Branch protection requires these names. A skipped required check would count as passing.
+  chromium:
+    name: browser (chromium)
+    if: &browser-gate-events always() && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    needs: [chromium-detailed, chromium-holdings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DETAILED_RESULT: ${{ needs.chromium-detailed.result }}
+      HOLDINGS_RESULT: ${{ needs.chromium-holdings.result }}
+    steps: &browser-gate
+      - name: Require both browser groups to pass
+        shell: bash
+        run: |
+          printf 'Detailed: %s\nHoldings: %s\n' "$DETAILED_RESULT" "$HOLDINGS_RESULT"
+          [[ "$DETAILED_RESULT" == success && "$HOLDINGS_RESULT" == success ]]
+
+  firefox:
+    name: browser (firefox)
+    if: *browser-gate-events
+    needs: [firefox-detailed, firefox-holdings]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DETAILED_RESULT: ${{ needs.firefox-detailed.result }}
+      HOLDINGS_RESULT: ${{ needs.firefox-holdings.result }}
+    steps: *browser-gate

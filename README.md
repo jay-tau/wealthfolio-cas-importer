@@ -1217,13 +1217,17 @@ segment. It also refuses any backslash, which Wealthfolio reads as `/`; the pack
 
 `pnpm test:browser` runs the parser and the import page inside a copy of Wealthfolio's sandbox
 (sandboxed iframe, the add-on content security policy) in Playwright's browsers, against a fake
-host. With no names, it runs Chromium (including the two checks below), then Firefox; naming a
-browser runs only its page checks. Install them first with
-`pnpm exec playwright-core install chromium firefox`, adding `webkit` to run WebKit. After each
-run it prints how long each part took. CI runs four jobs side by side: `browser (chromium)`,
-`browser (firefox)` and `browser (webkit)` for the page checks, and `browser (sequences-fuzz)` for
-the two checks together in Chromium. A failure in one doesn't stop the others, and CI fails if any
-of them fails.
+host. Each browser runs the detailed and holdings groups on separate pages. To run just one group,
+use `pnpm test:browser chromium:detailed` or `pnpm test:browser firefox:holdings`, for example.
+Naming a browser alone runs both groups. With no names, Chromium also runs the two checks below
+before Firefox runs its page checks. Install the browsers first with
+`pnpm exec playwright-core install chromium firefox`, adding `webkit` to run WebKit. The runner
+prints how long each part took.
+
+CI runs `chromium-detailed`, `chromium-holdings`, `firefox-detailed` and `firefox-holdings` side
+by side. The required checks `browser (chromium)` and `browser (firefox)` pass only when both
+groups for their browser succeed. `browser (webkit)` runs both groups in one job, and
+`browser (sequences-fuzz)` runs the two extra Chromium checks.
 
 First, `tests/browser/import-sequences.mjs` checks detailed and holdings imports of the same made-up
 fund in orders that [Hegel](https://hegel.dev/)'s stateful testing picks, and the fake host after
@@ -1254,14 +1258,13 @@ statements, cut short or with bytes changed. Each must read as a statement or en
 both checks as CI does.
 [docs/testing.md](docs/testing.md#parser-fuzz-check) says how to run more cases and replay a failure.
 
-To run CI's `browser` jobs on your own machine with [act](https://github.com/nektos/act), name one
-matrix entry per run. Run the four one after another, each after the last one ends, so that only one
-job uses memory at a time:
+To run CI's browser jobs on your own machine with [act](https://github.com/nektos/act), select a
+group job by its name, or use one matrix entry for the `browser` job. Run them one at a time to
+limit memory use.
 
 ```bash
-for entry in chromium firefox webkit sequences-fuzz; do
-  act pull_request -W .github/workflows/ci.yml -j browser --matrix "browser:$entry" || echo "$entry failed"
-done
+act pull_request -W .github/workflows/ci.yml -j chromium-detailed
+act pull_request -W .github/workflows/ci.yml -j browser --matrix browser:webkit
 ```
 
 The statements in `tests/fixtures/` are made up. `make_cas.py` (detailed), `make_summary_cas.py`,
