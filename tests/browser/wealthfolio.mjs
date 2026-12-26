@@ -116,7 +116,8 @@ try {
       page: 0, pageSize: 100, accountIdFilter: account.id,
     });
     assert.equal(data.length, meta.totalRowCount, "The search returned all the account's activities");
-    return data.sort((a, b) => a.id.localeCompare(b.id));
+    // The joined asset name can change as Wealthfolio enriches it in the background.
+    return data.map(({ assetName, ...activity }) => activity).sort((a, b) => a.id.localeCompare(b.id));
   };
   assert.deepEqual(await activities(), [], "The funds account starts empty");
 
