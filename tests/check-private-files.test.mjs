@@ -16,8 +16,12 @@ after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
+function cleanEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+}
+
 function command(cwd, args, input) {
-  const result = spawnSync("git", args, { cwd, input });
+  const result = spawnSync("git", args, { cwd, input, env: cleanEnv() });
   assert.equal(result.status, 0, result.stderr?.toString());
   return result.stdout.toString().trim();
 }
@@ -51,7 +55,7 @@ function check(root, args = [], env = {}) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd: root,
     encoding: "utf8",
-    env: { ...process.env, CI: "", GITHUB_ACTIONS: "", ...env },
+    env: { ...cleanEnv(), CI: "", GITHUB_ACTIONS: "", ...env },
   });
   assert.equal(result.stderr, "");
   return [result.status, result.stdout];
@@ -99,8 +103,28 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
   assert.deepEqual(check(root, [], { CI: "true" }), [1, ci]);
   unstage(root, name);
 
+  for (const [name, data, output] of [
+    [`CAS${unknown}tail.txt`, "safe", "CAS[PAN]tail.txt: PAN\n"],
+    [`CAS${unknown}.pdf`, "not a PDF", "CAS[PAN].pdf: PAN\nCAS[PAN].pdf: PDF\n"],
+    ["adjacent.txt", `prefix${unknown}suffix`, "adjacent.txt:1: PAN\n"],
+    ["hex.txt", ["ABCDE", "5678", "A"].join(""), "hex.txt:1: PAN\n"],
+  ]) {
+    await put(root, name, data);
+    stage(root, name);
+    assert.deepEqual(check(root), [1, output]);
+    unstage(root, name);
+  }
+
+  const overlap = ["ABCDE", "1234", "F", "JKLM", "2468", "Q"].join("");
+  const overlapping = `overlap_${overlap}.txt`;
+  await put(root, overlapping, overlap);
+  stage(root, overlapping);
+  assert.deepEqual(check(root), [1, "overlap_[PAN].txt: PAN\noverlap_[PAN].txt:1: PAN\n"]);
+  unstage(root, overlapping);
+
   const safe = ["safe_", "pqrst", "6789", "z.txt"].join("");
-  await put(root, safe, "ABCDE1234F\npqrst6789z\n7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383\n");
+  const shortHash = ["cbdfa", "2354", "e"].join("").padEnd(40, "0");
+  await put(root, safe, `ABCDE1234F\npqrst6789z\n7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383\n${shortHash}\n`);
   stage(root, safe);
   await put(root, "pnpm-lock.yaml", `${unknown}\n`);
   stage(root, "pnpm-lock.yaml");
@@ -167,6 +191,38 @@ test("refuses symlinks without opening their targets and fails closed on unreada
   assert.deepEqual(check(dir), [1, "Git index: unreadable\n"]);
 });
 
+test("does not redirect temporary repositories to the caller's Git hook environment", async () => {
+  const caller = await checkout();
+  await put(caller.root, "sentinel.txt", "safe");
+  stage(caller.root, "sentinel.txt");
+  command(caller.root, ["commit", "-qm", "caller baseline"]);
+  const before = command(caller.root, ["rev-parse", "HEAD"]);
+  const variables = {
+    GIT_DIR: join(caller.root, ".git"),
+    GIT_WORK_TREE: caller.root,
+    GIT_INDEX_FILE: join(caller.root, ".git", "sentinel-index"),
+    GIT_OBJECT_DIRECTORY: join(caller.root, ".git", "objects"),
+  };
+  const saved = Object.fromEntries(Object.keys(variables).map((key) => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, variables);
+    const isolated = await checkout();
+    await put(isolated.root, "file.txt", "safe");
+    stage(isolated.root, "file.txt");
+    command(isolated.root, ["commit", "-qm", "isolated baseline"]);
+    assert.equal(resolve(command(isolated.root, ["rev-parse", "--show-toplevel"])), resolve(isolated.root));
+    assert.deepEqual(check(isolated.root, ["--all", "--ci"]), [0, emptyCounts]);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  assert.equal(command(caller.root, ["rev-parse", "HEAD"]), before);
+  assert.equal(await readFile(join(caller.root, "sentinel.txt"), "utf8"), "safe");
+  await assert.rejects(readFile(variables.GIT_INDEX_FILE), { code: "ENOENT" });
+});
+
 test("the opt-in hook stops a commit and CI reports zero counts for a clean index", async () => {
   const { root } = await checkout();
   await put(root, "safe.txt", "safe");
@@ -184,7 +240,7 @@ test("the opt-in hook stops a commit and CI reports zero counts for a clean inde
   await put(root, name, "safe");
   stage(root, name);
   const result = spawnSync("git", ["commit", "-qm", "made-up bad commit"], {
-    cwd: root, encoding: "utf8", env: { ...process.env, CI: "", GITHUB_ACTIONS: "" },
+    cwd: root, encoding: "utf8", env: { ...cleanEnv(), CI: "", GITHUB_ACTIONS: "" },
   });
   assert.equal(result.status, 1);
   assert.equal(result.stdout + result.stderr, "bad_[PAN].txt: PAN\n");

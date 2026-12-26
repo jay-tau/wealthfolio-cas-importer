@@ -19,7 +19,9 @@ const MADE_UP_PANS = new Set([
   "ABCDE1234F", "ABCDE1234G", "ABCDE5678K", "BBBBB2222B", "FGHIJ5678K",
   "KLMNO5678K", "KLMPS6789Q", "OTHER1234F", "PQRST5678G", "PQRST6789Z", "ZZZZZ9999Z",
 ]);
-const PAN = /(?<![A-Za-z0-9])[A-Za-z]{5}[0-9]{4}[A-Za-z](?![A-Za-z0-9])/g;
+const PAN = /(?=([A-Za-z]{5}[0-9]{4}[A-Za-z]))/g;
+// ponytail: ignore long hex hashes in contents, not paths; fixture pins and licenses contain them.
+const HASH = /[0-9a-f]{40,}/gi;
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]);
 const KINDS = ["PDF", "PAN", "symlink", "unreadable"];
 
@@ -81,7 +83,14 @@ function text(data) {
 }
 
 function safePath(path) {
-  return path.replace(PAN, "[PAN]").replace(/[\x00-\x1f\x7f-\x9f]/g, (char) =>
+  let redacted = "", end = 0;
+  for (const match of path.matchAll(PAN)) {
+    if (match.index >= end) {
+      redacted += path.slice(end, match.index) + "[PAN]";
+    }
+    end = Math.max(end, match.index + match[1].length);
+  }
+  return (redacted + path.slice(end)).replace(/[\x00-\x1f\x7f-\x9f]/g, (char) =>
     `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
@@ -101,7 +110,7 @@ function check(root, mode, report) {
     if (names && !names.has(key)) continue;
     const { path, mode, oid, unmerged } = file;
     for (const match of path.matchAll(PAN)) {
-      if (!MADE_UP_PANS.has(match[0].toUpperCase())) report(path, "PAN");
+      if (!MADE_UP_PANS.has(match[1].toUpperCase())) report(path, "PAN");
     }
     if (unmerged) {
       report(path, "unreadable");
@@ -126,8 +135,8 @@ function check(root, mode, report) {
     if (path === "pnpm-lock.yaml") continue;
     for (const content of text(data)) {
       for (const [i, line] of content.split("\n").entries()) {
-        for (const match of line.matchAll(PAN)) {
-          if (!MADE_UP_PANS.has(match[0].toUpperCase())) report(path, "PAN", i + 1);
+        for (const match of line.replace(HASH, " ").matchAll(PAN)) {
+          if (!MADE_UP_PANS.has(match[1].toUpperCase())) report(path, "PAN", i + 1);
         }
       }
     }
