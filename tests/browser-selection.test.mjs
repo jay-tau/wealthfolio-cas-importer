@@ -30,3 +30,32 @@ test("the browser matrix preserves job names and gives the extras their own comm
   assert.match(workflow, /browser: \[chromium, firefox, webkit, sequences-fuzz\]/);
   assert.match(workflow, /pnpm test:browser \$\{\{ matrix\.browser == 'sequences-fuzz' && 'sequences fuzz' \|\| matrix\.browser \}\}/);
 });
+
+test("random jobs use longer cases and a shared seed without changing fixed PR checks", async () => {
+  const random = await readFile(new URL("../.github/workflows/random.yml", import.meta.url), "utf8");
+  const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(random, /schedule:\s+- cron:/);
+  assert.match(random, /workflow_dispatch:\s+inputs:\s+seed:/);
+  assert.doesNotMatch(random, /pull_request:/);
+  assert.match(random, /contents: read/);
+  assert.match(random, /HEGEL_SEED: \$\{\{ inputs\.seed \|\| github\.run_id \}\}/);
+  assert.match(random, /FUZZ_SEED: \$\{\{ inputs\.seed \|\| github\.run_id \}\}/);
+  assert.match(random, /check: \[sequences, fuzz\]/);
+  assert.match(random, /FUZZ_CASES: 500/);
+  assert.match(random, /SEQUENCE_EXAMPLES: 200\s+SEQUENCE_STEPS: 10/);
+  assert.match(random, /PROPERTY_CASES: 500/);
+  assert.match(random, /runs-on: ubuntu-24\.04/);
+  assert.match(ci, /pull_request:/);
+  assert.doesNotMatch(ci, /FUZZ_CASES|SEQUENCE_EXAMPLES|PROPERTY_CASES|HEGEL_SEED/);
+});
+
+test("mutation is scheduled and uploads its report even when a threshold fails", async () => {
+  const mutation = await readFile(new URL("../.github/workflows/mutation.yml", import.meta.url), "utf8");
+  assert.match(mutation, /schedule:\s+- cron:/);
+  assert.match(mutation, /workflow_dispatch:\s+inputs:\s+threshold:/);
+  assert.match(mutation, /contents: read/);
+  assert.match(mutation, /runs-on: ubuntu-24\.04/);
+  assert.match(mutation, /MUTATION_BREAK: \$\{\{ inputs\.threshold \}\}/);
+  assert.match(mutation, /uses: actions\/upload-artifact@[^\n]+\s+if: \$\{\{ !cancelled\(\) \}\}/);
+  assert.match(mutation, /path: reports\/mutation\/mutation\.html/);
+});
