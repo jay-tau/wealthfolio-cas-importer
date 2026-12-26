@@ -1410,6 +1410,13 @@ its SHA-256, its build provenance and that CHANGELOG section as the notes; a `v<
 makes a pre-release. The release stops before CI if the tag, either version or the CHANGELOG
 doesn't match.
 
+CI installs the bundled ZIP in the minimum supported and latest Wealthfolio web releases and
+imports and rereads the made-up CAS. Before tagging a release, check the desktop app and real
+statements by hand. The web check runs on pull requests, weekly and before a release. On Linux,
+with Bubblewrap and Playwright Chromium installed, run `pnpm bundle` and
+`pnpm test:wealthfolio <extracted-server-directory>`. The check uses a fresh temporary profile
+and a loopback-only network.
+
 For v2.1.0, v2.2.0, v3.0.0, v3.1.0 and v3.2.0, GitHub Actions was unavailable. Each zip was built
 with act from CI's `test` job on the merge commit, checked in Wealthfolio's Linux desktop app and
 published by hand, without a pre-release or build provenance attestation. From v3.3.0 on, GitHub
