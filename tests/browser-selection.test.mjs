@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { buildSandbox } from "./browser/page.mjs";
 import { browserRuns } from "./browser/selection.mjs";
 
 test("browser arguments select only their own checks; no arguments keep the local extras", () => {
@@ -42,4 +43,13 @@ test("CI runs the groups separately and keeps the two required check names", asy
     assert.ok(workflow.includes(`BROWSER_CHECKS: ${name}:detailed`));
     assert.ok(workflow.includes(`BROWSER_CHECKS: ${name}:holdings`));
   }
+});
+
+test("exploration uses the same sandbox and CSP, without the parser preflight", async () => {
+  const { pages } = await buildSandbox(false);
+  assert.match(pages.explore, /iframe sandbox="allow-scripts"/);
+  assert.match(pages.explore, /Content-Security-Policy/);
+  assert.match(pages.explore, /if \(explore\) return frame.contentWindow.postMessage\(\{ files, explore \}/);
+  assert.equal(pages.explore.replace("const explore = true", "const explore = false"), pages[""]);
+  assert.doesNotMatch(pages["no-csp"], /Content-Security-Policy/);
 });

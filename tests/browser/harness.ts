@@ -1176,6 +1176,10 @@ window.addEventListener("message", async ({ data }) => {
     await startFuzz(assets);
     return;
   }
+  if (data.explore) {
+    mount(assets);
+    return;
+  }
   const result: Record<string, unknown> = {};
   let maxGap = 0;
   let last = performance.now();

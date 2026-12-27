@@ -25,6 +25,7 @@
     "test:mutation": "stryker run",
     "test:casparser": "node tests/casparser-tests.mjs",
     "test:browser": "node tests/browser/sandbox.mjs",
+    "test:explore": "bombadil external test --time-limit 60s --exit-on-violation --specification tests/browser/bombadil.spec.mjs -- node tests/browser/bombadil.mjs",
     "test:private": "node --test --test-concurrency=1 tests/private/*.test.mjs"
   },
   "peerDependencies": {
