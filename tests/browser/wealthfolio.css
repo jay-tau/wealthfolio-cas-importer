@@ -7,12 +7,84 @@
 /* Classic's input height, including its sizing utilities. */
 @theme inline {
   --spacing-input-height: var(--input-height);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-border: var(--border);
+  --color-input: var(--input);
 }
 :root {
   --input-height: 2.75rem;
 }
 /* As in Wealthfolio, dark mode is a class on the root. */
 @custom-variant dark (&:where(.dark, .dark *));
+
+/* The accessibility check opts in to Wealthfolio v3.13.0's Classic colours, from
+   apps/frontend/src/themes/generated/themes.css and the base body in globals.css. */
+:root[data-cas-a11y] {
+  --flexoki-bg: 48 100% 97%;
+  --flexoki-bg-2: 51 59% 95%;
+  --flexoki-ui: 51 21% 88%;
+  --flexoki-ui-2: 50 14% 83%;
+  --flexoki-tx: 0 3% 6%;
+  --flexoki-tx-2: 50 3% 36%;
+  --flexoki-re: 3 62% 42%;
+  --flexoki-gr: 73 84% 26%;
+  --flexoki-ye: 45 99% 28%;
+  --background: hsl(var(--flexoki-bg));
+  --foreground: hsl(var(--flexoki-tx));
+  --card: hsl(var(--flexoki-bg-2));
+  --card-foreground: hsl(var(--flexoki-tx));
+  --popover: hsl(var(--flexoki-bg-2));
+  --popover-foreground: hsl(var(--flexoki-tx));
+  --primary: hsl(var(--flexoki-tx));
+  --primary-foreground: hsl(var(--flexoki-bg));
+  --secondary: hsl(var(--flexoki-ui-2));
+  --secondary-foreground: hsl(var(--flexoki-tx-2));
+  --muted: hsl(var(--flexoki-ui));
+  --muted-foreground: hsl(var(--flexoki-tx-2));
+  --accent: hsl(var(--flexoki-ui));
+  --accent-foreground: hsl(var(--flexoki-tx-2));
+  --destructive: hsl(var(--flexoki-re));
+  --success: hsl(var(--flexoki-gr));
+  --warning: hsl(var(--flexoki-ye));
+  --border: hsl(var(--flexoki-ui));
+  --input: hsl(var(--flexoki-ui));
+  --card-bg: var(--card);
+  --card-radius: 0.625rem;
+  --card-border: var(--border);
+  --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+}
+:root[data-cas-a11y].dark {
+  --flexoki-bg: 0 3% 6%;
+  --flexoki-bg-2: 30 4% 11%;
+  --flexoki-ui: 30 3% 15%;
+  --flexoki-ui-2: 40 3% 20%;
+  --flexoki-tx: 55 10% 79%;
+  --flexoki-tx-2: 43 3% 60.5%;
+  --flexoki-re: 5 61% 58.5%;
+  --flexoki-gr: 72 46% 41%;
+  --flexoki-ye: 45 82% 45%;
+  --input: hsl(var(--flexoki-ui-2));
+}
+:root[data-cas-a11y] body {
+  background-color: var(--background);
+  color: var(--foreground);
+}
 
 /* From Wealthfolio v3.13.0's apps/frontend/src/globals.css, without the rules for Wealthfolio's own
    pages. Unlayered, so it beats normal utilities: up to 1,024 px, every .flex and .grid hides what

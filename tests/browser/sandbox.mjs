@@ -1,9 +1,10 @@
 // Checks the parser where it really runs: in a sandbox="allow-scripts" srcdoc iframe with
 // Wealthfolio's add-on CSP, starting its classic Worker from a blob URL. Then parses again
 // without the CSP.
-// Usage: pnpm runtime && pnpm test:browser [chromium[:detailed|:holdings]] [firefox] [webkit] [sequences] [fuzz]
+// Usage: pnpm runtime && pnpm test:browser [chromium[:detailed|:holdings]] [firefox] [webkit[:a11y]] [sequences] [fuzz]
 // A browser name runs both page groups unless one is selected. No names runs Chromium (including
-// import sequences and parser fuzz) then Firefox. The extra checks can also be run on their own.
+// import sequences and parser fuzz) then Firefox. WebKit adds accessibility; webkit:a11y runs it alone.
+// The extra checks can also be run on their own.
 // Needs Playwright's browsers (`pnpm exec playwright-core install chromium firefox`, and `webkit`
 // to run WebKit).
 import assert from "node:assert/strict";
@@ -51,7 +52,7 @@ const { output } = await build({
 const wealthfolioCss = output.find((file) => file.fileName.endsWith(".css")).source;
 
 const paths = [];
-if (browsers.some(({ name }) => name !== "sequences")) {
+if (browsers.some(({ name, groups }) => name === "fuzz" || groups.length)) {
   const runtime = JSON.parse(await readFile("assets/runtime/files.json", "utf8"));
   paths.push(...["files.json", ...runtime.files, ...runtime.wasmParts, ...runtime.wheels].map((name) => `assets/runtime/${name}`));
 }
@@ -5952,6 +5953,12 @@ for (const { name, groups, checks } of browsers) {
       const { checkParserFuzz } = await import("./parser-fuzz.mjs");
       pages.fuzz ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), null, true);
       if (!(await checkParserFuzz({ open, url: `${sandboxUrl}fuzz` }))) failed = true;
+    }
+    if (checks.includes("a11y")) {
+      part("Accessibility (#459)");
+      const { accessibilityStatements, checkAccessibility } = await import("./accessibility.mjs");
+      pages.accessibility ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), accessibilityStatements);
+      if (!(await checkAccessibility({ open, url: `${sandboxUrl}accessibility`, css: wealthfolioCss }))) failed = true;
     }
   } finally {
     if (browser) part("Closing the browser");

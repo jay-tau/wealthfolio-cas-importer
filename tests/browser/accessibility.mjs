@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const fixture = async (name) => JSON.parse(await readFile(`tests/fixtures/made-up-sequence-${name}.json`, "utf8"));
+// ponytail: stubbed statements keep this under 20 s; add a fixture if a new screen diverges.
+export const accessibilityStatements = { detailed: await fixture("detailed"), summary: await fixture("summary") };
+
+// Classic, from Wealthfolio v3.13.0's themes/generated/themes.css. Checking rendered values, not
+// just variables, stops a missing or differently themed harness from producing contrast results.
+export const classicColors = {
+  light: {
+    background: "hsl(48 100% 97%)", foreground: "hsl(0 3% 6%)", muted: "hsl(50 3% 36%)",
+    destructive: "hsl(3 62% 42%)", success: "hsl(73 84% 26%)", warning: "hsl(45 99% 28%)",
+  },
+  dark: {
+    background: "hsl(0 3% 6%)", foreground: "hsl(55 10% 79%)", muted: "hsl(43 3% 60.5%)",
+    destructive: "hsl(5 61% 58.5%)", success: "hsl(72 46% 41%)", warning: "hsl(45 82% 45%)",
+  },
+};
+
+// Exact rule and element, never an entire rule or a component's descendants. Reasons belong to
+// Wealthfolio's markup; new nodes or rules still fail even if they use the same component.
+const hostFindings = [];
+
+export function accessibilityFailures(violations, allowed = hostFindings) {
+  const failures = [], host = [];
+  for (const violation of violations) {
+    if (violation.impact !== "serious" && violation.impact !== "critical") continue;
+    for (const node of violation.nodes) {
+      const target = node.target.join(" > ");
+      const exception = allowed.find((entry) => entry.rule === violation.id && entry.target === target);
+      (exception ? host : failures).push({
+        rule: violation.id, impact: violation.impact, target, html: node.html,
+        reason: exception?.reason ?? node.failureSummary,
+      });
+    }
+  }
+  return { failures, host };
+}
+
+export const contrastAvailable = (light, dark, expected = classicColors) => Object.entries(expected).every(([theme, colors]) =>
+  Object.entries(colors).every(([role, value]) => (theme === "light" ? light : dark)?.[role] === value));
+
+const colors = async (frame, dark) => frame.evaluate((dark) => {
+  document.documentElement.classList.toggle("dark", dark);
+  const probe = document.createElement("span");
+  probe.style.visibility = "hidden";
+  document.body.append(probe);
+  const color = (element, property) => getComputedStyle(element)[property];
+  const values = {};
+  try {
+    values.background = color(document.body, "backgroundColor");
+    values.foreground = color(document.body, "color");
+    for (const role of ["muted", "destructive", "success", "warning"]) {
+      probe.style.color = "";
+      probe.className = `text-${role === "muted" ? "muted-foreground" : role}`;
+      values[role] = color(probe, "color");
+    }
+    return values;
+  } finally {
+    probe.remove();
+  }
+}, dark);
+
+const documentRoot = (frame, dark) => frame.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), dark);
+
+const scan = async (frame, screen, contrast, reported) => {
+  const start = performance.now();
+  for (const dark of [false, true]) {
+    if (dark && !contrast) continue;
+    const theme = dark ? "dark" : "light";
+    const result = await frame.evaluate(async ({ dark, only, contrast }) => {
+      document.documentElement.classList.toggle("dark", dark);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
+      const options = only ? { runOnly: { type: "rule", values: ["color-contrast"] } } : {};
+      if (!contrast) options.rules = { "color-contrast": { enabled: false } };
+      const result = await window.axe.run(document.querySelector("[data-cas-importer]"), options);
+      return result.violations;
+    }, { dark, only: dark, contrast });
+    const { failures, host } = accessibilityFailures(result);
+    for (const finding of failures) reported.failures.push({ screen, theme, ...finding });
+    for (const finding of host) reported.host.set(`${finding.rule} ${finding.target}`, finding);
+    if (dark) await documentRoot(frame, false);
+  }
+  console.log(`  Accessibility: ${screen} ${((performance.now() - start) / 1000).toFixed(1)} s`);
+};
+
+export async function checkAccessibility({ open, url, css }) {
+  const tab = await open();
+  tab.setDefaultTimeout(10_000);
+  const reported = { failures: [], host: new Map() };
+  const started = performance.now();
+  const { default: axe } = await import("axe-core");
+  let frame;
+  const settle = async () => {
+    await frame.waitForFunction(() => window.host.diagnostics.inflight.size === 0);
+    await frame.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await frame.waitForFunction(() => window.host.diagnostics.inflight.size === 0);
+  };
+  const start = async () => {
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.result?.stubbed === true);
+    frame = tab.frames()[1];
+    assert.match(await frame.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content"),
+      /script-src 'sha256-[^']+' 'wasm-unsafe-eval' blob:/);
+    await tab.evaluate(() => Object.assign(document.querySelector("iframe").style, { width: "1000px", height: "900px" }));
+    await frame.evaluate((isin) => {
+      window.host.answers[isin] = [
+        window.host.make.listing(isin),
+        { ...window.host.make.listing("0P0001SMB1"), longName: "Samplefolk Bluechip Fund - Direct Plan - Growth" },
+      ];
+    }, accessibilityStatements.detailed.folios[0].schemes[0].isin);
+    await frame.getByRole("button", { name: "Read statement", exact: true }).waitFor();
+    await settle();
+    await frame.evaluate((css) => {
+      document.documentElement.setAttribute("data-cas-a11y", "");
+      const style = document.createElement("style");
+      style.textContent = css;
+      document.head.append(style);
+    }, css);
+    await frame.evaluate(axe.source);
+    assert.equal(await frame.evaluate(() => window.axe?.version), axe.version, "axe runs in the CSP frame");
+  };
+  const read = async (which) => {
+    await frame.locator("#cas-file").setInputFiles({ name: `made-up-sequence-${which}.pdf`, mimeType: "application/pdf", buffer: Buffer.from(which) });
+    await frame.getByRole("button", { name: "Read statement", exact: true }).click();
+    await frame.getByRole("heading", { name: which === "detailed" ? /^Transactions, / : /^Holdings on / }).waitFor();
+    await frame.getByRole("region", { name: "Which fund is this?", exact: true }).waitFor();
+    await frame.getByText("Searching…", { exact: true }).waitFor({ state: "detached" });
+    await settle();
+  };
+  const pick = async (name, option) => {
+    await frame.getByRole("combobox", { name, exact: true }).click();
+    await frame.getByRole("option", { name: option, exact: true }).click();
+    await settle();
+  };
+  try {
+    await start();
+    const palette = {};
+    for (const [theme, dark] of [["light", false], ["dark", true]]) {
+      palette[theme] = await colors(frame, dark);
+    }
+    await documentRoot(frame, false);
+    const expected = await frame.evaluate((palette) => {
+      const probe = document.createElement("span");
+      document.body.append(probe);
+      const canonical = Object.fromEntries(Object.entries(palette).map(([theme, colors]) => [theme, Object.fromEntries(
+        Object.entries(colors).map(([role, value]) => { probe.style.color = value; return [role, getComputedStyle(probe).color]; }),
+      )]));
+      probe.remove();
+      return canonical;
+    }, classicColors);
+    const contrast = contrastAvailable(palette.light, palette.dark, expected);
+    console.log(`  Accessibility: ${contrast ? "contrast enabled (Wealthfolio Classic colours in light and dark)" : "contrast skipped: Wealthfolio Classic colours missing in light or dark"}`);
+    if (!contrast) console.log("  Accessibility colours:", JSON.stringify({ actual: palette, expected }));
+    await scan(frame, "file form", contrast, reported);
+
+    await read("detailed");
+    await scan(frame, "detailed review (questions open)", contrast, reported);
+    const detailed = accessibilityStatements.detailed;
+    const scheme = detailed.folios[0].schemes[0];
+    const question = frame.getByRole("region", { name: "Which fund is this?", exact: true });
+    assert.equal(await question.getByRole("radio").count(), 2);
+    await question.getByRole("radio").first().dispatchEvent("click");
+    await question.getByRole("button", { name: `Use this fund for ${scheme.scheme}`, exact: true }).click();
+    await question.waitFor({ state: "detached" });
+    await pick(`${detailed.investor_info.name}'s funds`, "Mutual funds (INR)");
+    await frame.getByRole("button", { name: "Import 1 transaction", exact: true }).click();
+    await frame.locator("[id$='-result-title']").getByText("1 transaction imported", { exact: true }).waitFor();
+    await settle();
+    await scan(frame, "detailed result", contrast, reported);
+
+    await start();
+    await read("summary");
+    await scan(frame, "holdings review (questions open)", contrast, reported);
+    const summary = accessibilityStatements.summary;
+    await pick(`${summary.investor_info.name}'s holdings`, "Fund folios (INR)");
+    await frame.getByRole("region", { name: "Which fund is this?", exact: true })
+      .getByRole("button", { name: /use the price on the statement for /i }).click();
+    await frame.getByRole("button", { name: "Save holdings", exact: true }).click();
+    await frame.getByText("Saved 1 holding in Fund folios on 30 Jun.", { exact: true }).waitFor();
+    await settle();
+    await scan(frame, "holdings result", contrast, reported);
+    for (const finding of reported.host.values()) console.log(`  Accessibility: ${finding.rule} ${finding.target}: ${finding.reason}`);
+    for (const finding of reported.failures) console.log(`  FAILED accessibility (${finding.screen}, ${finding.theme}): ${finding.impact} ${finding.rule} ${finding.target}: ${finding.reason}\n${finding.html}`);
+    const elapsed = (performance.now() - started) / 1000;
+    console.log(`  Accessibility: ${elapsed.toFixed(1)} s added`);
+    assert.ok(elapsed < 20, `accessibility scans took ${elapsed.toFixed(1)} s (limit: 20 s)`);
+    return reported.failures.length === 0;
+  } finally {
+    await tab.close();
+  }
+}
