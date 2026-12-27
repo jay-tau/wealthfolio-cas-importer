@@ -7,6 +7,7 @@
 // Needs Playwright's browsers (`pnpm exec playwright-core install chromium firefox`, and `webkit`
 // to run WebKit).
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { chromium, firefox, webkit } from "playwright-core";
 import { buildSandbox, noCspUrl, sandboxUrl } from "./page.mjs";
