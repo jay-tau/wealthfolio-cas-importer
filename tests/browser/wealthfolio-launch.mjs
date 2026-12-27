@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+assert.ok(process.argv[2], "Pass the directory of the extracted Wealthfolio server release");
+const release = resolve(process.argv[2]);
+const server = join(release, "wealthfolio-server");
+const web = join(release, "dist");
+assert.ok(lstatSync(server).isFile() && lstatSync(web).isDirectory(), "Use an extracted Wealthfolio server release");
+
+const node = realpathSync(process.execPath);
+const nodePrefix = dirname(dirname(node));
+const systemNode = node.startsWith("/usr/");
+// Playwright keeps Chromium and its headless shell in sibling revision directories.
+const browserCache = resolve(chromium.executablePath(), "../../..");
+const catalog = new URL("browsers.json", import.meta.resolve("playwright-core/package.json"));
+const { revision } = JSON.parse(readFileSync(catalog, "utf8")).browsers.find(({ name }) => name === "chromium-headless-shell");
+const browser = `chromium_headless_shell-${revision}`;
+const homes = [...new Set([homedir(), userInfo().homedir].map((path) => realpathSync(path)))];
+const inputs = [
+  [process.cwd(), "/checkout"],
+  [server, "/wealthfolio/wealthfolio-server"],
+  [web, "/wealthfolio/dist"],
+  [join(browserCache, browser), `/browsers/${browser}`],
+];
+if (!systemNode) inputs.push([nodePrefix, "/node"]);
+const binds = inputs.flatMap(([input, target]) => {
+  const source = realpathSync(input);
+  assert.ok(source !== "/" && !homes.some((home) => home === source || home.startsWith(`${source}/`)),
+    "A test input cannot expose the host home directory");
+  return ["--ro-bind", source, target];
+});
+
+const result = spawnSync("bwrap", [
+  "--unshare-net", "--unshare-pid", "--die-with-parent", "--clearenv",
+  "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
+  ...["/usr", "/etc", "/bin", "/lib"].flatMap((path) => ["--ro-bind", path, path]),
+  "--ro-bind-try", "/lib64", "/lib64",
+  ...binds,
+  "--chdir", "/checkout", "--setenv", "HOME", "/var/tmp", "--setenv", "PATH", "/usr/bin:/bin",
+  "--setenv", "PLAYWRIGHT_BROWSERS_PATH", "/browsers",
+  "--", systemNode ? node : "/node/bin/node", "tests/browser/wealthfolio.mjs", "/wealthfolio", ...homes,
+], { stdio: "inherit" });
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 1;

@@ -1414,10 +1414,10 @@ CI installs the bundled ZIP in the minimum supported and latest Wealthfolio web 
 imports and rereads the made-up CAS. Before tagging a release, check the desktop app and real
 statements by hand. The web check runs on pull requests, weekly and before a release. On Linux,
 with Node 24.7 or later, Bubblewrap and Playwright Chromium installed, run `pnpm bundle` and
-`pnpm test:wealthfolio <extracted-server-directory>`. The check mounts the host filesystem
-read-only and uses a fresh temporary profile and a loopback-only IP network. Keep the checkout
-and the extracted server outside `/run`, `/tmp` and `/var/tmp`, which are private mounts during
-the test.
+`pnpm test:wealthfolio <extracted-server-directory>`. Bubblewrap mounts the system files, Node,
+Playwright Chromium, the checkout and the server's executable and web assets read-only. The
+check verifies that the host home directory is hidden before starting Wealthfolio. It uses a
+fresh temporary profile in a private `/var/tmp` and a loopback-only IP network.
 
 For v2.1.0, v2.2.0, v3.0.0, v3.1.0 and v3.2.0, GitHub Actions was unavailable. Each zip was built
 with act from CI's `test` job on the merge commit, checked in Wealthfolio's Linux desktop app and

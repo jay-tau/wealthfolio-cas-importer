@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { argon2Sync, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright-core";
 
 const release = resolve(process.argv[2] ?? "");
-assert.ok(process.argv[2], "Pass the directory of the extracted Wealthfolio server release");
+const homes = process.argv.slice(3);
+assert.ok(process.argv[2] && homes.length && homes.every(isAbsolute), "Run pnpm test:wealthfolio to start the sandbox");
+for (const home of homes) {
+  await assert.rejects(lstat(home), { code: "ENOENT" }, "The host home directory must be hidden from Wealthfolio");
+}
 assert.ok(Object.values(networkInterfaces()).flat().every(({ internal }) => internal),
   "Run pnpm test:wealthfolio to isolate Wealthfolio from the network");
 
