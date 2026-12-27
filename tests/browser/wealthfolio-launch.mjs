@@ -19,6 +19,13 @@ const catalog = new URL("browsers.json", import.meta.resolve("playwright-core/pa
 const { revision } = JSON.parse(readFileSync(catalog, "utf8")).browsers.find(({ name }) => name === "chromium-headless-shell");
 const browser = `chromium_headless_shell-${revision}`;
 const homes = [...new Set([homedir(), userInfo().homedir].map((path) => realpathSync(path)))];
+const systemMounts = ["/usr", "/etc", "/bin", "/lib", ...(existsSync("/lib64") ? ["/lib64"] : [])]
+  .map((path) => [realpathSync(path), path]);
+const isWithin = (path, root) => root === "/" || path === root || path.startsWith(`${root}/`);
+for (const path of [realpathSync(process.cwd()), ...homes]) {
+  assert.ok(!systemMounts.some(([source]) => isWithin(path, source)),
+    "The checkout and home directories must be outside the mounted system directories");
+}
 const { name, version } = JSON.parse(readFileSync("package.json", "utf8"));
 const zip = `dist/${name}-${version}.zip`;
 assert.ok(existsSync(zip), `Missing add-on ZIP ${zip}. Run pnpm bundle first.`);
@@ -39,16 +46,15 @@ const inputs = [
 if (!systemNode) inputs.push([node, "/node/bin/node"]);
 const binds = inputs.flatMap(([input, target]) => {
   const source = realpathSync(input);
-  assert.ok(source !== "/" && !homes.some((home) => home === source || home.startsWith(`${source}/`)),
+  assert.ok(!homes.some((home) => isWithin(home, source)),
     "A test input cannot expose the host home directory");
   return ["--ro-bind", source, target];
 });
 
 const result = spawnSync("bwrap", [
-  "--unshare-net", "--unshare-pid", "--die-with-parent", "--clearenv",
+  "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--clearenv",
   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
-  ...["/usr", "/etc", "/bin", "/lib"].flatMap((path) => ["--ro-bind", path, path]),
-  "--ro-bind-try", "/lib64", "/lib64",
+  ...systemMounts.flatMap(([source, target]) => ["--ro-bind", source, target]),
   ...binds,
   "--chdir", "/checkout", "--setenv", "HOME", "/var/tmp", "--setenv", "PATH", "/usr/bin:/bin",
   "--setenv", "PLAYWRIGHT_BROWSERS_PATH", "/browsers",

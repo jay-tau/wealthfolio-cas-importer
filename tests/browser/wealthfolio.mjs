@@ -208,7 +208,12 @@ try {
   try {
     await browser?.close();
   } finally {
-    server?.kill();
+    const running = () => server?.pid && server.exitCode === null && server.signalCode === null;
+    if (running()) {
+      server.kill("SIGTERM");
+      await Promise.race([stopped, setTimeout(5_000, undefined, { ref: false })]);
+      if (running()) server.kill("SIGKILL");
+    }
     await stopped;
     await rm(profile, { recursive: true, force: true });
   }
