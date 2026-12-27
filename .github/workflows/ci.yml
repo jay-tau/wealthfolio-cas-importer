@@ -347,7 +347,19 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --output "$archive" \
             "https://github.com/wealthfolio/wealthfolio/releases/download/$tag/$server.tar.gz"
           printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP"
-          echo "WEALTHFOLIO_SERVER=$RUNNER_TEMP/$server" >> "$GITHUB_ENV"
+          extract=$(mktemp -d "$RUNNER_TEMP/wealthfolio.XXXXXXXX")
+          # Keep archive-controlled diagnostics out of runner logs.
+          if ! tar -xzf "$archive" -C "$extract" -- "$server" >/dev/null 2>&1 ||
+             [[ -L "$extract/$server" || ! -d "$extract/$server" ]]; then
+            echo "Could not extract the expected $server directory" >&2
+            exit 1
+          fi
+          echo "WEALTHFOLIO_SERVER=$extract/$server" >> "$GITHUB_ENV"
       - name: Import and reread a made-up CAS
-        run: timeout 120 pnpm test:wealthfolio "$WEALTHFOLIO_SERVER"
+        shell: bash
+        run: |
+          # Keep sandbox output from being interpreted as workflow commands.
+          marker=$(node -p "require('node:crypto').randomUUID()")
+          printf '::stop-commands::%s\n' "$marker"
+          trap 'printf "\n::%s::\n" "$marker"' EXIT
+          timeout 120 pnpm test:wealthfolio "$WEALTHFOLIO_SERVER" 2>&1

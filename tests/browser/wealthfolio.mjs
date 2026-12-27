@@ -101,7 +101,7 @@ try {
   stopped = new Promise((done) => server.once("close", done));
   server.on("error", (error) => { serverLog += `${error}\n`; });
   for (const output of [server.stdout, server.stderr]) {
-    output.on("data", (chunk) => { serverLog = (serverLog + chunk).slice(-12_000); });
+    output.setEncoding("utf8").on("data", (chunk) => { serverLog = (serverLog + chunk).slice(-12_000); });
   }
   const listening = () => serverLog.includes(`Listening on ${new URL(baseURL).host}`);
   for (let i = 0; i < 100 && server.pid && server.exitCode === null && !listening(); i++) await setTimeout(100);

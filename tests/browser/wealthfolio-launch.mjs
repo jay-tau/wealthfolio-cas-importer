@@ -4,13 +4,15 @@ import { once } from "node:events";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { chromium } from "playwright-core";
 
 assert.ok(process.argv[2], "Pass the directory of the extracted Wealthfolio server release");
 const release = resolve(process.argv[2]);
 const server = join(release, "wealthfolio-server");
 const web = join(release, "dist");
-assert.ok(lstatSync(server).isFile() && lstatSync(web).isDirectory(), "Use an extracted Wealthfolio server release");
+assert.ok(lstatSync(release).isDirectory() && lstatSync(server).isFile() && lstatSync(web).isDirectory(),
+  "Use an extracted Wealthfolio server release");
 
 const node = realpathSync(process.execPath);
 const systemNode = node.startsWith("/usr/");
@@ -63,10 +65,22 @@ const sandbox = spawn("bwrap", [
   "--setenv", "PLAYWRIGHT_BROWSERS_PATH", "/browsers",
   "--", systemNode ? node : "/node/bin/node", "tests/browser/wealthfolio.mjs", "/wealthfolio", ...homes,
 ], { stdio: ["ignore", "pipe", "pipe"] });
-sandbox.stdout?.pipe(process.stdout, { end: false });
-sandbox.stderr?.pipe(process.stderr, { end: false });
+const forward = (source, destination) => source && pipeline(
+  source.setEncoding("utf8"),
+  async function* (chunks) {
+    for await (const chunk of chunks) {
+      yield chunk.replace(/(?![\n\t])\p{Cc}/gu, (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
+    }
+  },
+  destination,
+  { end: false },
+);
 try {
-  const [code] = await once(sandbox, "close");
+  const [[code]] = await Promise.all([
+    once(sandbox, "close"),
+    forward(sandbox.stdout, process.stdout),
+    forward(sandbox.stderr, process.stderr),
+  ]);
   process.exitCode = code ?? 1;
 } catch (error) {
   if (error.code === "ENOENT") throw new Error("Install Bubblewrap (bwrap) to run the Wealthfolio test", { cause: error });

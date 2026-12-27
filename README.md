@@ -1418,7 +1418,8 @@ release. If only the download or checksum step fails, rerun the failed job on th
 Before tagging a release, check the desktop app and real statements by hand.
 
 The web check also runs weekly and on manual CI runs. On Linux, with Node 24.7 or later,
-Bubblewrap and Playwright Chromium installed, run `pnpm bundle` and
+Bubblewrap and Playwright Chromium installed, verify the release archive checksum and extract
+only its server directory into a fresh, empty directory. Run `pnpm bundle` and
 `pnpm test:wealthfolio <extracted-server-directory>`. Bubblewrap mounts the system files, Node,
 Playwright and Chromium, the package manifest, browser test, two made-up fixtures, add-on ZIP,
 and the server's executable and web assets read-only. The test checks that the host home and Git
