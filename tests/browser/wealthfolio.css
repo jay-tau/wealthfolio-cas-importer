@@ -7,6 +7,9 @@
 /* Classic's input height, including its sizing utilities. */
 @theme inline {
   --spacing-input-height: var(--input-height);
+}
+/* Keep semantic colours as variables so opacity utilities such as bg-warning-subtle/60 still work. */
+@theme {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -24,8 +27,12 @@
   --color-destructive: var(--destructive);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-warning-subtle-foreground: var(--warning-subtle-foreground);
+  --color-warning-subtle-border: var(--warning-subtle-border);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-input-bg: var(--input-bg);
 }
 :root {
   --input-height: 2.75rem;
@@ -33,8 +40,9 @@
 /* As in Wealthfolio, dark mode is a class on the root. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* The accessibility check opts in to Wealthfolio v3.13.0's Classic colours, from
-   apps/frontend/src/themes/generated/themes.css and the base body in globals.css. */
+/* The accessibility check opts in to Wealthfolio v3.13.0's Classic colours:
+   https://github.com/wealthfolio/wealthfolio/blob/v3.13.0/apps/frontend/src/themes/generated/themes.css
+   and apps/frontend/src/globals.css (base body and colour aliases). */
 :root[data-cas-a11y] {
   --flexoki-bg: 48 100% 97%;
   --flexoki-bg-2: 51 59% 95%;
@@ -45,6 +53,10 @@
   --flexoki-re: 3 62% 42%;
   --flexoki-gr: 73 84% 26%;
   --flexoki-ye: 45 99% 28%;
+  --color-yellow-50: #faeec6;
+  --color-yellow-200: #eccb60;
+  --color-yellow-800: #664d01;
+  --color-yellow-950: #241e08;
   --background: hsl(var(--flexoki-bg));
   --foreground: hsl(var(--flexoki-tx));
   --card: hsl(var(--flexoki-bg-2));
@@ -62,8 +74,17 @@
   --destructive: hsl(var(--flexoki-re));
   --success: hsl(var(--flexoki-gr));
   --warning: hsl(var(--flexoki-ye));
+  --warning-subtle: var(--color-yellow-50);
+  --warning-subtle-foreground: var(--color-yellow-800);
+  --warning-subtle-border: var(--color-yellow-200);
   --border: hsl(var(--flexoki-ui));
   --input: hsl(var(--flexoki-ui));
+  --input-bg: var(--background);
+  --field-border: var(--input);
+  --button-outline-bg: var(--input-bg);
+  --button-outline-border: var(--input);
+  --button-outline-image: none;
+  --button-outline-hover-bg: var(--accent);
   --card-bg: var(--card);
   --card-radius: 0.625rem;
   --card-border: var(--border);
@@ -80,6 +101,11 @@
   --flexoki-gr: 72 46% 41%;
   --flexoki-ye: 45 82% 45%;
   --input: hsl(var(--flexoki-ui-2));
+  --warning-subtle: var(--color-yellow-950);
+  --warning-subtle-foreground: var(--color-yellow-200);
+  --warning-subtle-border: var(--color-yellow-800);
+  --button-outline-bg: color-mix(in oklab, var(--input) 30%, transparent);
+  --button-outline-hover-bg: color-mix(in oklab, var(--input) 50%, transparent);
 }
 :root[data-cas-a11y] body {
   background-color: var(--background);

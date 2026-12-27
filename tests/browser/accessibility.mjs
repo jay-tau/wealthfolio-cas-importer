@@ -11,10 +11,18 @@ export const classicColors = {
   light: {
     background: "hsl(48 100% 97%)", foreground: "hsl(0 3% 6%)", muted: "hsl(50 3% 36%)",
     destructive: "hsl(3 62% 42%)", success: "hsl(73 84% 26%)", warning: "hsl(45 99% 28%)",
+    warningSubtle: "#faeec6", warningSubtleForeground: "#664d01",
+    warningAlertBackground: "color-mix(in oklab, #faeec6 60%, transparent)",
+    inputBackground: "hsl(48 100% 97%)", inputRenderedBackground: "hsl(48 100% 97%)",
+    buttonOutlineBackground: "hsl(48 100% 97%)",
   },
   dark: {
     background: "hsl(0 3% 6%)", foreground: "hsl(55 10% 79%)", muted: "hsl(43 3% 60.5%)",
     destructive: "hsl(5 61% 58.5%)", success: "hsl(72 46% 41%)", warning: "hsl(45 82% 45%)",
+    warningSubtle: "#241e08", warningSubtleForeground: "#eccb60",
+    warningAlertBackground: "color-mix(in oklab, #241e08 60%, transparent)",
+    inputBackground: "hsl(0 3% 6%)", inputRenderedBackground: "color-mix(in oklab, hsl(40 3% 20%) 30%, transparent)",
+    buttonOutlineBackground: "color-mix(in oklab, hsl(40 3% 20%) 30%, transparent)",
   },
 };
 
@@ -47,6 +55,10 @@ const colors = async (frame, dark) => frame.evaluate((dark) => {
   probe.style.visibility = "hidden";
   document.body.append(probe);
   const color = (element, property) => getComputedStyle(element)[property];
+  const background = (className) => {
+    probe.className = className;
+    return color(probe, "backgroundColor");
+  };
   const values = {};
   try {
     values.background = color(document.body, "backgroundColor");
@@ -56,6 +68,12 @@ const colors = async (frame, dark) => frame.evaluate((dark) => {
       probe.className = `text-${role === "muted" ? "muted-foreground" : role}`;
       values[role] = color(probe, "color");
     }
+    values.warningSubtle = background("bg-warning-subtle");
+    values.warningSubtleForeground = color(document.querySelector('[data-slot="alert-title"]'), "color");
+    values.warningAlertBackground = color(document.querySelector('[data-slot="alert"]'), "backgroundColor");
+    values.inputBackground = background("bg-input-bg");
+    values.inputRenderedBackground = color(document.querySelector("#cas-file"), "backgroundColor");
+    values.buttonOutlineBackground = background("bg-(--button-outline-bg)");
     return values;
   } finally {
     probe.remove();
@@ -112,6 +130,7 @@ export async function checkAccessibility({ open, url, css }) {
       ];
     }, accessibilityStatements.detailed.folios[0].schemes[0].isin);
     await frame.getByRole("button", { name: "Read statement", exact: true }).waitFor();
+    await frame.getByText("Add Indian mutual fund data (recommended)", { exact: true }).waitFor();
     await settle();
     await frame.evaluate((css) => {
       document.documentElement.setAttribute("data-cas-a11y", "");
@@ -146,7 +165,12 @@ export async function checkAccessibility({ open, url, css }) {
       const probe = document.createElement("span");
       document.body.append(probe);
       const canonical = Object.fromEntries(Object.entries(palette).map(([theme, colors]) => [theme, Object.fromEntries(
-        Object.entries(colors).map(([role, value]) => { probe.style.color = value; return [role, getComputedStyle(probe).color]; }),
+        Object.entries(colors).map(([role, value]) => {
+          probe.style.color = value;
+          probe.style.backgroundColor = value;
+          const property = /Background$|^background$|^warningSubtle$/.test(role) ? "backgroundColor" : "color";
+          return [role, getComputedStyle(probe)[property]];
+        }),
       )]));
       probe.remove();
       return canonical;
