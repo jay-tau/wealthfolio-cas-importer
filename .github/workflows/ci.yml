@@ -270,7 +270,11 @@ jobs:
 
   wealthfolio-import:
     name: wealthfolio-import-${{ matrix.version }}
-    if: github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    needs: test
+    if: >-
+      ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+          (github.event_name == 'pull_request' || github.event_name == 'schedule' ||
+           github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') }}
     strategy:
       fail-fast: false
       matrix:
@@ -296,6 +300,18 @@ jobs:
           path: .cache/runtime
           key: runtime-${{ hashFiles('pnpm-lock.yaml', 'runtime.json', 'runtime-requirements.txt') }}
       - run: pnpm bundle
+      - name: Compare the ZIP with the test job's
+        if: needs.test.result == 'success'
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.test.outputs.zip-sha256 }}
+        run: |
+          actual=$(sha256sum dist/*.zip | cut -d ' ' -f 1)
+          printf 'Test job ZIP SHA-256 %s\nImport job ZIP SHA-256 %s\n' "$EXPECTED_SHA256" "$actual"
+          if [[ -z "$EXPECTED_SHA256" || "$actual" != "$EXPECTED_SHA256" ]]; then
+            echo '::error::The Wealthfolio import job built a different ZIP'
+            exit 1
+          fi
       - name: Install Chromium and Bubblewrap
         run: |
           pnpm exec playwright-core install --with-deps --only-shell chromium

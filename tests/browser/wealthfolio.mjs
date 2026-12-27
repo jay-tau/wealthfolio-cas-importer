@@ -13,6 +13,7 @@ assert.ok(process.argv[2] && homes.length && homes.every(isAbsolute), "Run pnpm 
 for (const home of homes) {
   await assert.rejects(lstat(home), { code: "ENOENT" }, "The host home directory must be hidden from Wealthfolio");
 }
+await assert.rejects(lstat("/checkout/.git"), { code: "ENOENT" }, "Checkout Git metadata must be hidden from Wealthfolio");
 assert.ok(Object.values(networkInterfaces()).flat().every(({ internal }) => internal),
   "Run pnpm test:wealthfolio to isolate Wealthfolio from the network");
 

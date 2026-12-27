@@ -1411,13 +1411,19 @@ makes a pre-release. The release stops before CI if the tag, either version or t
 doesn't match.
 
 CI installs the bundled ZIP in the minimum supported and latest Wealthfolio web releases and
-imports and rereads the made-up CAS. Before tagging a release, check the desktop app and real
-statements by hand. The web check runs on pull requests, weekly and before a release. On Linux,
-with Node 24.7 or later, Bubblewrap and Playwright Chromium installed, run `pnpm bundle` and
+imports and rereads the made-up CAS. On pull requests and release runs, both import jobs verify
+that their ZIP matches the one built by the `test` job. Both checks must pass before publishing.
+If the newest Wealthfolio breaks the import, fix the add-on or wait for a corrected Wealthfolio
+release. If only the download or checksum step fails, rerun the failed job on the same tag.
+Before tagging a release, check the desktop app and real statements by hand.
+
+The web check also runs weekly and on manual CI runs. On Linux, with Node 24.7 or later,
+Bubblewrap and Playwright Chromium installed, run `pnpm bundle` and
 `pnpm test:wealthfolio <extracted-server-directory>`. Bubblewrap mounts the system files, Node,
-Playwright Chromium, the checkout and the server's executable and web assets read-only. The
-check verifies that the host home directory is hidden before starting Wealthfolio. It uses a
-fresh temporary profile in a private `/var/tmp` and a loopback-only IP network.
+Playwright and Chromium, the package manifest, browser test, two made-up fixtures, add-on ZIP,
+and the server's executable and web assets read-only. The test checks that the host home and Git
+metadata are hidden before starting Wealthfolio. It uses a fresh temporary profile in a private
+`/var/tmp` and a loopback-only IP network.
 
 For v2.1.0, v2.2.0, v3.0.0, v3.1.0 and v3.2.0, GitHub Actions was unavailable. Each zip was built
 with act from CI's `test` job on the merge commit, checked in Wealthfolio's Linux desktop app and

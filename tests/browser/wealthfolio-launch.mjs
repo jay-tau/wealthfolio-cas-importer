@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
@@ -19,8 +19,19 @@ const catalog = new URL("browsers.json", import.meta.resolve("playwright-core/pa
 const { revision } = JSON.parse(readFileSync(catalog, "utf8")).browsers.find(({ name }) => name === "chromium-headless-shell");
 const browser = `chromium_headless_shell-${revision}`;
 const homes = [...new Set([homedir(), userInfo().homedir].map((path) => realpathSync(path)))];
+const { name, version } = JSON.parse(readFileSync("package.json", "utf8"));
+const zip = `dist/${name}-${version}.zip`;
+assert.ok(existsSync(zip), `Missing add-on ZIP ${zip}. Run pnpm bundle first.`);
+const checkoutInputs = [
+  "package.json",
+  "tests/browser/wealthfolio.mjs",
+  "tests/fixtures/made-up-cas.pdf",
+  "tests/fixtures/made-up-cas.json",
+  zip,
+  "node_modules/playwright-core",
+];
 const inputs = [
-  [process.cwd(), "/checkout"],
+  ...checkoutInputs.map((path) => [path, `/checkout/${path}`]),
   [server, "/wealthfolio/wealthfolio-server"],
   [web, "/wealthfolio/dist"],
   [join(browserCache, browser), `/browsers/${browser}`],
