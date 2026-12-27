@@ -63,8 +63,8 @@ const sandbox = spawn("bwrap", [
   "--setenv", "PLAYWRIGHT_BROWSERS_PATH", "/browsers",
   "--", systemNode ? node : "/node/bin/node", "tests/browser/wealthfolio.mjs", "/wealthfolio", ...homes,
 ], { stdio: ["ignore", "pipe", "pipe"] });
-sandbox.stdout.pipe(process.stdout, { end: false });
-sandbox.stderr.pipe(process.stderr, { end: false });
+sandbox.stdout?.pipe(process.stdout, { end: false });
+sandbox.stderr?.pipe(process.stderr, { end: false });
 try {
   const [code] = await once(sandbox, "close");
   process.exitCode = code ?? 1;
