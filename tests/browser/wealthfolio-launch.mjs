@@ -19,8 +19,10 @@ const catalog = new URL("browsers.json", import.meta.resolve("playwright-core/pa
 const { revision } = JSON.parse(readFileSync(catalog, "utf8")).browsers.find(({ name }) => name === "chromium-headless-shell");
 const browser = `chromium_headless_shell-${revision}`;
 const homes = [...new Set([homedir(), userInfo().homedir].map((path) => realpathSync(path)))];
-const systemMounts = ["/usr", "/etc", "/bin", "/lib", ...(existsSync("/lib64") ? ["/lib64"] : [])]
-  .map((path) => [realpathSync(path), path]);
+const systemMounts = [
+  "/usr", "/bin", "/lib",
+  ...["/lib64", "/etc/ld.so.cache", "/etc/os-release", "/etc/fonts"].filter(existsSync),
+].map((path) => [realpathSync(path), path]);
 const isWithin = (path, root) => root === "/" || path === root || path.startsWith(`${root}/`);
 for (const path of [realpathSync(process.cwd()), ...homes]) {
   assert.ok(!systemMounts.some(([source]) => isWithin(path, source)),
@@ -52,7 +54,7 @@ const binds = inputs.flatMap(([input, target]) => {
 });
 
 const result = spawnSync("bwrap", [
-  "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
+  "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
   ...systemMounts.flatMap(([source, target]) => ["--ro-bind", source, target]),
   ...binds,
