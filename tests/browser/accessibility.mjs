@@ -49,57 +49,61 @@ export function accessibilityFailures(violations, allowed = hostFindings) {
 export const contrastAvailable = (light, dark, expected = classicColors) => Object.entries(expected).every(([theme, colors]) =>
   Object.entries(colors).every(([role, value]) => (theme === "light" ? light : dark)?.[role] === value));
 
-const colors = async (frame, dark) => frame.evaluate((dark) => {
+const settleTheme = (frame, dark) => frame.evaluate(async (dark) => {
   document.documentElement.classList.toggle("dark", dark);
-  const probe = document.createElement("span");
-  probe.style.visibility = "hidden";
-  document.body.append(probe);
-  const color = (element, property) => getComputedStyle(element)[property];
-  const background = (className) => {
-    probe.className = className;
-    return color(probe, "backgroundColor");
-  };
-  const values = {};
-  try {
-    values.background = color(document.body, "backgroundColor");
-    values.foreground = color(document.body, "color");
-    for (const role of ["muted", "destructive", "success", "warning"]) {
-      probe.style.color = "";
-      probe.className = `text-${role === "muted" ? "muted-foreground" : role}`;
-      values[role] = color(probe, "color");
-    }
-    values.warningSubtle = background("bg-warning-subtle");
-    values.warningSubtleForeground = color(document.querySelector('[data-slot="alert-title"]'), "color");
-    values.warningAlertBackground = color(document.querySelector('[data-slot="alert"]'), "backgroundColor");
-    values.inputBackground = background("bg-input-bg");
-    values.inputRenderedBackground = color(document.querySelector("#cas-file"), "backgroundColor");
-    values.buttonOutlineBackground = background("bg-(--button-outline-bg)");
-    return values;
-  } finally {
-    probe.remove();
-  }
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
 }, dark);
 
-const documentRoot = (frame, dark) => frame.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), dark);
+const colors = async (frame, dark) => {
+  await settleTheme(frame, dark);
+  return frame.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.visibility = "hidden";
+    document.body.append(probe);
+    const color = (element, property) => getComputedStyle(element)[property];
+    const background = (className) => {
+      probe.className = className;
+      return color(probe, "backgroundColor");
+    };
+    const values = {};
+    try {
+      values.background = color(document.body, "backgroundColor");
+      values.foreground = color(document.body, "color");
+      for (const role of ["muted", "destructive", "success", "warning"]) {
+        probe.style.color = "";
+        probe.className = `text-${role === "muted" ? "muted-foreground" : role}`;
+        values[role] = color(probe, "color");
+      }
+      values.warningSubtle = background("bg-warning-subtle");
+      values.warningSubtleForeground = color(document.querySelector('[data-slot="alert-title"]'), "color");
+      values.warningAlertBackground = color(document.querySelector('[data-slot="alert"]'), "backgroundColor");
+      values.inputBackground = background("bg-input-bg");
+      values.inputRenderedBackground = color(document.querySelector("#cas-file"), "backgroundColor");
+      values.buttonOutlineBackground = background("bg-(--button-outline-bg)");
+      return values;
+    } finally {
+      probe.remove();
+    }
+  });
+};
 
 const scan = async (frame, screen, contrast, reported) => {
   const start = performance.now();
   for (const dark of [false, true]) {
     if (dark && !contrast) continue;
     const theme = dark ? "dark" : "light";
-    const result = await frame.evaluate(async ({ dark, only, contrast }) => {
-      document.documentElement.classList.toggle("dark", dark);
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
+    await settleTheme(frame, dark);
+    const result = await frame.evaluate(async ({ only, contrast }) => {
       const options = only ? { runOnly: { type: "rule", values: ["color-contrast"] } } : {};
       if (!contrast) options.rules = { "color-contrast": { enabled: false } };
       const result = await window.axe.run(document.querySelector("[data-cas-importer]"), options);
       return result.violations;
-    }, { dark, only: dark, contrast });
+    }, { only: dark, contrast });
     const { failures, host } = accessibilityFailures(result);
     for (const finding of failures) reported.failures.push({ screen, theme, ...finding });
     for (const finding of host) reported.host.set(`${finding.rule} ${finding.target}`, finding);
-    if (dark) await documentRoot(frame, false);
+    if (dark) await settleTheme(frame, false);
   }
   console.log(`  Accessibility: ${screen} ${((performance.now() - start) / 1000).toFixed(1)} s`);
 };
@@ -160,7 +164,7 @@ export async function checkAccessibility({ open, url, css }) {
     for (const [theme, dark] of [["light", false], ["dark", true]]) {
       palette[theme] = await colors(frame, dark);
     }
-    await documentRoot(frame, false);
+    await settleTheme(frame, false);
     const expected = await frame.evaluate((palette) => {
       const probe = document.createElement("span");
       document.body.append(probe);

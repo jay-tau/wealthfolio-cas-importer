@@ -67,6 +67,7 @@ test("contrast needs all of Wealthfolio's real colours in both themes", () => {
   assert.equal(contrastAvailable({ ...classicColors.light, muted: "black" }, classicColors.dark), false);
   assert.equal(contrastAvailable(classicColors.light, { ...classicColors.dark, warning: "white" }), false);
   assert.equal(contrastAvailable(classicColors.light, undefined), false);
+  assert.equal(contrastAvailable({ ...classicColors.light, inputRenderedBackground: "rgba(255, 252, 240, 0.584)" }, classicColors.dark), false);
   for (const role of ["warningSubtle", "warningSubtleForeground", "warningAlertBackground", "inputBackground", "inputRenderedBackground", "buttonOutlineBackground"]) {
     assert.equal(contrastAvailable({ ...classicColors.light, [role]: undefined }, classicColors.dark), false, `light ${role}`);
     assert.equal(contrastAvailable(classicColors.light, { ...classicColors.dark, [role]: undefined }), false, `dark ${role}`);
