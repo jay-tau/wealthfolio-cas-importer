@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 
 assert.ok(process.argv[2], "Pass the directory of the extracted Wealthfolio server release");
@@ -12,7 +12,6 @@ const web = join(release, "dist");
 assert.ok(lstatSync(server).isFile() && lstatSync(web).isDirectory(), "Use an extracted Wealthfolio server release");
 
 const node = realpathSync(process.execPath);
-const nodePrefix = dirname(dirname(node));
 const systemNode = node.startsWith("/usr/");
 // Playwright keeps Chromium and its headless shell in sibling revision directories.
 const browserCache = resolve(chromium.executablePath(), "../../..");
@@ -26,7 +25,7 @@ const inputs = [
   [web, "/wealthfolio/dist"],
   [join(browserCache, browser), `/browsers/${browser}`],
 ];
-if (!systemNode) inputs.push([nodePrefix, "/node"]);
+if (!systemNode) inputs.push([node, "/node/bin/node"]);
 const binds = inputs.flatMap(([input, target]) => {
   const source = realpathSync(input);
   assert.ok(source !== "/" && !homes.some((home) => home === source || home.startsWith(`${source}/`)),
