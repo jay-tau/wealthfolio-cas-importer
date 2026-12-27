@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
@@ -53,7 +54,7 @@ const binds = inputs.flatMap(([input, target]) => {
   return ["--ro-bind", source, target];
 });
 
-const result = spawnSync("bwrap", [
+const sandbox = spawn("bwrap", [
   "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
   ...systemMounts.flatMap(([source, target]) => ["--ro-bind", source, target]),
@@ -61,6 +62,13 @@ const result = spawnSync("bwrap", [
   "--chdir", "/checkout", "--setenv", "HOME", "/var/tmp", "--setenv", "PATH", "/usr/bin:/bin",
   "--setenv", "PLAYWRIGHT_BROWSERS_PATH", "/browsers",
   "--", systemNode ? node : "/node/bin/node", "tests/browser/wealthfolio.mjs", "/wealthfolio", ...homes,
-], { stdio: ["ignore", "inherit", "inherit"] });
-if (result.error) throw result.error;
-process.exitCode = result.status ?? 1;
+], { stdio: ["ignore", "pipe", "pipe"] });
+sandbox.stdout.pipe(process.stdout, { end: false });
+sandbox.stderr.pipe(process.stderr, { end: false });
+try {
+  const [code] = await once(sandbox, "close");
+  process.exitCode = code ?? 1;
+} catch (error) {
+  if (error.code === "ENOENT") throw new Error("Install Bubblewrap (bwrap) to run the Wealthfolio test", { cause: error });
+  throw error;
+}
