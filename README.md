@@ -1263,7 +1263,7 @@ on `PATH`, then run `pnpm runtime`, `pnpm exec playwright-core install chromium`
 `pnpm test:explore`. It uses the fake host and `made-up-cas.pdf` in the same sandbox and CSP;
 it checks the busy form, reaching detailed Review and the fake host's write failures (the probe
 does not import). The trace path prints at exit; inspect it with `bombadil trace <path> --json`.
-This single-fixture probe is not scheduled in CI.
+An incomplete run fails, and this single-fixture probe is not scheduled in CI.
 
 To run CI's browser jobs on your own machine with [act](https://github.com/nektos/act), select a
 group job by its name, or use one matrix entry for the `browser` job. Run them one at a time to

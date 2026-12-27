@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { probeExit } from "./browser/bombadil-run.mjs";
 import { buildSandbox } from "./browser/page.mjs";
 import { browserRuns } from "./browser/selection.mjs";
 
@@ -52,4 +53,10 @@ test("exploration uses the same sandbox and CSP, without the parser preflight", 
   assert.match(pages.explore, /if \(explore\) return frame.contentWindow.postMessage\(\{ files, explore \}/);
   assert.equal(pages.explore.replace("const explore = true", "const explore = false"), pages[""]);
   assert.doesNotMatch(pages["no-csp"], /Content-Security-Policy/);
+});
+
+test("Bombadil only passes when all probe properties are definite", () => {
+  assert.equal(probeExit(0, "Exited after time limit hit\n"), 1);
+  assert.equal(probeExit(0, "Exited as all properties are definite\r\n"), 0);
+  assert.equal(probeExit(2, "Exited due to violation\n"), 2);
 });

@@ -6,10 +6,11 @@ import { buildSandbox, exploreUrl } from "./page.mjs";
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const fixture = fileURLToPath(new URL("../fixtures/made-up-cas.pdf", import.meta.url));
 const reading = "Reading the statement…";
+const question = "Go to the next question";
 const sendState = (state, notApplied) => send({ type: "state", state, ...(notApplied && { not_applied: notApplied }) });
 
 const snapshot = async (frame, errors) => {
-  const state = await frame.evaluate((errors) => {
+  const state = await frame.evaluate(({ errors, question }) => {
     const file = document.querySelector("#cas-file");
     const read = [...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Read statement");
     const status = document.querySelector("[role=status][id$='-reading']");
@@ -24,14 +25,14 @@ const snapshot = async (frame, errors) => {
       reading: status?.textContent ?? "",
       held: window.host.pause === "storage" && typeof window.host.resume === "function",
       review: heading.startsWith("Transactions,"),
-      question: buttons.some((button) => button.textContent.trim() === "Go to the next question"),
+      question: buttons.some((button) => button.textContent.trim() === question),
       questionFocused: document.activeElement?.getAttribute("role") === "combobox",
       failure: file?.closest("fieldset")?.querySelector("[role=alert]")?.textContent.trim() ?? null,
       writeFailures: window.host.writeFailures,
       writes: window.host.writes.length,
       errors,
     };
-  }, errors);
+  }, { errors, question });
   if (state.failure) console.error(state.failure);
   return state;
 };
@@ -85,12 +86,14 @@ const run = async () => {
           return true;
         });
         if (!held) return "The read was not held";
-        await frame.waitForFunction(() =>
-          [...document.querySelectorAll("h2")].some((heading) => heading.textContent.startsWith("Transactions,")) ||
-          document.querySelector("#cas-file")?.closest("fieldset")?.querySelector("[role=alert]"),
-        null, { timeout: 10_000 });
+        await frame.waitForFunction((question) => {
+          const heading = [...document.querySelectorAll("h2")].some((heading) => heading.textContent.startsWith("Transactions,"));
+          const button = [...document.querySelectorAll("button")].some((button) =>
+            button.textContent.trim() === question && !button.matches(":disabled") && button.getClientRects().length);
+          return (heading && button) || document.querySelector("#cas-file")?.closest("fieldset")?.querySelector("[role=alert]");
+        }, question, { timeout: 10_000 });
       } else if (action === "question") {
-        const button = frame.getByRole("button", { name: "Go to the next question", exact: true });
+        const button = frame.getByRole("button", { name: question, exact: true });
         if (!await button.count() || !await button.isEnabled()) return "Question button unavailable";
         await button.click({ timeout: 5_000 });
         await frame.waitForFunction(() => document.activeElement?.getAttribute("role") === "combobox", null, { timeout: 5_000 });
