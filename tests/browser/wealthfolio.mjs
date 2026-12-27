@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { argon2Sync, randomBytes } from "node:crypto";
-import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
@@ -48,9 +47,18 @@ const activityTypes = {
   DIVIDEND_REINVEST: ["DIVIDEND"],
   DIVIDEND_PAYOUT: ["DIVIDEND", "WITHDRAWAL"],
 };
-const expectedActivities = expectedTransactions.flatMap(([date, symbol, type, amount]) =>
-  activityTypes[type].map((activityType, i) => [date, type, activityType, i === 0 ? symbol : "", "INR", amount]),
-).sort();
+const schemes = statement.folios.flatMap((folio) => folio.schemes);
+const expectedActivities = expectedTransactions.flatMap(([date, symbol, type, amount]) => {
+  const [activityType, cashType] = activityTypes[type];
+  const fund = [date, type, activityType, symbol, "INR", amount];
+  if (type !== "DIVIDEND_PAYOUT") {
+    const [, , isin] = funds.find(([code]) => code === symbol);
+    const row = schemes.find((scheme) => scheme.isin === isin)?.transactions.find((row) => row.date === date && row.type === type);
+    assert.ok(row?.units != null && row.nav != null, `Expected fixture units and NAV for ${symbol} on ${date}`);
+    fund.push(activityType === "SELL" ? Math.abs(Number(row.units)) : Number(row.units), Number(row.nav));
+  }
+  return cashType ? [fund, [date, type, cashType, "", "INR", amount]] : [fund];
+}).sort();
 
 const password = randomBytes(24).toString("hex");
 const salt = randomBytes(16);
@@ -159,10 +167,14 @@ try {
   assert.ok(imported.ok(), `Wealthfolio import failed: HTTP ${imported.status()}`);
   await frame.getByText(`13 transactions imported into ${accountName}`, { exact: true }).waitFor();
   const stored = await activities();
-  const importedActivities = stored.map(({ date, sourceRecordId, metadata, activityType, assetSymbol, currency, amount }) => {
+  const importedActivities = stored.map(({ date, sourceRecordId, metadata, activityType, assetSymbol, currency, amount, quantity, unitPrice }) => {
     assert.match(sourceRecordId, /^addon:cas-importer:/);
-    return [date.slice(0, 10), metadata?.addons?.["cas-importer"]?.casparserType,
-      activityType, assetSymbol, currency, Number(amount)];
+    const type = metadata?.addons?.["cas-importer"]?.casparserType;
+    const row = [date.slice(0, 10), type, activityType, assetSymbol, currency, Number(amount)];
+    if (activityType === "BUY" || activityType === "SELL" || (activityType === "DIVIDEND" && type === "DIVIDEND_REINVEST")) {
+      row.push(Number(quantity), Number(unitPrice));
+    }
+    return row;
   });
   assert.deepEqual(importedActivities.sort(), expectedActivities, "Wealthfolio stored the expected fund and cash activities");
   console.log("Verified the 13 imported transactions in Wealthfolio");

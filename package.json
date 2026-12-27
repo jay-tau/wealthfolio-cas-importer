@@ -25,7 +25,7 @@
     "test:mutation": "stryker run",
     "test:casparser": "node tests/casparser-tests.mjs",
     "test:browser": "node tests/browser/sandbox.mjs",
-    "test:wealthfolio": "bwrap --unshare-net --dev-bind / / --die-with-parent -- node tests/browser/wealthfolio.mjs",
+    "test:wealthfolio": "bwrap --unshare-net --unshare-pid --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --tmpfs /var/tmp --die-with-parent -- node tests/browser/wealthfolio.mjs",
     "test:private": "node --test --test-concurrency=1 tests/private/*.test.mjs"
   },
   "peerDependencies": {
