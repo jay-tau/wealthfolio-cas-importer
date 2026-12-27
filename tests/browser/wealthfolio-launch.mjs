@@ -52,13 +52,13 @@ const binds = inputs.flatMap(([input, target]) => {
 });
 
 const result = spawnSync("bwrap", [
-  "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--clearenv",
+  "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
   "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
   ...systemMounts.flatMap(([source, target]) => ["--ro-bind", source, target]),
   ...binds,
   "--chdir", "/checkout", "--setenv", "HOME", "/var/tmp", "--setenv", "PATH", "/usr/bin:/bin",
   "--setenv", "PLAYWRIGHT_BROWSERS_PATH", "/browsers",
   "--", systemNode ? node : "/node/bin/node", "tests/browser/wealthfolio.mjs", "/wealthfolio", ...homes,
-], { stdio: "inherit" });
+], { stdio: ["ignore", "inherit", "inherit"] });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;
