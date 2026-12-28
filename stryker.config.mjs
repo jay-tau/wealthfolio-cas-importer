@@ -6,6 +6,7 @@ export default {
   // Runs only the test files that run a change's code.
   coverageAnalysis: "perTest",
   concurrency: 1,
+  thresholds: { break: Number(process.env.MUTATION_BREAK || 84) },
   mutate: [
     "src/cas/**/*.ts",
     "src/lib/**/*.ts",
