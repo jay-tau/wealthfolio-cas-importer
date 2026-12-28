@@ -1,19 +1,20 @@
 # Coverage, mutation testing and fuzzing
 
-`pnpm test:coverage` reports Node's test coverage for `src/`. `pnpm test:mutation` changes code in
-`src/cas` and `src/lib` to see whether a test fails. Coverage is opt-in; mutation runs weekly and
-fails below its configured score.
+`pnpm test:coverage` reports Node's test coverage for `src/` and CI enforces minimums.
+`pnpm test:mutation` changes code in `src/cas` and `src/lib` to see whether a test fails;
+it runs weekly and fails below its configured score.
 The [parser fuzz check](#parser-fuzz-check) reads damaged PDFs with the add-on's parser. CI runs it
 in `browser (sequences-fuzz)`, alongside the import sequences in Chromium.
 
 Use Node 24.23.0 or a newer 24.x release and pnpm 10.5.1 or a newer 10.x release. Run
-`pnpm install` first.
+`pnpm install` first. `pnpm lint` runs ESLint on scripts, tests and the worker and Ruff on Python.
+It needs Python 3 with venv and pip; Ruff's version and wheel hashes are in `lint-requirements.txt`.
 
 ## Wealthfolio compatibility
 
 CI's `wealthfolio-minimum` job installs `@wealthfolio/addon-sdk` and `@wealthfolio/ui` at
 `manifest.json`'s `minWealthfolioVersion` on every pull request and on pushes to `main`. It
-checks both installed versions, then runs `pnpm runtime`, `pnpm lint`, `pnpm test` and
+checks both installed versions, then runs `pnpm runtime`, `pnpm lint`, `pnpm test:coverage` and
 `pnpm build`, in that order. The `wealthfolio-latest` job does the same with each package's
 newest published version, every Monday at 06:17 UTC and when **CI** is run manually from GitHub's
 Actions tab. GitHub emails the user who last changed the schedule when a scheduled run fails
@@ -81,8 +82,10 @@ pnpm test:coverage
 
 `pnpm test:coverage` runs the same tests as `pnpm test` (`node --test tests/*.test.mjs`) with
 Node's built-in coverage. Node 24.23.0 added `--test-coverage-include-all`. A failing test fails
-the command. After the test results, Node prints each file's line, branch and function percentages
-and lists its uncovered lines. The last row gives the totals.
+the command, as do totals below 90% lines, 97% branches or 98% functions. After the test results,
+Node prints each file's line, branch and function percentages and lists its uncovered lines. The
+last row gives the totals. These minimums are just below the current totals; they catch drops, not
+how well everything is tested: the report leaves out the pages and Python code, as detailed below.
 
 ### Files in the report
 

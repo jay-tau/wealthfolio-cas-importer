@@ -234,7 +234,10 @@ export async function checkParserFuzz({ open, url }) {
     if (!alreadyClosed) {
       try {
         await race(tab.close(), 10_000);
-        if (!tab.isClosed()) throw new Failed("the page was still open after the close attempt");
+        if (!tab.isClosed()) {
+          passed = false;
+          console.log("  FAILED: parser fuzz: closing the page: the page was still open after the close attempt");
+        }
       } catch (error) {
         passed = false;
         console.log(`  FAILED: parser fuzz: closing the page: ${error?.message ?? error}`);
