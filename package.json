@@ -26,6 +26,7 @@
     "test:mutation": "stryker run",
     "test:casparser": "node tests/casparser-tests.mjs",
     "test:browser": "node tests/browser/sandbox.mjs",
+    "test:wealthfolio": "node tests/browser/wealthfolio-launch.mjs",
     "test:private": "node --test --test-concurrency=1 tests/private/*.test.mjs"
   },
   "peerDependencies": {
