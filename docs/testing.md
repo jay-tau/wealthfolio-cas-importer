@@ -22,9 +22,11 @@ It does not open issues. The existing `test` job still uses the pinned dependenc
 the zip for releases; neither compatibility check changes `package.json`, `pnpm-lock.yaml` or
 the published zip.
 
-These checks cover the packages' types and components, not the Wealthfolio app itself. They do
-not run a desktop or web app or verify host behavior; the browser jobs use the add-on's sandbox
-harness instead.
+These compatibility checks cover the packages' types and components, not the Wealthfolio app
+itself. The separate `wealthfolio-import-minimum` and `wealthfolio-import-latest` jobs install
+the ZIP in released Wealthfolio servers and import and reread the made-up CAS on pull requests,
+weekly/manual CI and release tags via `pnpm test:wealthfolio`. The browser jobs use the add-on's
+sandbox harness instead.
 
 ## Random tests
 
