@@ -58,6 +58,8 @@ const ADDON = {
   "assets/runtime/b.whl": "b".repeat(1000),
   "assets/runtime/a.json": "{}",
   "assets/runtime/C.txt": "C",
+  "node_modules/axe-core/axe.min.js": "development only",
+  "tests/browser/accessibility.mjs": "development only",
   "README.md": await readFile("README.md"),
   LICENSE: await readFile("LICENSE"),
   "THIRD_PARTY_NOTICES.md": await readFile("THIRD_PARTY_NOTICES.md"),

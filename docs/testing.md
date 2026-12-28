@@ -10,6 +10,16 @@ Use Node 24.23.0 or a newer 24.x release and pnpm 10.5.1 or a newer 10.x release
 `pnpm install` first. `pnpm lint` runs ESLint on scripts, tests and the worker and Ruff on Python.
 It needs Python 3 with venv and pip; Ruff's version and wheel hashes are in `lint-requirements.txt`.
 
+## Browser accessibility
+
+WebKit's CI job scans the file form, both Review screens with questions open, and both results
+with axe-core. It runs in the add-on's CSP frame, without changing that policy; the package is
+development-only. The scan fails on serious and critical findings, except exact Wealthfolio UI
+elements listed with their reason in `tests/browser/accessibility.mjs` (none currently). It checks
+Classic's real colours in light and dark before including contrast; if either is missing, it reports
+that contrast was skipped. Run just this check with `pnpm exec playwright-core install webkit` and
+`pnpm test:browser webkit:a11y`.
+
 ## Wealthfolio compatibility
 
 CI's `wealthfolio-minimum` job installs `@wealthfolio/addon-sdk` and `@wealthfolio/ui` at
