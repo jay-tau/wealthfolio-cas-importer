@@ -267,3 +267,101 @@ jobs:
       DETAILED_RESULT: ${{ needs.firefox-detailed.result }}
       HOLDINGS_RESULT: ${{ needs.firefox-holdings.result }}
     steps: *browser-gate
+
+  wealthfolio-import:
+    name: wealthfolio-import-${{ matrix.version }}
+    needs: test
+    if: >-
+      ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+          (github.event_name == 'pull_request' || github.event_name == 'schedule' ||
+           github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [minimum, latest]
+    # Keep upstream compatibility failures visible without blocking a release.
+    continue-on-error: ${{ github.event_name == 'push' && github.ref_type == 'tag' && matrix.version == 'latest' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/runtime
+          key: runtime-${{ hashFiles('pnpm-lock.yaml', 'runtime.json', 'runtime-requirements.txt') }}
+      - run: pnpm bundle
+      - name: Compare the ZIP with the test job's
+        if: needs.test.result == 'success'
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.test.outputs.zip-sha256 }}
+        run: |
+          actual=$(sha256sum dist/*.zip | cut -d ' ' -f 1)
+          printf 'Test job ZIP SHA-256 %s\nImport job ZIP SHA-256 %s\n' "$EXPECTED_SHA256" "$actual"
+          if [[ -z "$EXPECTED_SHA256" || "$actual" != "$EXPECTED_SHA256" ]]; then
+            echo '::error::The Wealthfolio import job built a different ZIP'
+            exit 1
+          fi
+      - name: Install Chromium and Bubblewrap
+        run: |
+          pnpm exec playwright-core install --with-deps --only-shell chromium
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+              'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
+      - name: Download and verify the Wealthfolio server
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          if [[ "$VERSION" == minimum ]]; then
+            tag=v3.13.0
+            checksum=1855c5590b69ac597eef4074e91a8c575649e40719923eadf00fa726d2c0e5bb
+            if [[ "v$(jq -r .minWealthfolioVersion manifest.json)" != "$tag" ]]; then
+              echo 'Update the pinned Wealthfolio server version and checksum to match manifest.json' >&2
+              exit 1
+            fi
+          else
+            release=$(timeout --kill-after=5 60 gh api repos/wealthfolio/wealthfolio/releases/latest)
+            tag=$(jq -er '.tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$release")
+          fi
+          server="wealthfolio-server-${tag#v}-linux-amd64"
+          archive="$RUNNER_TEMP/$server.tar.gz"
+          if [[ "$VERSION" == latest ]]; then
+            checksum=$(jq -er --arg archive "$server.tar.gz" '.assets[] | select(.name == $archive) |
+              .digest | select(test("^sha256:[0-9a-f]{64}$")) | ltrimstr("sha256:")' <<< "$release")
+          fi
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 --retry-max-time 60 --output "$archive" \
+            "https://github.com/wealthfolio/wealthfolio/releases/download/$tag/$server.tar.gz"
+          printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
+          extract=$(mktemp -d "$RUNNER_TEMP/wealthfolio.XXXXXXXX")
+          # Keep archive-controlled diagnostics out of runner logs.
+          if ! tar -xzf "$archive" -C "$extract" -- "$server" >/dev/null 2>&1 ||
+             [[ -L "$extract/$server" || ! -d "$extract/$server" ]]; then
+            echo "Could not extract the expected $server directory" >&2
+            exit 1
+          fi
+          echo "WEALTHFOLIO_SERVER=$extract/$server" >> "$GITHUB_ENV"
+      - name: Import and reread a made-up CAS
+        shell: bash
+        run: |
+          # Keep sandbox output from being interpreted as workflow commands.
+          marker=$(node -p "require('node:crypto').randomUUID()")
+          printf '::stop-commands::%s\n' "$marker"
+          trap 'printf "\n::%s::\n" "$marker"' EXIT
+          timeout --kill-after=5 120 pnpm test:wealthfolio "$WEALTHFOLIO_SERVER" 2>&1
