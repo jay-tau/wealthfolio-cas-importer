@@ -1,6 +1,6 @@
 // Generated checks of exact decimal math, counts and quantities in words, the names the Review
 // screen shows, and the rows a detailed statement maps to, with Hegel. Each property runs 50
-// made-up cases of bounded size. The expected results come from the generated inputs, using digits
+// made-up cases by default (PROPERTY_CASES overrides it). Expected results use digits
 // and BigInt for the decimal checks.
 //
 // For a failing generated case, Hegel prints a shrunk example and a token. To replay it, run the
@@ -23,7 +23,11 @@ import { nameNumber } from "../src/lib/name-number.ts";
 import { plural } from "../src/lib/plural.ts";
 import { quantity } from "../src/lib/review-format.ts";
 
-const SETTINGS = { testCases: 50 };
+const cases = Number(process.env.PROPERTY_CASES ?? 50);
+assert.ok(Number.isSafeInteger(cases) && cases > 0, "PROPERTY_CASES must be a positive safe integer");
+const SETTINGS = { testCases: cases };
+const { seed, derandomize } = hegel.resolveSettings();
+console.log(`# property tests: ${cases} cases, seed ${seed ?? (derandomize ? "derived from each test's identity" : "random")}`);
 const pow10 = (power) => 10n ** BigInt(power);
 const digit = gs.integers({ minValue: 1, maxValue: 9 });
 

@@ -1,0 +1,70 @@
+name: Random tests
+
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Optional unsigned 64-bit seed (defaults to the run ID)
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  HEGEL_SEED: ${{ inputs.seed || github.run_id }}
+  FUZZ_SEED: ${{ inputs.seed || github.run_id }}
+
+jobs:
+  browser:
+    name: random-browser (${{ matrix.check }})
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [sequences, fuzz]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+      options: --user 1001
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - run: pnpm install --frozen-lockfile
+      - if: matrix.check == 'fuzz'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/runtime
+          key: runtime-${{ hashFiles('pnpm-lock.yaml', 'runtime.json', 'runtime-requirements.txt') }}
+      - if: matrix.check == 'fuzz'
+        run: pnpm runtime
+      - run: pnpm test:browser ${{ matrix.check }}
+        env:
+          FUZZ_CASES: 500
+          SEQUENCE_EXAMPLES: 200
+          SEQUENCE_STEPS: 10
+
+  properties:
+    name: random-properties
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --test tests/hegel-properties.test.mjs
+        env:
+          PROPERTY_CASES: 500
