@@ -1,12 +1,14 @@
 # Coverage, mutation testing and fuzzing
 
-`pnpm test:coverage` reports Node's test coverage for `src/`. `pnpm test:mutation` changes code in
-`src/cas` and `src/lib` to see whether a test fails. Both checks are opt-in and have no minimum score.
+`pnpm test:coverage` reports Node's test coverage for `src/` and CI enforces minimums.
+`pnpm test:mutation` changes code in `src/cas` and `src/lib` to see whether a test fails;
+it runs weekly and fails below its configured score.
 The [parser fuzz check](#parser-fuzz-check) reads damaged PDFs with the add-on's parser. CI runs it
 in `browser (sequences-fuzz)`, alongside the import sequences in Chromium.
 
 Use Node 24.23.0 or a newer 24.x release and pnpm 10.5.1 or a newer 10.x release. Run
-`pnpm install` first.
+`pnpm install` first. `pnpm lint` runs ESLint on scripts, tests and the worker and Ruff on Python.
+It needs Python 3 with venv and pip; Ruff's version and wheel hashes are in `lint-requirements.txt`.
 
 ## Browser accessibility
 
@@ -22,7 +24,7 @@ that contrast was skipped. Run just this check with `pnpm exec playwright-core i
 
 CI's `wealthfolio-minimum` job installs `@wealthfolio/addon-sdk` and `@wealthfolio/ui` at
 `manifest.json`'s `minWealthfolioVersion` on every pull request and on pushes to `main`. It
-checks both installed versions, then runs `pnpm runtime`, `pnpm lint`, `pnpm test` and
+checks both installed versions, then runs `pnpm runtime`, `pnpm lint`, `pnpm test:coverage` and
 `pnpm build`, in that order. The `wealthfolio-latest` job does the same with each package's
 newest published version, every Monday at 06:17 UTC and when **CI** is run manually from GitHub's
 Actions tab. GitHub emails the user who last changed the schedule when a scheduled run fails
@@ -31,9 +33,55 @@ It does not open issues. The existing `test` job still uses the pinned dependenc
 the zip for releases; neither compatibility check changes `package.json`, `pnpm-lock.yaml` or
 the published zip.
 
-These checks cover the packages' types and components, not the Wealthfolio app itself. They do
-not run a desktop or web app or verify host behavior; the browser jobs use the add-on's sandbox
-harness instead.
+These compatibility checks cover the packages' types and components, not the Wealthfolio app
+itself. The separate `wealthfolio-import-minimum` and `wealthfolio-import-latest` jobs install
+the ZIP in released Wealthfolio servers and import and reread the made-up CAS on pull requests,
+weekly/manual CI and release tags via `pnpm test:wealthfolio`. The browser jobs use the add-on's
+sandbox harness instead.
+
+## Random tests
+
+The **Random tests** workflow runs every Monday at 06:23 UTC and can also be run from GitHub's
+Actions tab. It has no pull-request trigger: `CI` keeps the fixed checks on pull requests so a PR
+only fails because of its own changes. The fixed runs use 100 parser cases from seed `402`,
+15 import sequences of up to 6 steps and 50 cases per property; Hegel derives seeds from the
+sequence and property tests' identities in CI.
+
+The weekly jobs use a fresh seed for each workflow run (the GitHub run ID), plus:
+
+| Job | Cases |
+| --- | --- |
+| `random-browser (sequences)` | 200 import sequences, up to 10 steps each |
+| `random-browser (fuzz)` | 500 damaged PDFs, in addition to the fixed parser checks |
+| `random-properties` | 500 cases per property |
+
+Each job logs its seed and budget before running. The same `HEGEL_SEED` is used for all properties
+and the import sequences; it overrides Hegel's per-test identity seeds in the `ci` profile.
+`FUZZ_SEED` gives the parser the same seed, since it explicitly sets its own Hegel seed. The
+workflow's optional `seed` input can replay a run: enter the seed printed in its log. Rerunning
+the same GitHub run keeps its run ID and seed. A new manual or scheduled run gets a new ID.
+GitHub only lists a new workflow for manual dispatch once it exists on `main`; until then, PR CI
+still runs the fixed checks. If a browser job takes over an hour, lower its cases or steps in
+`.github/workflows/random.yml`.
+
+To rerun generated cases locally with the logged seed and budgets:
+
+```bash
+HEGEL_SEED=123 PROPERTY_CASES=500 node --test tests/hegel-properties.test.mjs
+HEGEL_SEED=123 SEQUENCE_EXAMPLES=200 SEQUENCE_STEPS=10 pnpm test:browser sequences
+FUZZ_SEED=123 FUZZ_CASES=500 pnpm test:browser fuzz
+```
+
+For a confirmed failure, Hegel also prints a reproduction token. For sequences set `SEQUENCE_REPLAY`
+to the quoted token and keep `SEQUENCE_STEPS` unchanged; for parser fuzz set `FUZZ_REPLAY` and use
+`FUZZ_TRIALS` instead if the failure depends on earlier reads (see [Parser fuzz check](#parser-fuzz-check)).
+For properties, select the failing test with Node's `--test-name-pattern` and put the token in
+`new hegel.Hegel((tc) => { ... }).reproduceFailure("token").runSync()` in that test, as shown in
+`tests/hegel-properties.test.mjs`. The run seed is still useful when no token is printed.
+
+GitHub turns off scheduled workflows after 60 days without repository activity, even if their
+last runs succeeded. If either weekly workflow stops, re-enable it in Actions and check the
+repository's activity.
 
 ## Coverage
 
@@ -44,8 +92,10 @@ pnpm test:coverage
 
 `pnpm test:coverage` runs the same tests as `pnpm test` (`node --test tests/*.test.mjs`) with
 Node's built-in coverage. Node 24.23.0 added `--test-coverage-include-all`. A failing test fails
-the command. After the test results, Node prints each file's line, branch and function percentages
-and lists its uncovered lines. The last row gives the totals.
+the command, as do totals below 90% lines, 97% branches or 98% functions. After the test results,
+Node prints each file's line, branch and function percentages and lists its uncovered lines. The
+last row gives the totals. These minimums are just below the current totals; they catch drops, not
+how well everything is tested: the report leaves out the pages and Python code, as detailed below.
 
 ### Files in the report
 
@@ -120,8 +170,9 @@ The selected tests run code in `src/cas` or `src/lib` with Node alone, without V
 - `tests/start.test.mjs`
 
 A new test file that does the same belongs in `tap.testFiles` in `stryker.config.mjs`.
-By default, `tests/hegel-properties.test.mjs` draws random cases locally, so the mutants it kills
-can vary from run to run. In CI, Hegel seeds its generator from each test's identity.
+By default, `tests/hegel-properties.test.mjs` draws 50 random cases locally, so the mutants it
+kills can vary from run to run. `PROPERTY_CASES` changes that budget; it must be a positive safe
+integer. In CI, Hegel seeds its generator from each test's identity unless `HEGEL_SEED` is set.
 
 Open `reports/mutation/mutation.html` in a browser to see the changes in each file and their
 results. The terminal shows totals per file. The following results count toward the score.
@@ -134,7 +185,8 @@ results. The terminal shows totals per file. The following results count toward 
 
 The mutation score, **Of total** in the report, divides killed and timed-out mutants by the total
 of those four results. **Of covered** also drops `NoCoverage` from the total. Errors and ignored
-mutants are outside both scores.
+mutants are outside both scores. `thresholds.break` in `stryker.config.mjs` fails the run if
+**Of total** falls below the configured score.
 
 Stryker runs one test file at a time. Measured default runs took about 48 to 64 minutes on a
 16-thread laptop. During the 64-minute run, Stryker and its child processes averaged 1.4 CPU cores
@@ -142,8 +194,11 @@ over one minute. Their highest combined resident memory reading was 303 MiB in a
 one-minute sample. Stryker removes its temporary copy after a successful run.
 
 To run it on GitHub, open the repository's Actions tab, pick **Mutation testing** and press
-**Run workflow**. It runs `pnpm test:mutation` on Ubuntu 24.04 with Node 24 and pnpm 10 and
-uploads `mutation.html` as the `mutation-report` artifact.
+**Run workflow**. It runs every Tuesday at 06:37 UTC, as well as by hand, using `pnpm test:mutation`
+on Ubuntu 24.04 with Node 24 and pnpm 10. It uploads `mutation.html` as the `mutation-report`
+artifact even when the score is below the threshold. To check that behavior, dispatch it with
+the optional `threshold` input set to `100`; use a normal run for the configured threshold.
+`MUTATION_BREAK` is the equivalent environment override for local runs.
 
 ## Parser fuzz check
 

@@ -53,7 +53,8 @@ jobs:
           version: 10
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          # --test-coverage-include-all was added in 24.23.0.
+          node-version: '24.23.0'
           # A release build downloads its dependencies without restoring shared caches.
           cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
           package-manager-cache: false
@@ -67,7 +68,7 @@ jobs:
       # Downloads the pinned files, and fails if a release has no wheel Pyodide can load.
       - run: pnpm runtime
       - run: pnpm lint
-      - run: pnpm test
+      - run: pnpm test:coverage
       - run: pnpm test:casparser
       # The made-up statement tests need Bubblewrap. Grant it userns when AppArmor restricts
       # unprivileged user namespaces.
@@ -111,7 +112,7 @@ jobs:
           version: 10
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: '24.23.0'
           cache: pnpm
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
@@ -120,7 +121,7 @@ jobs:
         run: git diff --exit-code -- package.json pnpm-lock.yaml
       - run: pnpm runtime
       - run: pnpm lint
-      - run: pnpm test
+      - run: pnpm test:coverage
       - run: pnpm build
 
   # Git for Windows sets core.autocrlf=true, which checks text files out with CRLF line endings

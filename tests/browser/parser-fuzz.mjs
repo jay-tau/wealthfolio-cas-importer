@@ -113,6 +113,7 @@ export async function checkParserFuzz({ open, url }) {
   const { FUZZ_TRIALS: file, FUZZ_REPLAY: replay } = process.env;
   assert.ok(!(file && replay), "Set only one of FUZZ_TRIALS and FUZZ_REPLAY");
   const settings = file || replay ? undefined : generatedSettings();
+  if (settings) console.log(`  parser fuzz: seed ${settings.seed}, case budget ${settings.testCases}`);
   const tab = await open();
   const browser = tab.context?.().browser();
   let crashed = false;
@@ -233,7 +234,10 @@ export async function checkParserFuzz({ open, url }) {
     if (!alreadyClosed) {
       try {
         await race(tab.close(), 10_000);
-        if (!tab.isClosed()) throw new Failed("the page was still open after the close attempt");
+        if (!tab.isClosed()) {
+          passed = false;
+          console.log("  FAILED: parser fuzz: closing the page: the page was still open after the close attempt");
+        }
       } catch (error) {
         passed = false;
         console.log(`  FAILED: parser fuzz: closing the page: ${error?.message ?? error}`);
