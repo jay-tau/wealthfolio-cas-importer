@@ -279,6 +279,8 @@ jobs:
       fail-fast: false
       matrix:
         version: [minimum, latest]
+    # Keep upstream compatibility failures visible without blocking a release.
+    continue-on-error: ${{ github.event_name == 'push' && github.ref_type == 'tag' && matrix.version == 'latest' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -326,7 +328,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ matrix.version }}
+          RELEASE_LATEST: ${{ github.event_name == 'push' && github.ref_type == 'tag' && matrix.version == 'latest' }}
         run: |
+          lookup_limit=()
+          download_limits=()
+          if [[ "$RELEASE_LATEST" == true ]]; then
+            lookup_limit=(timeout --kill-after=5 60)
+            download_limits=(--max-time 180 --retry-max-time 60)
+          fi
           if [[ "$VERSION" == minimum ]]; then
             tag=v3.13.0
             checksum=1855c5590b69ac597eef4074e91a8c575649e40719923eadf00fa726d2c0e5bb
@@ -335,7 +344,7 @@ jobs:
               exit 1
             fi
           else
-            release=$(gh api repos/wealthfolio/wealthfolio/releases/latest)
+            release=$("${lookup_limit[@]}" gh api repos/wealthfolio/wealthfolio/releases/latest)
             tag=$(jq -er '.tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$release")
           fi
           server="wealthfolio-server-${tag#v}-linux-amd64"
@@ -344,7 +353,7 @@ jobs:
             checksum=$(jq -er --arg archive "$server.tar.gz" '.assets[] | select(.name == $archive) |
               .digest | select(test("^sha256:[0-9a-f]{64}$")) | ltrimstr("sha256:")' <<< "$release")
           fi
-          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+          curl --fail --silent --show-error --location --retry 3 "${download_limits[@]}" --output "$archive" \
             "https://github.com/wealthfolio/wealthfolio/releases/download/$tag/$server.tar.gz"
           printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
           extract=$(mktemp -d "$RUNNER_TEMP/wealthfolio.XXXXXXXX")
@@ -357,9 +366,11 @@ jobs:
           echo "WEALTHFOLIO_SERVER=$extract/$server" >> "$GITHUB_ENV"
       - name: Import and reread a made-up CAS
         shell: bash
+        env:
+          KILL_AFTER: ${{ github.event_name == 'push' && github.ref_type == 'tag' && matrix.version == 'latest' && '5' || '0' }}
         run: |
           # Keep sandbox output from being interpreted as workflow commands.
           marker=$(node -p "require('node:crypto').randomUUID()")
           printf '::stop-commands::%s\n' "$marker"
           trap 'printf "\n::%s::\n" "$marker"' EXIT
-          timeout 120 pnpm test:wealthfolio "$WEALTHFOLIO_SERVER" 2>&1
+          timeout --kill-after="$KILL_AFTER" 120 pnpm test:wealthfolio "$WEALTHFOLIO_SERVER" 2>&1

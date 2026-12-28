@@ -1412,10 +1412,12 @@ doesn't match.
 
 CI installs the bundled ZIP in the minimum supported and latest Wealthfolio web releases and
 imports and rereads the made-up CAS. On pull requests and release runs, both import jobs verify
-that their ZIP matches the one built by the `test` job. Both checks must pass before publishing.
-If the newest Wealthfolio breaks the import, fix the add-on or wait for a corrected Wealthfolio
-release. If only the download or checksum step fails, rerun the failed job on the same tag.
-Before tagging a release, check the desktop app and real statements by hand.
+that their ZIP matches the one built by the `test` job. Publishing requires the minimum-version
+check to pass. The latest-version check still runs on release tags and shows failures without
+blocking publication.
+
+Before tagging a release, run CI manually on `main` and check `wealthfolio-import-latest`. If it
+fails, decide whether to fix the add-on first. Check the desktop app and real statements by hand.
 
 The web check also runs weekly and on manual CI runs. On Linux, with Node 24.7 or later,
 Bubblewrap and Playwright Chromium installed, verify the release archive checksum and extract
