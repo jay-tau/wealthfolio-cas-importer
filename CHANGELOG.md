@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mark NAVs calculated as amount ÷ units in **See every transaction**. A shared note explains the calculation and, for marked trades with tax shown, that the statement amount is treated as before those charges. ([#96](https://github.com/jay-tau/wealthfolio-cas-importer/issues/96))
 
 ### Changed
-- Updated the bundled Python runtime to Pyodide 314.0.8 and pypdfium2 5.16.0.
+- Updated the bundled Python runtime to Pyodide 314.0.8 and pypdfium2 5.16.1.
 - Updated casparser to 1.5.1. Removed the local CDSL ISIN lookup and summary glyph-run patches. The add-on still marks PDF text operations so Review can warn about ambiguous summary amounts and leave those lines out.
 
 ### Deprecated
