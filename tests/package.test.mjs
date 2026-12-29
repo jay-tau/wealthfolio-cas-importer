@@ -79,6 +79,7 @@ test("lint catches unobserved assertion promises and recommended JavaScript and 
   assert.deepEqual(await lint("scripts/lint.mjs", "if (true) console.log('bad');"), ["no-constant-condition"]);
   for (const file of ["scripts/check-package.ts", "tests/runtime.ts"]) {
     assert.deepEqual(await lint(file, "if (true) { void 0; }\ndebugger;"), ["no-constant-condition", "no-debugger"]);
+    assert.deepEqual(await lint(file, "export const example: any = true;"), ["@typescript-eslint/no-explicit-any"]);
     assert.deepEqual(await lint(file, `${assertion}assert.rejects(Promise.resolve());`), ["@typescript-eslint/no-floating-promises"]);
     assert.deepEqual(await lint(file, `${assertion}await assert.rejects(Promise.resolve());`), []);
   }
