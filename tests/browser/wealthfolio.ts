@@ -6,7 +6,7 @@ import { networkInterfaces } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { chromium, type Browser } from "playwright-core";
-import type { Account, ActivityDetails, ActivitySearchResponse } from "@wealthfolio/addon-sdk";
+import type { Account, ActivityDetails, ActivitySearchResponse, ActivityType } from "@wealthfolio/addon-sdk";
 import type { CasData, TransactionType } from "../../src/cas/types.ts";
 
 const release = resolve(process.argv[2] ?? "");
@@ -53,7 +53,7 @@ const activityTypes = {
   REDEMPTION: ["SELL", "WITHDRAWAL"],
   DIVIDEND_REINVEST: ["DIVIDEND"],
   DIVIDEND_PAYOUT: ["DIVIDEND", "WITHDRAWAL"],
-} satisfies Partial<Record<TransactionType, [activity: string, cash?: string]>>;
+} satisfies Partial<Record<TransactionType, [activity: ActivityType, cash?: ActivityType]>>;
 const schemes = statement.folios.flatMap((folio) => folio.schemes);
 const expectedActivities = expectedTransactions.flatMap(([date, symbol, type, amount]) => {
   const [activityType, cashType] = activityTypes[type];

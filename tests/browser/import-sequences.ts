@@ -30,7 +30,8 @@ export const sequenceStatements = { detailed, summary };
 
 const [detailedScheme] = detailed.folios[0].schemes;
 const [summaryScheme] = summary.folios[0].schemes;
-const isin = detailedScheme.isin!;
+assert.ok(detailedScheme.isin, "the detailed fixture prints the fund's ISIN");
+const isin = detailedScheme.isin;
 assert.equal(summaryScheme.isin, isin, "both statements print the fund's ISIN");
 const summaryPrice = Number(summaryScheme.valuation.nav);
 const summaryUnitCost = Number(summaryScheme.valuation.cost) / Number(summaryScheme.close);
@@ -102,8 +103,11 @@ export async function checkImportSequences({ open, url }: { open: () => Promise<
     if (new URL(request.url()).pathname.startsWith("/assets/runtime/")) runtimeRequests.push(request.url());
   });
   tab.on("worker", (worker) => workers.push(worker.url()));
-  const hosted = <R, Arg = undefined>(fn: Parameters<typeof tab.evaluate<R, Arg>>[0], arg?: Arg) =>
-    bounded(frame!.evaluate(fn, arg!));
+  type Evaluation<Arg, R> = Parameters<typeof tab.evaluate<R, Arg>>[0];
+  const hosted: <R, Arg = undefined>(
+    fn: Evaluation<Arg, R>,
+    ...args: undefined extends Arg ? [arg?: Arg] : [arg: Arg]
+  ) => Promise<Awaited<R>> = <R, Arg>(fn: Evaluation<Arg, R>, arg?: Arg) => bounded(frame!.evaluate(fn, arg!));
   // The add-on's writes to the portfolio since `from`, the length of `host.writes` before them.
   const written = () => hosted(() => window.host.writes.length);
   const writesSince = (from: number) => hosted((from) => window.host.writes.slice(from), from);
@@ -307,9 +311,9 @@ export async function checkImportSequences({ open, url }: { open: () => Promise<
   // The folio's import history in the holdings account on the snapshot's date, read as the add-on
   // reads it, and the account's index of it under the investor: both there once `saved`, else neither.
   const checkHistory = async (host: HostState, saved: boolean) => {
-    const storage = { get: async (key: string) => host.storage[key] ?? null };
-    // @ts-expect-error This read uses a read-only storage stub and a folio with only its ID.
-    const { remembered, ids } = await readImported(storage, folio, holdingsAccount.id, snapshotDate);
+    // This read uses only storage.get and the folio's ID.
+    const storage = { get: async (key: string) => host.storage[key] ?? null } as Parameters<typeof readImported>[0];
+    const { remembered, ids } = await readImported(storage, folio as Parameters<typeof readImported>[1], holdingsAccount.id, snapshotDate);
     const key = historyKey(folio, holdingsAccount.id);
     const index = host.storage[indexKey(holdingsAccount.id)];
     if (!saved) {
@@ -348,12 +352,12 @@ export async function checkImportSequences({ open, url }: { open: () => Promise<
       await checkHistory(host, true);
     }
     // The fund's choice: the listing for detailed imports, beside the statement-priced asset for holdings imports.
-    const choice: ChosenFund & { transactions?: ChosenFund } = host.storage[`isin:${isin}`] && JSON.parse(host.storage[`isin:${isin}`]);
+    const choice: (ChosenFund & { transactions?: ChosenFund }) | undefined = host.storage[`isin:${isin}`] && JSON.parse(host.storage[`isin:${isin}`]);
     const listing = { symbol: code, exchangeMic: "XBOM", name: listingName };
     const fields = (fund: Pick<ChosenFund, "symbol" | "exchangeMic" | "name" | "statementPrices"> | undefined) => fund && { symbol: fund.symbol, exchangeMic: fund.exchangeMic, name: fund.name, statementPrices: fund.statementPrices };
     if (model.holdings) {
       assert.deepEqual(fields(choice), { symbol: isin, exchangeMic: undefined, name: summaryScheme.scheme, statementPrices: true });
-      assert.deepEqual(fields(choice.transactions), model.detailed ? fields(listing) : undefined, "the detailed import's listing is kept beside it");
+      assert.deepEqual(fields(choice!.transactions), model.detailed ? fields(listing) : undefined, "the detailed import's listing is kept beside it");
     } else {
       assert.deepEqual(fields(choice), model.detailed ? fields(listing) : undefined);
     }
@@ -397,7 +401,7 @@ export async function checkImportSequences({ open, url }: { open: () => Promise<
         text: document.body.innerText.replace(/\s+/g, " ").slice(0, 1500),
       })), null, 1);
     } catch (error) {
-      return `unavailable: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`;
+      return `unavailable: ${(error as { message: string }).message.split("\n")[0]}`;
     }
   };
 
@@ -420,7 +424,7 @@ export async function checkImportSequences({ open, url }: { open: () => Promise<
     else await hegel.testAsync(body, settings);
   } catch (error) {
     passed = false;
-    console.log(`  FAILED: import sequences ${error instanceof Error ? error.stack : undefined}`);
+    console.log(`  FAILED: import sequences ${(error as { stack?: string }).stack}`);
   }
   if (replay) {
     await tab.close();
@@ -444,7 +448,7 @@ export async function checkImportSequences({ open, url }: { open: () => Promise<
       }
     } catch (error) {
       passed = false;
-      console.log(`  FAILED: import sequence "${name}" at ${attempted.join(" → ") || "start"}: ${error instanceof Error ? error.stack : undefined}`);
+      console.log(`  FAILED: import sequence "${name}" at ${attempted.join(" → ") || "start"}: ${(error as { stack?: string }).stack}`);
       console.log("  Host and page:", await diagnostics());
     }
   }

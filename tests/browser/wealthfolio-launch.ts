@@ -85,6 +85,6 @@ try {
   ]);
   process.exitCode = code ?? 1;
 } catch (error) {
-  if (error instanceof Error && "code" in error && error.code === "ENOENT") throw new Error("Install Bubblewrap (bwrap) to run the Wealthfolio test", { cause: error });
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("Install Bubblewrap (bwrap) to run the Wealthfolio test", { cause: error });
   throw error;
 }

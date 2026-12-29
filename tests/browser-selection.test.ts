@@ -126,9 +126,8 @@ test("generated browser checks log their seeds before opening a browser", async 
   const { checkParserFuzz } = await import("./browser/parser-fuzz.ts");
   const stop = new Error("stop before opening a browser");
   const open = () => { throw stop; };
-  // @ts-expect-error No URL is needed: the stub always throws before it is read.
-  await assert.rejects(checkImportSequences({ open }), (error) => error === stop);
-  // @ts-expect-error No URL is needed: the stub always throws before it is read.
-  await assert.rejects(checkParserFuzz({ open }), (error) => error === stop);
+  const url = "http://sandbox.test/";
+  await assert.rejects(checkImportSequences({ open, url }), (error) => error === stop);
+  await assert.rejects(checkParserFuzz({ open, url }), (error) => error === stop);
   assert.deepEqual(logs, ["  import sequences: 2 examples, up to 3 steps, seed 42", "  parser fuzz: seed 43, case budget 4"]);
 });

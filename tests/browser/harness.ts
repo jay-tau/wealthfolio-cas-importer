@@ -30,7 +30,7 @@ import { createRoot } from "react-dom/client";
 import { CasError, type CasErrorKind, CasParser } from "../../src/cas/parser";
 import { isStatement, readablePeriod } from "../../src/cas/validate";
 import { ImportPage } from "../../src/pages/import-page";
-import type { CasData, CasScheme, DematAccount, Statement } from "../../src/cas/types";
+import type { CasData, CasScheme, DematAccount, Statement, TransactionType } from "../../src/cas/types";
 // The sandbox can't fetch, so the bundle carries it.
 import segregatedStatement from "../fixtures/made-up-cas-segregated.json";
 
@@ -45,7 +45,7 @@ interface HostAsset {
   kind?: string;
   quoteCcy?: string;
   providerConfig?: unknown;
-  metadata?: Record<string, unknown> & { casStatement?: Record<string, unknown>; bond?: Record<string, unknown> };
+  metadata?: (Record<string, unknown> & { casStatement?: Record<string, unknown>; bond?: Record<string, unknown> }) | null;
   /**
    * The provider it was saved from, such as AMFI for a fund with AMFI selected, even if automatic
    * updates are off: its preferred provider unless `providerConfig` says otherwise. With neither, as
@@ -65,7 +65,7 @@ type HostActivity = Omit<ActivityDetails, "createdAt" | "updatedAt" | "accountNa
     needsReview?: boolean;
     comment?: string | null;
     metadata?: Record<string, unknown> & {
-      addons?: { "cas-importer"?: { folio?: string; casparserType?: string; description?: string } };
+      addons?: { "cas-importer"?: { folio?: string; casparserType?: TransactionType; description?: string } };
     };
   };
 

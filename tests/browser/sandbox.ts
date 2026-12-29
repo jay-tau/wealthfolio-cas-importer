@@ -14,6 +14,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { chromium, firefox, webkit, type Browser, type BrowserType, type ElementHandle, type Frame, type Locator, type Page } from "playwright-core";
 import { build } from "vite";
 import type { CasData, DepositoryData } from "../../src/cas/types.ts";
+import type { ChosenFund } from "../../src/lib/choices.ts";
 import { browserRuns } from "./selection.ts";
 
 type Host = Window["host"];
@@ -253,8 +254,11 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
   const pause = (name: string) => tab.frames()[1].evaluate((name) => { window.host.pause = name; }, name);
   const waiting = () => tab.frames()[1].waitForFunction(() => window.host.resume);
   const resume = () => tab.frames()[1].evaluate(() => window.host.resume!());
-  const hosted = <R, Arg = undefined>(fn: Parameters<typeof frame.evaluate<R, Arg>>[0], arg?: Arg) =>
-    tab.frames()[1].evaluate(fn, arg!);
+  type Evaluation<Arg, R> = Parameters<typeof frame.evaluate<R, Arg>>[0];
+  const hosted: <R, Arg = undefined>(
+    fn: Evaluation<Arg, R>,
+    ...args: undefined extends Arg ? [arg?: Arg] : [arg: Arg]
+  ) => Promise<R> = <R, Arg>(fn: Evaluation<Arg, R>, arg?: Arg) => tab.frames()[1].evaluate(fn, arg!);
   // The fake host's accounts. The add-on sees a change on its next read.
   const accountList = () => tab.frames()[1].evaluate(() => window.host.accounts);
   const setAccountList = (accounts: HostAccount[]) => tab.frames()[1].evaluate((accounts) => { window.host.accounts = accounts; }, accounts);
@@ -2425,7 +2429,8 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await readyFund("Fund B").waitFor();
     await importButton.click();
     await imported();
-    assert.equal(JSON.parse((await storage())["isin:INFZ90K01LQ6"]).symbol, "B");
+    // These JSON values are fund choices written to the fake host.
+    assert.equal((JSON.parse((await storage())["isin:INFZ90K01LQ6"]) as ChosenFund).symbol, "B");
     await restoreChoices(beforeIgnoredDetailed);
     // A fund in two folios is one question.
     await hosted(() => {
@@ -2696,13 +2701,13 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await imported();
     const schemeCode = await hosted(() => window.host.activities.find((a) => /^\d{6}$/.test(a.assetSymbol))?.assetSymbol);
     assert.ok(schemeCode);
-    assert.equal(JSON.parse((await storage())["isin:INFZ90K01LQ6"]).providerId, "AMFI");
+    assert.equal((JSON.parse((await storage())["isin:INFZ90K01LQ6"]) as ChosenFund).providerId, "AMFI");
     // Without the saved choice, its ISIN finds the asset the import created, which confirms it again.
     await hosted(() => { window.host.storage.delete("isin:INFZ90K01LQ6"); });
     await readStatement();
     await dSaid.getByText("1 fund found automatically on AMFI. No questions for you.", { exact: true }).waitFor();
     await dFooter.getByRole("button", { name: "Finish", exact: true }).click();
-    await tab.frames()[1].waitForFunction(() => JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6") ?? "null")?.assetId);
+    await tab.frames()[1].waitForFunction(() => (JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6") ?? "null") as ChosenFund | null)?.assetId);
     await hosted(() => {
       window.host.amfi = false;
       window.host.providers = "fail";
@@ -2912,8 +2917,8 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await yahooRow.getByText(/^Prices from Yahoo Finance · chosen by you · Change$/).waitFor();
     await importButton.click();
     await imported();
-    const yahooChoice = async () => JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
-    await tab.frames()[1].waitForFunction((id) => JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6") ?? "null")?.priceAssetId === id, yahooAsset);
+    const yahooChoice = async (): Promise<ChosenFund> => JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
+    await tab.frames()[1].waitForFunction((id) => (JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6") ?? "null") as ChosenFund | null)?.priceAssetId === id, yahooAsset);
     const yahooRemembered = await yahooChoice();
     assert.deepEqual(
       [yahooRemembered.assetId, yahooRemembered.symbol, yahooRemembered.exchangeMic, yahooRemembered.providerId],
@@ -2940,7 +2945,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     assert.equal(await createAndImport.isDisabled(), false);
     await hosted(() => {
       window.host.failGetProfileIds = [];
-      const { priceAssetId, ...choice } = JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6")!);
+      const { priceAssetId, ...choice }: ChosenFund = JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6")!);
       window.host.storage.set("isin:INFZ90K01LQ6", JSON.stringify(choice));
     });
     await readIntoNew();
@@ -3676,9 +3681,9 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await choose(otherFolioTitle, "Don't save");
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 0);
     await frame.getByRole("button", { name: /^(Update|Save) holdings$/, disabled: false }).waitFor();
-    type DepositoryIsins = { type: string } & Record<"equities" | "mutual_funds" | "bonds", { isin: string }[]>;
-    const depository: { accounts: DepositoryIsins[] } = JSON.parse(await readFile("tests/fixtures/made-up-nsdl.json", "utf8"));
-    const isins = (type: string) => depository.accounts.find((a) => a.type === type)!.equities
+    const depository: DepositoryData = JSON.parse(await readFile("tests/fixtures/made-up-nsdl.json", "utf8"));
+    // The three holding collections share the ISIN field used by this check.
+    const isins = (type: string) => (depository.accounts.find((a) => a.type === type)!.equities as { isin: string }[])
       .concat(...(["mutual_funds", "bonds"] as const).map((kind) => depository.accounts.find((a) => a.type === type)![kind])).map((h) => h.isin);
     const savesBefore = JSON.parse(beforeUnavailableHoldings).saves.length;
     // Fund folios' Gilt fund can't be read, so what will be saved can't be worked out, and saving waits.
@@ -4028,15 +4033,15 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     });
     assert.equal(fromHost.modes.INEZ93A08016, "MARKET");
     // The host's local result is EQUITY: resolve the old MUTUALFUND choice before saving its quote.
-    assert.equal(JSON.parse((await storage())["isin:INFZ91T01NF4"]).assetId, undefined);
-    assert.equal(JSON.parse((await storage())["isin:INFZ91T01NF4"]).instrumentType, "MUTUALFUND");
+    assert.equal((JSON.parse((await storage())["isin:INFZ91T01NF4"]) as ChosenFund).assetId, undefined);
+    assert.equal((JSON.parse((await storage())["isin:INFZ91T01NF4"]) as ChosenFund).instrumentType, "MUTUALFUND");
     assert.equal(first.holdings.find((h) => h.symbol === "INFZ91T01NF4")!.assetId, "older-fund-012");
     assert.deepEqual(fromHost.quotes["older-fund-012"].map((q) => [q.close, q.notes]), [[
       Number(nsdl.accounts.flatMap((a) => a.mutual_funds).find((h) => h.isin === "INFZ91T01NF4")!.nav), "Keep the older fund quote note",
     ]]);
     assert.deepEqual(Object.entries(fromHost.assets).filter(([, a]) => a.symbol === "INFZ91T01NF4").map(([id]) => id), ["older-fund-012"]);
     assert.equal(fromHost.modes.INFZ91T01NF4, "MANUAL");
-    assert.equal(JSON.parse((await storage())["isin:INEZ91A07012"]).statementPrices, true);
+    assert.equal((JSON.parse((await storage())["isin:INEZ91A07012"]) as ChosenFund).statementPrices, true);
     const funds = await snapshot("holdings-2", "2025-03-31");
     assert.deepEqual(funds.cash, { INR: "1500" });
     assert.deepEqual(
@@ -4075,7 +4080,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
         for (const [id, fields] of Object.entries(accountFields)) Object.assign(window.host.accounts.find((a) => a.id === id)!, fields);
         if (accountName !== "Demat") {
           const key = "isin:INEZ90A01017";
-          window.host.storage.set(key, JSON.stringify({ ...JSON.parse(window.host.storage.get(key)!), name: longHolding }));
+          window.host.storage.set(key, JSON.stringify({ ...(JSON.parse(window.host.storage.get(key)!) as ChosenFund), name: longHolding }));
           window.host.assets["asset-INEZ90A01017"].name = longHolding;
         }
         // Demat still holds the Liquid fund even when its folio is now sent elsewhere.
@@ -4598,7 +4603,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
     assert.equal((await snapshot("holdings-1", "2025-04-30")).holdings[0].averageCost, "20");
     assert.equal(await hosted(() => window.host.quotes["asset-INEZ90B01015"]), undefined);
-    assert.equal(JSON.parse((await storage())["isin:INEZ90B01015"]).manual, undefined);
+    assert.equal((JSON.parse((await storage())["isin:INEZ90B01015"]) as ChosenFund).manual, undefined);
 
     part();
     // Archived accounts are absent from portfolio.getHoldings, but their saved assets still use
@@ -4883,7 +4888,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
       window.host.assets["market-profile-011"].displayCode = "NPS-TEST-M-TIER-I";
       for (const [key, value] of window.host.storage) {
         if (!key.startsWith("nps:")) continue;
-        const choice = JSON.parse(value);
+        const choice: ChosenFund | null = JSON.parse(value);
         if (choice?.assetId !== "market-profile-011") continue;
         window.host.storage.set(key, JSON.stringify({ ...choice, assetId: "deleted-profile-012" }));
       }
@@ -4906,7 +4911,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     const relabel = (type: string, keepId = true) => hosted(([type, keepId]) => {
       for (const [key, value] of window.host.storage) {
         if (!key.startsWith("nps:")) continue;
-        const choice = JSON.parse(value);
+        const choice: ChosenFund | null = JSON.parse(value);
         if (choice?.symbol !== "NPS-TEST-M-TIER-I") continue;
         window.host.storage.set(key, JSON.stringify({ ...choice, ...(keepId ? {} : { assetId: undefined }), instrumentType: type }));
       }
@@ -5133,9 +5138,9 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     const corporatePriced = {
       symbol: "INFZ91T01CB6", quoteCcy: "INR", instrumentType: "MUTUALFUND", name: corporate, statementPrices: true, transactions: corporateFund,
     };
-    assert.deepEqual(JSON.parse(firstFunds.storage["isin:INFZ91T01CB6"]), corporatePriced);
+    assert.deepEqual(JSON.parse(firstFunds.storage["isin:INFZ91T01CB6"]) as ChosenFund, corporatePriced);
     assert.ok(Object.entries(firstFunds.storage).some(([key, value]) =>
-      /^fund:[0-9a-f]{64}$/.test(key) && JSON.parse(value).symbol === "MF-KFINTECH-TGLDG" && JSON.parse(value).statementPrices));
+      /^fund:[0-9a-f]{64}$/.test(key) && (JSON.parse(value) as ChosenFund).symbol === "MF-KFINTECH-TGLDG" && (JSON.parse(value) as ChosenFund).statementPrices));
 
     part();
     // The next import finds both choices and assets again, and finishes the incomplete writes.
@@ -5165,7 +5170,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     // The holding's search now finds that asset by its ISIN, and picking it is using the statement's
     // prices: the fund the detailed import confirmed stays beside it, as the detailed statement below
     // shows. Another search result still replaces both choices.
-    const corporateStored = async () => JSON.parse((await storage())["isin:INFZ91T01CB6"]);
+    const corporateStored = async (): Promise<ChosenFund & { transactions?: ChosenFund }> => JSON.parse((await storage())["isin:INFZ91T01CB6"]);
     await readHoldings();
     await showAllRows();
     await corporateRow().getByRole("button", { name: /^Change: / }).click();
@@ -5404,7 +5409,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await imported();
     await leftOut(beforeCorporateConfirmed, flexiRows, "Import without a password, the Flexi Cap fund waiting for earlier purchases");
     const reconfirmed = await corporateStored();
-    assert.deepEqual([reconfirmed.symbol, reconfirmed.statementPrices, reconfirmed.transactions.symbol, reconfirmed.transactions.exchangeMic], [
+    assert.deepEqual([reconfirmed.symbol, reconfirmed.statementPrices, reconfirmed.transactions!.symbol, reconfirmed.transactions!.exchangeMic], [
       "INFZ91T01CB6", true, "0P0000TBCB", "XBOM",
     ]);
     await leaveDetailed();
@@ -5542,7 +5547,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await zeroNotListed();
     await saveHoldings.click();
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
-    const summaryAmfi = JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
+    const summaryAmfi: ChosenFund = JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
     const amfiSnapshot = await snapshot("holdings-2", "2025-03-31");
     assert.equal(amfiSnapshot.holdings.length, 1);
     assert.deepEqual(
@@ -5570,7 +5575,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await zeroNotListed();
     await saveHoldings.click();
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
-    const summaryExisting = JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
+    const summaryExisting: ChosenFund = JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
     assert.equal(summaryExisting.assetId, `asset-${summaryAmfi.symbol}`);
     assert.equal(summaryExisting.providerSymbol, undefined);
     await readHoldings();
@@ -5636,9 +5641,9 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
     assert.deepEqual((await snapshot("holdings-2", "2025-03-31")).holdings.map((h) => h.assetId), [auto.assetId]);
     // The new remembered choice keeps the canonical symbol, and no provider or provider ticker.
-    const autoChoice = JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
+    const autoChoice: ChosenFund = JSON.parse((await storage())["isin:INFZ90K01LQ6"]);
     assert.deepEqual(
-      [autoChoice.assetId, autoChoice.symbol, autoChoice.exchangeMic, ...["providerId", "providerSymbol", "defaultSource", "displaySymbol"].map((key) => key in autoChoice)],
+      [autoChoice.assetId, autoChoice.symbol, autoChoice.exchangeMic, ...(["providerId", "providerSymbol", "defaultSource", "displaySymbol"] satisfies (keyof ChosenFund)[]).map((key) => key in autoChoice)],
       [auto.assetId, auto.symbol, "XBOM", false, false, false, false],
     );
     await hosted((state) => { Object.assign(window.host, { ...state, storage: new Map(state.storage) }); }, beforeAuto);
@@ -5671,7 +5676,7 @@ const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: s
       timestamp: "2025-03-31T12:00:00.000Z", createdAt: "2025-03-31T13:00:00.000Z", dataSource: "MANUAL",
       open: 6, high: 8, low: 5, close: 7, adjclose: 7, volume: 123, currency: "INR", notes: "Kept quote",
     }];
-    await hosted(([code, quotes]) => { window.host.quotes[`asset-${code}`] = quotes; }, [summaryAmfi.symbol, liquidQuotes]);
+    await hosted(([code, quotes]) => { window.host.quotes[`asset-${code}`] = quotes; }, [summaryAmfi.symbol, liquidQuotes] satisfies [string, Host["quotes"][string]]);
     await revisit();
     await frame.getByText("Cash carried over from the snapshot of 31 Mar 2025: INR 25.", { exact: true }).waitFor();
     await sameDay("Fund folios").dispatchEvent("click");
@@ -5916,7 +5921,8 @@ const runBrowser = async (browser: Browser, engine: string, group: string) => {
     await runPageChecks(tab, frame, browser, group);
   } catch (error) {
     failed = true;
-    console.log(`  FAILED: ${engine} ${error instanceof Error ? error.stack : undefined}`);
+    // Report the stack supplied by Playwright or the assertion without changing the diagnostic.
+    console.log(`  FAILED: ${engine} ${(error as { stack?: string }).stack}`);
     await reportState(tab, sandboxUrl, errors);
   }
   namePart = undefined;
@@ -5944,7 +5950,7 @@ const runBrowser = async (browser: Browser, engine: string, group: string) => {
     assert.deepEqual(data, expected);
   } catch (error) {
     failed = true;
-    console.log(`  FAILED without the CSP: ${error instanceof Error ? error.stack : undefined}`);
+    console.log(`  FAILED without the CSP: ${(error as { stack?: string }).stack}`);
     await reportState(tab, noCspUrl, errors);
   }
   // Playwright passes on no CSP messages from a Chromium Worker; the run without the CSP covers it.

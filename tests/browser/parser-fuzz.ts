@@ -172,7 +172,7 @@ export async function checkParserFuzz({ open, url }: { open: () => Promise<Page>
         [pdf.toString("base64"), password]), readMs, "the read");
     } catch (error) {
       const what = error instanceof Stopped ? error.message : crashed ? "the page crashed"
-        : `the page failed: ${String(error instanceof Error ? error.message : error).split("\n")[0]}`;
+        : `the page failed: ${String((error as { message?: string } | null | undefined)?.message ?? error).split("\n")[0]}`;
       throw failure(trial, what, true);
     }
     if (result?.outcome === "runtime") throw failure(trial, `the parser stopped: ${result.message}`, true);
@@ -187,7 +187,7 @@ export async function checkParserFuzz({ open, url }: { open: () => Promise<Page>
       try {
         assert.deepEqual(result.data, expected);
       } catch (error) {
-        throw failure(trial, `doesn't read as tests/fixtures/made-up-cas.json: ${error instanceof Error ? error.message : error}`);
+        throw failure(trial, `doesn't read as tests/fixtures/made-up-cas.json: ${(error as Error).message}`);
       }
     }
     const key = statement ? "statement" : result.kind!;
@@ -241,7 +241,7 @@ export async function checkParserFuzz({ open, url }: { open: () => Promise<Page>
   } catch (error) {
     passed = false;
     // The check's own failures say what went wrong; anything else may need its stack.
-    console.log(`  FAILED: parser fuzz: ${error instanceof Stopped || error instanceof Failed ? error.message : error instanceof Error ? error.stack ?? error : error}`);
+    console.log(`  FAILED: parser fuzz: ${error instanceof Stopped || error instanceof Failed ? error.message : (error as { stack?: string } | null | undefined)?.stack ?? error}`);
   } finally {
     alreadyClosed = tab.isClosed();
     if (!alreadyClosed) {
@@ -253,7 +253,7 @@ export async function checkParserFuzz({ open, url }: { open: () => Promise<Page>
         }
       } catch (error) {
         passed = false;
-        console.log(`  FAILED: parser fuzz: closing the page: ${error instanceof Error ? error.message ?? error : error}`);
+        console.log(`  FAILED: parser fuzz: closing the page: ${(error as { message?: string } | null | undefined)?.message ?? error}`);
       }
     }
   }

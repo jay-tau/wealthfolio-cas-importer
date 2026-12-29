@@ -143,12 +143,14 @@ export async function checkAccessibility({ open, url, css }: { open: () => Promi
     assert.match((await frame.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content"))!,
       /script-src 'sha256-[^']+' 'wasm-unsafe-eval' blob:/);
     await tab.evaluate(() => Object.assign(document.querySelector("iframe")!.style, { width: "1000px", height: "900px" }));
+    const fixtureIsin = accessibilityStatements.detailed.folios[0].schemes[0].isin;
+    assert.ok(fixtureIsin, "the accessibility fixture prints the fund's ISIN");
     await frame.evaluate((isin) => {
       window.host.answers[isin] = [
         window.host.make.listing(isin),
         { ...window.host.make.listing("0P0001SMB1"), longName: "Samplefolk Bluechip Fund - Direct Plan - Growth" },
       ];
-    }, accessibilityStatements.detailed.folios[0].schemes[0].isin!);
+    }, fixtureIsin);
     await frame.getByRole("button", { name: "Read statement", exact: true }).waitFor();
     await frame.getByText("Add Indian mutual fund data (recommended)", { exact: true }).waitFor();
     await settle();
