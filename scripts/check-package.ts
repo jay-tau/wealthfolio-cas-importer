@@ -1,18 +1,18 @@
 // Checks the packaged add-on against the limits Wealthfolio's installer enforces
 // (extract_addon_zip_archive in crates/core/src/addons/service.rs, v3.11.0).
-// Usage: node scripts/check-package.mjs [dist/<name>-<version>.zip]
+// Usage: node scripts/check-package.ts [dist/<name>-<version>.zip]
 import { readFile } from "node:fs/promises";
 import { inflateRawSync } from "node:zlib";
 
 const MiB = 1024 * 1024;
 const LIMITS = { compressed: 50 * MiB, entries: 256, file: 5 * MiB, total: 25 * MiB };
 
-const pkg = JSON.parse(await readFile("package.json", "utf8"));
+const pkg: { name: string; version: string } = JSON.parse(await readFile("package.json", "utf8"));
 const path = process.argv[2] ?? `dist/${pkg.name}-${pkg.version}.zip`;
 const zip = await readFile(path);
 
 // The zip's central directory lists every entry with its uncompressed size.
-function entries(zip) {
+function entries(zip: Buffer) {
   const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
   if (end < 0) throw new Error(`${path}: not a zip file`);
   const count = zip.readUInt16LE(end + 10);
@@ -35,7 +35,7 @@ function entries(zip) {
 // Paths Wealthfolio's validated_addon_archive_path refuses: an empty name, a drive prefix (C:), a leading /,
 // a bare . or a leading ./ (Rust's Path::components keeps a . only at the start) and a .. segment.
 // Wealthfolio reads a backslash as a slash first; refusing it is stricter, as the packager writes /.
-function unsafePath(name) {
+function unsafePath(name: string) {
   const segments = name.split("/");
   return name.includes("\\") || /^[A-Za-z]:/.test(name) || ["", "."].includes(segments[0]) || segments.includes("..");
 }
@@ -65,11 +65,11 @@ if (manifests.length !== 1 || manifests[0].name !== "manifest.json") {
   if (entry.method !== 0 && entry.method !== 8) throw new Error(`${path}: unsupported manifest compression ${entry.method}`);
   const contents = entry.method === 0 ? compressed : inflateRawSync(compressed, { maxOutputLength: LIMITS.file });
   if (contents.length !== entry.size) throw new Error(`${path}: manifest size differs from its directory entry`);
-  const manifest = JSON.parse(contents.toString("utf8"));
+  const manifest: { main?: string } = JSON.parse(contents.toString("utf8"));
   if (!files.some(({ name }) => name === manifest.main)) problems.push(`manifest.json's main, ${manifest.main}, is missing`);
 }
 
-const mib = (bytes) => `${(bytes / MiB).toFixed(1)} MiB`;
+const mib = (bytes: number) => `${(bytes / MiB).toFixed(1)} MiB`;
 console.log(
   `${path}: ${all.length}/${LIMITS.entries} entries, ${mib(total)}/${mib(LIMITS.total)} uncompressed, ` +
     `largest ${largest.name} ${mib(largest.size)}/${mib(LIMITS.file)}`,

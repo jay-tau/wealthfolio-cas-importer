@@ -7,7 +7,8 @@ The [parser fuzz check](#parser-fuzz-check) reads damaged PDFs with the add-on's
 in `browser (sequences-fuzz)`, alongside the import sequences in Chromium.
 
 Use Node 24.23.0 or a newer 24.x release and pnpm 10.5.1 or a newer 10.x release. Run
-`pnpm install` first. `pnpm lint` runs ESLint on scripts, tests and the worker and Ruff on Python.
+`pnpm install` first. `pnpm lint` type-checks scripts and other TypeScript, runs ESLint on scripts,
+tests and the worker, and runs Ruff on Python.
 It needs Python 3 with venv and pip; Ruff's version and wheel hashes are in `lint-requirements.txt`.
 
 ## Browser accessibility
@@ -90,7 +91,7 @@ pnpm runtime          # Pyodide and the wheels some of the tests load
 pnpm test:coverage
 ```
 
-`pnpm test:coverage` runs the same tests as `pnpm test` (`node --test tests/*.test.mjs`) with
+`pnpm test:coverage` runs the same top-level `*.test.mjs` and `*.test.ts` files as `pnpm test` with
 Node's built-in coverage. Node 24.23.0 added `--test-coverage-include-all`. A failing test fails
 the command, as do totals below 90% lines, 97% branches or 98% functions. After the test results,
 Node prints each file's line, branch and function percentages and lists its uncovered lines. The

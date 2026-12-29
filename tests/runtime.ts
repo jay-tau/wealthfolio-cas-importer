@@ -4,9 +4,12 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadPyodide } from "pyodide";
 
-export const runtime = JSON.parse(await readFile("assets/runtime/files.json", "utf8"));
+export const runtime: { pyodide: string; files: string[]; wasmParts: string[]; wheels: string[] } =
+  JSON.parse(await readFile("assets/runtime/files.json", "utf8"));
 
-export async function loadRuntime({ stdout = () => {}, stderr = () => {} } = {}) {
+type Output = (message: string) => void;
+
+export async function loadRuntime({ stdout = () => {}, stderr = () => {} }: { stdout?: Output; stderr?: Output } = {}) {
   const py = await loadPyodide({ stdout, stderr });
   await py.loadPackage(
     runtime.wheels.map((wheel) => resolve("assets/runtime", wheel)),

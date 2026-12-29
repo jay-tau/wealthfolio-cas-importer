@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
-const script = resolve("scripts/release-notes.mjs");
+const script = resolve("scripts/release-notes.ts");
 const temporary = await mkdtemp(join(tmpdir(), "cas-release-"));
 after(() => rm(temporary, { recursive: true, force: true }));
 

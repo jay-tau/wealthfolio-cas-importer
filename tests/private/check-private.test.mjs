@@ -1,4 +1,4 @@
-// scripts/check-private.mjs end to end, as `node scripts/check-private.mjs`, on made-up statements in
+// scripts/check-private.ts end to end, as `node scripts/check-private.ts`, on made-up statements in
 // fresh temporary directories outside Git. Needs Linux, Bubblewrap, `pnpm install` and `pnpm runtime`;
 // `pnpm test:private` runs it, and CI's test job installs Bubblewrap first.
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writ
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { checkPrivate, RULE_KEYS } from "../../scripts/check-private.mjs";
+import { checkPrivate, RULE_KEYS } from "../../scripts/check-private.ts";
 import { EXPECTED } from "../check-private-counts.mjs";
 
 const PASSWORD = "ABCDE1234F";
@@ -33,11 +33,11 @@ async function privateDir(files = {}, manifest) {
 /** Everything the command printed and every baseline it wrote, checked for the statements' details at the end. */
 const printed = [];
 
-/** Runs `node scripts/check-private.mjs` with `dir` as CAS_PRIVATE_DIR, or none when it's undefined. */
+/** Runs `node scripts/check-private.ts` with `dir` as CAS_PRIVATE_DIR, or none when it's undefined. */
 function check(dir, ...args) {
   const env = { PATH: process.env.PATH, ...(dir === undefined ? {} : { CAS_PRIVATE_DIR: dir }) };
   return new Promise((resolve) => {
-    execFile(process.execPath, ["scripts/check-private.mjs", ...args], { env, encoding: "utf8" }, (error, stdout, stderr) => {
+    execFile(process.execPath, ["scripts/check-private.ts", ...args], { env, encoding: "utf8" }, (error, stdout, stderr) => {
       printed.push(stdout, stderr);
       resolve({ status: error ? error.code : 0, stdout, stderr });
     });

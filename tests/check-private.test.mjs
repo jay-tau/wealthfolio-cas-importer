@@ -1,11 +1,11 @@
-// scripts/check-private.mjs's result validator and the worker's counts, without Bubblewrap or
+// scripts/check-private.ts's result validator and the worker's counts, without Bubblewrap or
 // Pyodide. tests/private/ runs the command itself, in the sandbox.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { ACTIVITY_TYPES } from "@wealthfolio/addon-sdk";
-import { COUNT_KEYS, SLOT_ERRORS, validateResult } from "../scripts/check-private.mjs";
-import { countJson, ruleCounts } from "../scripts/check-private-worker.mjs";
+import { COUNT_KEYS, SLOT_ERRORS, validateResult } from "../scripts/check-private.ts";
+import { countJson, ruleCounts } from "../scripts/check-private-worker.ts";
 import { EXPECTED } from "./check-private-counts.mjs";
 
 const fixture = (name) => readFile(`tests/fixtures/${name}.json`, "utf8");

@@ -2,7 +2,7 @@
 // dated at the commit's time (or SOURCE_DATE_EPOCH, in seconds) with fixed permissions, and no
 // per-file metadata such as extended timestamps or owners. fflate, pinned in pnpm-lock.yaml,
 // compresses the files: Node's zlib gives different bytes in different Node builds.
-// Usage: node scripts/package.mjs [dist/<name>-<version>.zip]
+// Usage: node scripts/package.ts [dist/<name>-<version>.zip]
 import { execFileSync } from "node:child_process";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { posix, resolve } from "node:path";
@@ -14,7 +14,7 @@ const FILES = ["manifest.json", "dist", "assets", "README.md", "LICENSE", "THIRD
 const FILE_ATTRIBUTES = 0o100644 * 0x10000;
 const DIRECTORY_ATTRIBUTES = 0o40755 * 0x10000 + 0x10;
 
-const pkg = JSON.parse(await readFile("package.json", "utf8"));
+const pkg: { name: string; version: string } = JSON.parse(await readFile("package.json", "utf8"));
 const path = process.argv[2] ?? `dist/${pkg.name}-${pkg.version}.zip`;
 
 function commitTime() {
@@ -40,7 +40,7 @@ function commitTime() {
 
 // Sort each directory's children: unlike on Unix, Node's readdir doesn't sort on Windows.
 // Zip paths always use /.
-async function list(name) {
+async function list(name: string): Promise<string[]> {
   if (!(await stat(name)).isDirectory()) return name.endsWith(".map") || resolve(name) === resolve(path) ? [] : [name];
   const names = [`${name}/`];
   for (const child of (await readdir(name)).sort()) names.push(...(await list(posix.join(name, child))));

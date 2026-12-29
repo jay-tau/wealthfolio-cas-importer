@@ -15,12 +15,13 @@ export type CasErrorKind = "password" | "unsupported" | "parse" | "runtime" | "a
  * plain words why the statement couldn't be read as a CAS, for the line under the error.
  */
 export class CasError extends Error {
-  constructor(
-    readonly kind: CasErrorKind,
-    message: string,
-    readonly reason?: string,
-  ) {
+  readonly kind: CasErrorKind;
+  readonly reason?: string;
+
+  constructor(kind: CasErrorKind, message: string, reason?: string) {
     super(message);
+    this.kind = kind;
+    this.reason = reason;
   }
 }
 

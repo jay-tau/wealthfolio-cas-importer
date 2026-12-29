@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { installVersions, installedVersion, selectVersions, verifyVersions } from "../scripts/wealthfolio-compat.mjs";
+import { installVersions, installedVersion, selectVersions, verifyVersions } from "../scripts/wealthfolio-compat.ts";
 
 const sdk = "@wealthfolio/addon-sdk";
 const ui = "@wealthfolio/ui";

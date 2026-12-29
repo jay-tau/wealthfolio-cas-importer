@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 
 const repo = resolve(import.meta.dirname, "..");
-const script = join(repo, "scripts", "check-private-files.mjs");
+const script = join(repo, "scripts", "check-private-files.ts");
 const fixture = "tests/fixtures/made-up-cas.pdf";
 const unknown = ["LMNOP", "2468", "Q"].join("");
 const hash64 = "7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383";
@@ -388,7 +388,7 @@ test("the opt-in hook stops a commit and CI reports zero counts for a clean inde
   await mkdir(join(root, "scripts"));
   await copyFile(join(repo, ".githooks", "pre-commit"), join(root, ".githooks", "pre-commit"));
   await chmod(join(root, ".githooks", "pre-commit"), 0o755);
-  await copyFile(script, join(root, "scripts", "check-private-files.mjs"));
+  await copyFile(script, join(root, "scripts", "check-private-files.ts"));
   command(root, ["config", "core.hooksPath", ".githooks"]);
   const name = `bad_${unknown}.txt`;
   await put(root, name, "safe");

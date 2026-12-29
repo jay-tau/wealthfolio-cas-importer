@@ -68,7 +68,7 @@ const ADDON = {
   ]))),
 };
 
-test("lint catches unobserved assertion promises and recommended JavaScript bugs", async () => {
+test("lint catches unobserved assertion promises and recommended JavaScript and TypeScript bugs", async () => {
   const eslint = new ESLint();
   const lint = async (filePath, code) => (await eslint.lintText(code, { filePath }))[0].messages.map(({ ruleId }) => ruleId);
   const assertion = 'import assert from "node:assert/strict";\n';
@@ -77,6 +77,12 @@ test("lint catches unobserved assertion promises and recommended JavaScript bugs
   assert.deepEqual(await lint("tests/lint.mjs", `${assertion}await assert.rejects(Promise.resolve());\nconst checked = assert.doesNotReject(Promise.resolve());\nexport { checked };`), []);
   assert.deepEqual(await lint("tests/lint.mjs", `${assertion}export const check = () => assert.rejects(Promise.resolve());`), []);
   assert.deepEqual(await lint("scripts/lint.mjs", "if (true) console.log('bad');"), ["no-constant-condition"]);
+  for (const file of ["scripts/check-package.ts", "tests/runtime.ts"]) {
+    assert.deepEqual(await lint(file, "if (true) { void 0; }\ndebugger;"), ["no-constant-condition", "no-debugger"]);
+    assert.deepEqual(await lint(file, "export const example: any = true;"), ["@typescript-eslint/no-explicit-any"]);
+    assert.deepEqual(await lint(file, `${assertion}assert.rejects(Promise.resolve());`), ["@typescript-eslint/no-floating-promises"]);
+    assert.deepEqual(await lint(file, `${assertion}await assert.rejects(Promise.resolve());`), []);
+  }
   assert.deepEqual(await lint("tests/browser/harness.ts", "if (true) { void 0; }\ndebugger;"), ["no-constant-condition", "no-debugger"]);
   assert.deepEqual(await lint("src/cas/worker.js", "self.onmessage = () => postMessage({});"), []);
 });
@@ -85,17 +91,17 @@ for (const method of [0, 8]) {
   test(`checks the archived manifest with compression ${method}`, async () => {
     const path = join(temporary, `main-${method}.zip`);
     await writeFile(path, archive(addon("other.js", "other.js"), method));
-    const valid = spawnSync(process.execPath, ["scripts/check-package.mjs", path], { encoding: "utf8" });
+    const valid = spawnSync(process.execPath, ["scripts/check-package.ts", path], { encoding: "utf8" });
     assert.equal(valid.status, 0, valid.stderr);
 
     await writeFile(path, archive(addon("missing.js", "dist/addon.js"), method));
-    const invalid = spawnSync(process.execPath, ["scripts/check-package.mjs", path], { encoding: "utf8" });
+    const invalid = spawnSync(process.execPath, ["scripts/check-package.ts", path], { encoding: "utf8" });
     assert.equal(invalid.status, 1, invalid.stdout);
     assert.match(invalid.stderr, /main, missing\.js, is missing/);
   });
 }
 
-// Wealthfolio's limits (check-package.mjs): 50 MiB for the zip and 256 entries, and 5 MiB per file and
+// Wealthfolio's limits (check-package.ts): 50 MiB for the zip and 256 entries, and 5 MiB per file and
 // 25 MiB uncompressed in total, which leave out directories and source maps.
 const MiB = 1024 * 1024;
 
@@ -103,7 +109,7 @@ const MiB = 1024 * 1024;
 async function check(entries, method = 0) {
   const path = join(temporary, "limits.zip");
   await writeFile(path, archive(entries, method));
-  const { status, stderr } = spawnSync(process.execPath, ["scripts/check-package.mjs", path], { encoding: "utf8" });
+  const { status, stderr } = spawnSync(process.execPath, ["scripts/check-package.ts", path], { encoding: "utf8" });
   return { status, stderr };
 }
 
@@ -232,11 +238,11 @@ test("packages the same bytes whatever the files' times, permissions and directo
         "commit", "-q", "--allow-empty", "--no-verify", "-m", "test");
       assert.equal(commit.status, 0, commit.stderr.toString());
     }
-    const packaged = spawnSync(process.execPath, [resolve("scripts/package.mjs")], {
+    const packaged = spawnSync(process.execPath, [resolve("scripts/package.ts")], {
       cwd: root, encoding: "utf8", env: copy === "first" ? env : { ...env, SOURCE_DATE_EPOCH: String(COMMIT_TIME) },
     });
     assert.equal(packaged.status, 0, packaged.stderr);
-    const checked = spawnSync(process.execPath, [resolve("scripts/check-package.mjs")], { cwd: root, encoding: "utf8" });
+    const checked = spawnSync(process.execPath, [resolve("scripts/check-package.ts")], { cwd: root, encoding: "utf8" });
     assert.equal(checked.status, 0, checked.stderr);
     zips.push(await readFile(join(root, "dist/addon-1.0.0.zip")));
   }
@@ -259,7 +265,7 @@ test("packages the same bytes whatever the files' times, permissions and directo
   }
 
   for (const [seconds, time] of [["0", 0], ["315532801", 0], ["315532803", 1]]) {
-    const packaged = spawnSync(process.execPath, [resolve("scripts/package.mjs")], {
+    const packaged = spawnSync(process.execPath, [resolve("scripts/package.ts")], {
       cwd: join(temporary, "second"), encoding: "utf8", env: { ...env, SOURCE_DATE_EPOCH: seconds },
     });
     assert.equal(packaged.status, 0, packaged.stderr);
@@ -268,7 +274,7 @@ test("packages the same bytes whatever the files' times, permissions and directo
     for (const entry of entries) assert.deepEqual({ time: entry.time, date: entry.date }, { time, date: 33 });
   }
   for (const seconds of ["invalid", "4354819200", "999999999999999999999"]) {
-    const packaged = spawnSync(process.execPath, [resolve("scripts/package.mjs")], {
+    const packaged = spawnSync(process.execPath, [resolve("scripts/package.ts")], {
       cwd: join(temporary, "second"), encoding: "utf8", env: { ...env, SOURCE_DATE_EPOCH: seconds },
     });
     assert.equal(packaged.status, 1, seconds);

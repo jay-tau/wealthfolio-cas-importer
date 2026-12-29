@@ -1,11 +1,11 @@
-// What scripts/check-private.mjs counts on the made-up statements, every other count zero. The
+// What scripts/check-private.ts counts on the made-up statements, every other count zero. The
 // figures match the parse, mapping and holdings tests: made-up-cas-mismatch's one balance warning,
 // its Flexi Cap fund's 25 held transactions and the stamp duty left out on its own, the summary's
 // six funds, made-up-cdsl-dropped's two recovered funds and one inferred-ISIN warning, and
 // made-up-cdsl-unresolved's two unidentified funds and resulting account gap. None breaks an import rule:
 // every rules.* count is zero, made-up-cas-mismatch's included, as its unbalanced fund's
 // transactions are held and none of their rows is offered.
-import { COUNT_KEYS } from "../scripts/check-private.mjs";
+import { COUNT_KEYS } from "../scripts/check-private.ts";
 
 const counts = (nonzero) => Object.fromEntries(COUNT_KEYS.map((key) => [key, nonzero[key] ?? 0]));
 

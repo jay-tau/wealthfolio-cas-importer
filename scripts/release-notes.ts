@@ -1,6 +1,6 @@
 // Checks a release tag against the add-on's version and CHANGELOG.md, then prints that version's
 // CHANGELOG section for the release notes.
-// Usage: node scripts/release-notes.mjs v1.0.0 (or v1.0.0-rc.1 for a pre-release)
+// Usage: node scripts/release-notes.ts v1.0.0 (or v1.0.0-rc.1 for a pre-release)
 import { readFile } from "node:fs/promises";
 
 const tag = process.argv[2] ?? "";
@@ -12,14 +12,15 @@ if (!version) {
 
 const problems = [];
 for (const file of ["manifest.json", "package.json"]) {
-  const found = JSON.parse(await readFile(file, "utf8")).version;
+  const { version: found }: { version?: string } = JSON.parse(await readFile(file, "utf8"));
   if (found !== version) problems.push(`${file} has version ${found}, not ${version}`);
 }
 
 // Keep a Changelog: "## [1.0.0] - 2026-10-27", then "### Added" and the like with their entries.
-const sections = new Map();
+type Section = { rest: string; lines: string[] };
+const sections = new Map<string, Section>();
 const references = [];
-let current;
+let current: Section | undefined;
 for (const line of (await readFile("CHANGELOG.md", "utf8")).split(/\r?\n/)) {
   const heading = /^## \[([^\]]+)\](.*)$/.exec(line);
   if (/^ {0,3}\[[^\]]+\]:/.test(line)) references.push(line);
@@ -29,11 +30,11 @@ for (const line of (await readFile("CHANGELOG.md", "utf8")).split(/\r?\n/)) {
 }
 
 // A section's text without its empty "### Changed"-style headings.
-function entries(lines) {
-  const groups = [{ heading: null, body: [] }];
+function entries(lines: string[]) {
+  const groups: { heading: string | null; body: string[] }[] = [{ heading: null, body: [] }];
   for (const line of lines) {
     if (line.startsWith("### ")) groups.push({ heading: line, body: [] });
-    else groups.at(-1).body.push(line);
+    else groups[groups.length - 1].body.push(line);
   }
   return groups
     .map(({ heading, body }) => ({ heading, body: body.join("\n").trim() }))

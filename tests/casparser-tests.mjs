@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { loadRuntime, runtime } from "./runtime.mjs";
+import { loadRuntime, runtime } from "./runtime.ts";
 
 // What the add-on leaves out, so these tests can't pass with it.
 const IGNORE = {
