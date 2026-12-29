@@ -54,8 +54,12 @@ mkdirSync(cache, { recursive: true });
 for (const name of readdirSync(cache)) {
   if (!/^ruff-[a-f0-9]{12}-tmp-[A-Za-z0-9]{6}$/.test(name)) continue;
   const path = join(cache, name);
-  const entry = lstatSync(path, { throwIfNoEntry: false });
-  if (entry?.isDirectory() && Date.now() - entry.mtimeMs > 3_600_000) removeTemp(path);
+  try {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry?.isDirectory() && Date.now() - entry.mtimeMs > 24 * 60 * 60 * 1000) removeTemp(path);
+  } catch {
+    // An inaccessible temporary folder can be checked on the next run.
+  }
 }
 
 let ruff = join(`${legacy}-ready`, bin, executable);
