@@ -8,12 +8,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { checkPrivate, RULE_KEYS } from "../../scripts/check-private.ts";
-import { EXPECTED } from "../check-private-counts.mjs";
+import { EXPECTED } from "../check-private-counts.ts";
 
 const PASSWORD = "ABCDE1234F";
-const pdf = (name) => readFile(`tests/fixtures/${name}.pdf`);
+const pdf = (name: string) => readFile(`tests/fixtures/${name}.pdf`);
 
-const dirs = [];
+const dirs: string[] = [];
 after(async () => {
   for (const dir of dirs) {
     await chmod(dir, 0o700).catch(() => {});
@@ -22,7 +22,7 @@ after(async () => {
 });
 
 /** A fresh private directory with `files`, and `manifest` as its check-private.json. */
-async function privateDir(files = {}, manifest) {
+async function privateDir(files: Record<string, string | Buffer> = {}, manifest?: unknown) {
   const dir = await mkdtemp("/tmp/check-private-");
   dirs.push(dir);
   for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content);
@@ -31,12 +31,12 @@ async function privateDir(files = {}, manifest) {
 }
 
 /** Everything the command printed and every baseline it wrote, checked for the statements' details at the end. */
-const printed = [];
+const printed: string[] = [];
 
 /** Runs `node scripts/check-private.ts` with `dir` as CAS_PRIVATE_DIR, or none when it's undefined. */
-function check(dir, ...args) {
+function check(dir: string | undefined, ...args: string[]) {
   const env = { PATH: process.env.PATH, ...(dir === undefined ? {} : { CAS_PRIVATE_DIR: dir }) };
-  return new Promise((resolve) => {
+  return new Promise<{ status: number | string | null | undefined; stdout: string; stderr: string }>((resolve) => {
     execFile(process.execPath, ["scripts/check-private.ts", ...args], { env, encoding: "utf8" }, (error, stdout, stderr) => {
       printed.push(stdout, stderr);
       resolve({ status: error ? error.code : 0, stdout, stderr });
@@ -44,7 +44,7 @@ function check(dir, ...args) {
   });
 }
 
-const failure = (code) => ({ status: 1, stdout: "", stderr: `error: ${code}\n` });
+const failure = (code: string) => ({ status: 1, stdout: "", stderr: `error: ${code}\n` });
 
 const STATEMENTS = {
   "a.pdf": await pdf("made-up-cas-mismatch"),
@@ -67,7 +67,7 @@ const BASELINE = {
 };
 const BASELINE_FILE = "check-private-baseline.json";
 /** A slot's counts in the baseline format before the rule counts (#387). */
-const withoutRules = (counts) => Object.fromEntries(Object.entries(counts).filter(([key]) => !RULE_KEYS.includes(key)));
+const withoutRules = (counts: Record<string, number>) => Object.fromEntries(Object.entries(counts).filter(([key]) => !RULE_KEYS.includes(key)));
 
 test("creates a baseline of every statement's counts, then passes against it", async () => {
   const dir = await privateDir({ ...STATEMENTS, "unrelated.txt": "ignored" }, MANIFEST);
@@ -128,7 +128,7 @@ test("reports wrong and missing passwords and a damaged PDF, and keeps the basel
   assert.deepEqual(await check(dir), { status: 1, stdout: results, stderr: "" });
 });
 
-test("keeps the old baseline when it can't write the new one", { skip: process.getuid() === 0 && "root can write anyway" }, async () => {
+test("keeps the old baseline when it can't write the new one", { skip: process.getuid!() === 0 && "root can write anyway" }, async () => {
   const old = JSON.stringify({ ...BASELINE, S1: { ...BASELINE.S1, folios: 9 } });
   const dir = await privateDir({ ...STATEMENTS, [BASELINE_FILE]: old }, MANIFEST);
   await chmod(dir, 0o500);
@@ -178,7 +178,7 @@ test("fails a statement that breaks an import rule in both modes, whatever the b
   await writeFile(bwrap, `#!/bin/sh\nprintf '%s\\n' '{"child-pid":1}' >&4\nprintf '%s\\n' '${result}'\n`, { mode: 0o700 });
   const files = { "a.pdf": "made-up statement", "b.pdf": "made-up statement", "c.pdf": "made-up statement" };
   const manifest = Object.keys(files).map((pdf, i) => ({ slot: `S${i + 1}`, pdf, passwordFile: null }));
-  const run = async (dir, ...argv) => {
+  const run = async (dir: string, ...argv: string[]) => {
     const outcome = await checkPrivate({ argv, env: { CAS_PRIVATE_DIR: dir }, bwrap });
     printed.push(...outcome.stdout, ...outcome.stderr);
     return outcome;
@@ -221,7 +221,7 @@ test("refuses its arguments and private directories it doesn't take", async () =
 
   const repo = await privateDir();
   const bare = await privateDir();
-  const gitInit = (...args) => new Promise((resolve, reject) => execFile("git", ["init", "-q", ...args], (error) => (error ? reject(error) : resolve())));
+  const gitInit = (...args: string[]) => new Promise<void>((resolve, reject) => execFile("git", ["init", "-q", ...args], (error) => (error ? reject(error) : resolve())));
   await gitInit(repo);
   await gitInit("--bare", bare);
   const inRepo = join(repo, "private");
@@ -257,9 +257,9 @@ test("refuses a manifest without a slot, statement and password file for each st
     [[{ ...entry, passwordFile: 1 }], "ManifestInvalid"],
     [[{ ...entry, slot: 1 }], "ManifestInvalid"],
     [[entry, "S2"], "ManifestInvalid"],
-    ...["", "S", "s1", "S12345", "S1 ", "1", "SS1", "S١", "Ｓ1", "S-1"].map((slot) => [[{ ...entry, slot }], "SlotInvalid"]),
+    ...["", "S", "s1", "S12345", "S1 ", "1", "SS1", "S١", "Ｓ1", "S-1"].map((slot): [unknown, string] => [[{ ...entry, slot }], "SlotInvalid"]),
     [[entry, { ...entry, slot: "S2" }, entry], "SlotDuplicate S1"],
-  ]) {
+  ] satisfies [unknown, string][]) {
     const dir = await privateDir(STATEMENTS);
     await writeFile(join(dir, "check-private.json"), typeof manifest === "string" ? manifest : JSON.stringify(manifest));
     assert.deepEqual(await check(dir), failure(code), JSON.stringify(manifest));
@@ -269,9 +269,9 @@ test("refuses a manifest without a slot, statement and password file for each st
 
 test("reads only regular files with no other links, directly in the private directory", async () => {
   const entry = { slot: "S2", pdf: "a.pdf", passwordFile: "password.txt" };
-  const manifest = (change) => [MANIFEST[0], { ...entry, ...change }];
+  const manifest = (change: { pdf?: string; passwordFile?: string }) => [MANIFEST[0], { ...entry, ...change }];
   for (const [change, code] of [
-    ...["../a.pdf", "./a.pdf", "sub/a.pdf", ".", "..", "", "check-private.json", "check-private-baseline.json", "x".repeat(256)].map((name) => [
+    ...["../a.pdf", "./a.pdf", "sub/a.pdf", ".", "..", "", "check-private.json", "check-private-baseline.json", "x".repeat(256)].map((name): [{ pdf: string }, string] => [
       { pdf: name },
       "UnsafePath S2",
     ]),
@@ -279,7 +279,7 @@ test("reads only regular files with no other links, directly in the private dire
     [{ passwordFile: "check-private.json" }, "UnsafePath S2"],
     [{ pdf: "missing.pdf" }, "FileMissing S2"],
     [{ passwordFile: "missing.txt" }, "FileMissing S2"],
-  ]) {
+  ] satisfies [{ pdf?: string; passwordFile?: string }, string][]) {
     const dir = await privateDir(STATEMENTS, manifest(change));
     assert.deepEqual(await check(dir, "--update-baseline"), failure(code), JSON.stringify(change));
   }
@@ -292,7 +292,7 @@ test("reads only regular files with no other links, directly in the private dire
       await link(join(dir, "y.pdf"), join(dir, "x.pdf"));
     }],
     ["a directory", (dir) => mkdir(join(dir, "x.pdf"))],
-  ];
+  ] satisfies [string, (dir: string) => unknown][];
   for (const [what, make] of linkedFiles) {
     for (const change of [{ pdf: "x.pdf" }, { passwordFile: "x.pdf" }]) {
       const dir = await privateDir(STATEMENTS, manifest(change));
@@ -305,7 +305,7 @@ test("reads only regular files with no other links, directly in the private dire
     for (const [what, make] of [
       ["a symlink", (dir, file) => symlink(file, join(dir, name))],
       ["a hard link", (dir, file) => link(file, join(dir, name))],
-    ]) {
+    ] satisfies [string, (dir: string, file: string) => unknown][]) {
       const other = await privateDir({ [name]: JSON.stringify(name === BASELINE_FILE ? BASELINE : MANIFEST) });
       const dir = await privateDir(STATEMENTS, name === BASELINE_FILE ? MANIFEST : undefined);
       await make(dir, join(other, name));
@@ -315,7 +315,7 @@ test("reads only regular files with no other links, directly in the private dire
 });
 
 test("refuses a missing or invalid baseline, or one of other slots, before starting the worker", async () => {
-  const without = (slot) => Object.fromEntries(Object.entries(BASELINE).filter(([key]) => key !== slot));
+  const without = (slot: string) => Object.fromEntries(Object.entries(BASELINE).filter(([key]) => key !== slot));
   for (const [baseline, code] of [
     [undefined, "BaselineMissing"],
     ["{", "BaselineInvalid"],
@@ -326,7 +326,7 @@ test("refuses a missing or invalid baseline, or one of other slots, before start
     [without("S4"), "SlotsChanged"],
     [{ ...BASELINE, S5: BASELINE.S4 }, "SlotsChanged"],
     [{ ...without("S4"), S5: BASELINE.S4 }, "SlotsChanged"],
-  ]) {
+  ] satisfies [unknown, string][]) {
     const files = baseline === undefined ? STATEMENTS : { ...STATEMENTS, [BASELINE_FILE]: typeof baseline === "string" ? baseline : JSON.stringify(baseline) };
     const dir = await privateDir(files, MANIFEST);
     assert.deepEqual(await check(dir), failure(code), JSON.stringify(baseline));
@@ -342,7 +342,7 @@ test("refuses a missing or invalid baseline, or one of other slots, before start
 test("prints nothing from the statements, their passwords or the private directories", async () => {
   // The made-up statements' details: names, ISINs, folios, amounts, dates, and values in casparser's warnings.
   const values = new Set([PASSWORD, "ABCDE1234G", "check-private.json", BASELINE_FILE, ...dirs]);
-  const collect = (value) => {
+  const collect = (value: unknown) => {
     if (typeof value === "string") {
       if (value.length >= 6 && /[\d @]/.test(value)) values.add(value);
     } else if (value && typeof value === "object") {

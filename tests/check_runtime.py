@@ -1,4 +1,4 @@
-# Checks the add-on's Python runtime against the casparser it bundles. tests/runtime.test.mjs
+# Checks the add-on's Python runtime against the casparser it bundles. tests/runtime.test.ts
 # runs these under Pyodide; each returns a list of problems, empty when all is well.
 import ast
 import importlib.util

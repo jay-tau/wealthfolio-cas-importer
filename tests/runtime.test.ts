@@ -260,10 +260,10 @@ test("THIRD_PARTY_NOTICES.md names the bundled versions", async () => {
 
 // A wheel's file names and version.json files (pypdfium2_raw/ has PDFium's).
 // Leave directory entries out so a licence directory needs files under it.
-function readWheel(bytes) {
-  const names = [];
+function readWheel(bytes: Uint8Array) {
+  const names: string[] = [];
   const files = unzipSync(bytes, {
-    filter: ({ name }) => !name.endsWith("/") && names.push(name) && name.endsWith("/version.json"),
+    filter: ({ name }) => !name.endsWith("/") && names.push(name) > 0 && name.endsWith("/version.json"),
   });
   return { names, files };
 }
@@ -290,8 +290,8 @@ test("wheel file names leave out directory entries", () => {
 // What in THIRD_PARTY_NOTICES.md's "Python wheels" table doesn't match the bundled wheels: a
 // wheel without a row, a Version cell, PDFium's version, or a "Full text" path that isn't in the
 // row's wheel (or, under licenses/, in this repository). A "same wheel" row is the wheel above it.
-async function wheelNoticeProblems(notices) {
-  const problems = [];
+async function wheelNoticeProblems(notices: string) {
+  const problems: string[] = [];
   const lines = notices.split("\n").map((line) => line.trim());
   const start = lines.indexOf("## Python wheels");
   const end = lines.findIndex((line, i) => i > start && line.startsWith("## "));
@@ -299,8 +299,8 @@ async function wheelNoticeProblems(notices) {
     .filter((line) => line.startsWith("|"))
     .slice(2)
     .map((line) => line.split("|").slice(1).map((cell) => cell.trim()));
-  const rowed = new Set();
-  let wheel;
+  const rowed = new Set<string>();
+  let wheel: { file: string; names: string[]; files: Record<string, Uint8Array> } | undefined;
   let pdfium = false;
   for (const [component, version, , fullText = "", , shipsIn = ""] of rows) {
     const file = shipsIn.match(/^wheel `([^`]+)`$/)?.[1];
@@ -349,7 +349,7 @@ test("THIRD_PARTY_NOTICES.md's wheel rows match the bundled wheels", async () =>
   assert.deepEqual(await wheelNoticeProblems(notices), []);
   assert.deepEqual(await wheelNoticeProblems(notices.replaceAll("| ", "|")), []);
   // A row left stale in one cell, or missing, fails.
-  const oldDistInfo = (text) => text.replace(/-[^-/`]+\.dist-info\//, "-0.dist-info/");
+  const oldDistInfo = (text: string) => text.replace(/-[^-/`]+\.dist-info\//, "-0.dist-info/");
   for (const [row, cell, edit] of [
     ["PDFium ", 1, () => "PDFium 156.0.8076.0"],
     ["PDFium ", 3, oldDistInfo],
@@ -357,11 +357,11 @@ test("THIRD_PARTY_NOTICES.md's wheel rows match the bundled wheels", async () =>
     ["casparser", 3, oldDistInfo],
     ["Rust crates ", 3, (text) => text.replace("licenses/", "licenses/0-")],
     ["casparser", null],
-  ]) {
+  ] satisfies ([string, number, (text: string) => string] | [string, null])[]) {
     const lines = notices.split("\n");
     const i = lines.findIndex((line) => line.split("|")[1]?.trim().startsWith(row));
     const cells = lines[i].split("|").slice(1);
-    if (edit) cells[cell] = edit(cells[cell]);
+    if (edit) cells[cell!] = edit(cells[cell!]);
     const changed = edit ? `|${cells.join("|")}` : "(removed)";
     lines.splice(i, 1, ...(edit ? [changed] : []));
     const problems = await wheelNoticeProblems(lines.join("\n"));

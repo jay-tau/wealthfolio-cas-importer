@@ -7,7 +7,7 @@
 // transactions are held and none of their rows is offered.
 import { COUNT_KEYS } from "../scripts/check-private.ts";
 
-const counts = (nonzero) => Object.fromEntries(COUNT_KEYS.map((key) => [key, nonzero[key] ?? 0]));
+const counts = (nonzero: Record<string, number>) => Object.fromEntries(COUNT_KEYS.map((key) => [key, nonzero[key] ?? 0]));
 
 export const EXPECTED = {
   "made-up-cas-mismatch": counts({

@@ -8,8 +8,10 @@ import { after, test } from "node:test";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 import { ESLint } from "eslint";
 
+type Entry = [string, string | Buffer];
+
 // A zip of [name, contents] entries, each stored (method 0) or deflated (method 8).
-function archive(entries, method = 0) {
+function archive(entries: Entry[], method = 0) {
   const local = [], central = [];
   let offset = 0;
   for (const [name, text] of entries) {
@@ -40,7 +42,7 @@ function archive(entries, method = 0) {
 }
 
 // A manifest.json naming `main`, and one file.
-const addon = (main, file) => [["manifest.json", JSON.stringify({ main })], [file, "void 0;"]];
+const addon = (main: string, file: string): Entry[] => [["manifest.json", JSON.stringify({ main })], [file, "void 0;"]];
 
 const temporary = await mkdtemp(join(tmpdir(), "cas-package-"));
 after(() => rm(temporary, { recursive: true, force: true }));
@@ -50,7 +52,7 @@ after(() => rm(temporary, { recursive: true, force: true }));
 // A made-up add-on with every file pnpm package zips, and a source map it leaves out. Its README,
 // LICENSE, notices and licenses/ are the real ones, which the zip must carry unchanged.
 const LICENSES = (await readdir("licenses")).sort();
-const ADDON = {
+const ADDON: Record<string, string | Buffer> = {
   "package.json": JSON.stringify({ name: "addon", version: "1.0.0" }),
   "manifest.json": JSON.stringify({ main: "dist/addon.js" }),
   "dist/addon.js": "void 0;",
@@ -70,19 +72,20 @@ const ADDON = {
 
 test("lint catches unobserved assertion promises and recommended JavaScript and TypeScript bugs", async () => {
   const eslint = new ESLint();
-  const lint = async (filePath, code) => (await eslint.lintText(code, { filePath }))[0].messages.map(({ ruleId }) => ruleId);
+  const lint = async (filePath: string, code: string) => (await eslint.lintText(code, { filePath }))[0].messages.map(({ ruleId }) => ruleId);
   const assertion = 'import assert from "node:assert/strict";\n';
   assert.deepEqual(await lint("tests/lint.mjs", `${assertion}assert.rejects(Promise.resolve());\nassert.doesNotReject(Promise.resolve());`),
     ["no-restricted-syntax", "no-restricted-syntax"]);
   assert.deepEqual(await lint("tests/lint.mjs", `${assertion}await assert.rejects(Promise.resolve());\nconst checked = assert.doesNotReject(Promise.resolve());\nexport { checked };`), []);
   assert.deepEqual(await lint("tests/lint.mjs", `${assertion}export const check = () => assert.rejects(Promise.resolve());`), []);
   assert.deepEqual(await lint("scripts/lint.mjs", "if (true) console.log('bad');"), ["no-constant-condition"]);
-  for (const file of ["scripts/check-package.ts", "tests/runtime.ts"]) {
+  for (const file of ["scripts/check-package.ts", "tests/runtime.ts", "tests/package.test.ts"]) {
     assert.deepEqual(await lint(file, "if (true) { void 0; }\ndebugger;"), ["no-constant-condition", "no-debugger"]);
     assert.deepEqual(await lint(file, "export const example: any = true;"), ["@typescript-eslint/no-explicit-any"]);
     assert.deepEqual(await lint(file, `${assertion}assert.rejects(Promise.resolve());`), ["@typescript-eslint/no-floating-promises"]);
     assert.deepEqual(await lint(file, `${assertion}await assert.rejects(Promise.resolve());`), []);
   }
+  assert.deepEqual(await lint("tests/package.test.ts", 'import { test, describe } from "node:test";\ntest("test", () => {});\ndescribe("describe", () => {});'), []);
   assert.deepEqual(await lint("tests/browser/harness.ts", "if (true) { void 0; }\ndebugger;"), ["no-constant-condition", "no-debugger"]);
   assert.deepEqual(await lint("src/cas/worker.js", "self.onmessage = () => postMessage({});"), []);
 });
@@ -106,7 +109,7 @@ for (const method of [0, 8]) {
 const MiB = 1024 * 1024;
 
 // Runs check-package on a zip of `entries`, and returns its exit status and what it printed as problems.
-async function check(entries, method = 0) {
+async function check(entries: Entry[], method = 0) {
   const path = join(temporary, "limits.zip");
   await writeFile(path, archive(entries, method));
   const { status, stderr } = spawnSync(process.execPath, ["scripts/check-package.ts", path], { encoding: "utf8" });
@@ -114,16 +117,16 @@ async function check(entries, method = 0) {
 }
 
 test("rejects more than 256 entries, counting directories and source maps", async () => {
-  const entries = (count) => [
+  const entries = (count: number): Entry[] => [
     ...addon("addon.js", "addon.js"), ["addon.js.map", "{}"],
-    ...Array.from({ length: count - 3 }, (_, i) => [`${i}/`, ""]),
+    ...Array.from({ length: count - 3 }, (_, i): Entry => [`${i}/`, ""]),
   ];
   assert.deepEqual(await check(entries(256)), { status: 0, stderr: "" });
   assert.deepEqual(await check(entries(257)), { status: 1, stderr: "  257 entries, over 256\n" });
 });
 
 test("rejects a file over 5 MiB", async () => {
-  const entries = (size) => [...addon("addon.js", "addon.js"), ["big.whl", Buffer.alloc(size)]];
+  const entries = (size: number): Entry[] => [...addon("addon.js", "addon.js"), ["big.whl", Buffer.alloc(size)]];
   assert.deepEqual(await check(entries(5 * MiB), 8), { status: 0, stderr: "" });
   assert.deepEqual(await check(entries(5 * MiB + 1), 8), {
     status: 1, stderr: "  big.whl is 5242881 bytes, over 5242880\n",
@@ -132,7 +135,7 @@ test("rejects a file over 5 MiB", async () => {
 
 test("rejects more than 25 MiB uncompressed", async () => {
   // Files of up to 5 MiB that make up `total` with manifest.json and addon.js.
-  const entries = (total) => {
+  const entries = (total: number): Entry[] => {
     const list = addon("addon.js", "addon.js");
     let left = total - list.reduce((sum, [, text]) => sum + Buffer.byteLength(text), 0);
     for (let i = 0; left > 0; i++, left -= 5 * MiB) list.push([`${i}.whl`, Buffer.alloc(Math.min(left, 5 * MiB))]);
@@ -146,7 +149,7 @@ test("rejects more than 25 MiB uncompressed", async () => {
 
 test("rejects a zip over 50 MiB, counting source maps", async () => {
   // A stored source map fills the zip: it's left out of the per-file and uncompressed limits.
-  const entries = (size) => [...addon("addon.js", "addon.js"), ["addon.js.map", Buffer.alloc(size)]];
+  const entries = (size: number): Entry[] => [...addon("addon.js", "addon.js"), ["addon.js.map", Buffer.alloc(size)]];
   const rest = archive(entries(0)).length;
   assert.deepEqual(await check(entries(50 * MiB - rest)), { status: 0, stderr: "" });
   assert.deepEqual(await check(entries(50 * MiB + 1 - rest)), {
@@ -176,7 +179,7 @@ test("rejects unsafe paths and a second manifest.json", async () => {
 test("passes paths Wealthfolio accepts", async () => {
   // Rust's Path::components drops a . that isn't at the start, and .. is unsafe only as a whole segment.
   const safe = ["dist/a..b.js", "a/./b.js", "dist/addon.js.map"];
-  assert.deepEqual(await check([...addon("addon.js", "addon.js"), ...safe.map((name) => [name, "void 0;"])]), {
+  assert.deepEqual(await check([...addon("addon.js", "addon.js"), ...safe.map((name): Entry => [name, "void 0;"])]), {
     status: 0, stderr: "",
   });
 });
@@ -192,7 +195,7 @@ const COMMIT_TIME = 1793109258;
 const ZIP_TIME = (13 << 11) | (54 << 5) | (18 >> 1);
 const ZIP_DATE = ((2026 - 1980) << 9) | (10 << 5) | 27;
 
-function unpack(zip) {
+function unpack(zip: Buffer) {
   const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
   const list = [];
   for (let i = 0, offset = zip.readUInt32LE(end + 16); i < zip.readUInt16LE(end + 10); i++) {
@@ -217,7 +220,7 @@ test("packages the same bytes whatever the files' times, permissions and directo
     Object.entries(process.env).filter(([key]) => key !== "SOURCE_DATE_EPOCH" && !key.startsWith("GIT_")),
   );
   const zips = [];
-  for (const [copy, seconds, mode] of [["first", 1e9, 0o644], ["second", 2e9, 0o600]]) {
+  for (const [copy, seconds, mode] of [["first", 1e9, 0o644], ["second", 2e9, 0o600]] satisfies [string, number, number][]) {
     const root = join(temporary, copy);
     const names = copy === "first" ? Object.keys(ADDON) : Object.keys(ADDON).reverse();
     for (const name of names) {
@@ -230,7 +233,7 @@ test("packages the same bytes whatever the files' times, permissions and directo
     }
     // The first copy is dated by its commit, the second by SOURCE_DATE_EPOCH.
     if (copy === "first") {
-      const git = (...args) => spawnSync("git", ["-c", `core.hooksPath=${join(temporary, "no-hooks")}`, ...args], {
+      const git = (...args: string[]) => spawnSync("git", ["-c", `core.hooksPath=${join(temporary, "no-hooks")}`, ...args], {
         cwd: root, env: { ...env, GIT_COMMITTER_DATE: `${COMMIT_TIME} +0530` },
       });
       assert.equal(git("init", "-q").status, 0);
@@ -246,7 +249,7 @@ test("packages the same bytes whatever the files' times, permissions and directo
     assert.equal(checked.status, 0, checked.stderr);
     zips.push(await readFile(join(root, "dist/addon-1.0.0.zip")));
   }
-  const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   assert.equal(sha256(zips[1]), sha256(zips[0]));
 
   // Keep the root order, sort each directory's children, and leave source maps out.
@@ -264,7 +267,7 @@ test("packages the same bytes whatever the files' times, permissions and directo
     assert.ok(contents.equals(Buffer.from(name.endsWith("/") ? "" : ADDON[name])), `${name} changed`);
   }
 
-  for (const [seconds, time] of [["0", 0], ["315532801", 0], ["315532803", 1]]) {
+  for (const [seconds, time] of [["0", 0], ["315532801", 0], ["315532803", 1]] satisfies [string, number][]) {
     const packaged = spawnSync(process.execPath, [resolve("scripts/package.ts")], {
       cwd: join(temporary, "second"), encoding: "utf8", env: { ...env, SOURCE_DATE_EPOCH: seconds },
     });

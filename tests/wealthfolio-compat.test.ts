@@ -9,7 +9,7 @@ const sdk = "@wealthfolio/addon-sdk";
 const ui = "@wealthfolio/ui";
 
 test("selects exact versions, checks the installed packages, and restores pnpm's tracked files", () => {
-  const views = [];
+  const views: string[] = [];
   const minimum = selectVersions("minimum", { minWealthfolioVersion: "3.13.0" }, () => assert.fail());
   assert.deepEqual(minimum, { [sdk]: "3.13.0", [ui]: "3.13.0" });
   assert.deepEqual(selectVersions("latest", {}, (name) => {
@@ -25,7 +25,7 @@ test("selects exact versions, checks the installed packages, and restores pnpm's
   const files = ["package.json", "pnpm-lock.yaml"];
   try {
     for (const file of files) writeFileSync(join(root, file), file);
-    const change = (fail) => (args, cwd) => {
+    const change = (fail: boolean) => (args: string[], cwd: string) => {
       assert.equal(cwd, root);
       assert.deepEqual(args, ["add", "--workspace-root", "--save-dev", "--save-exact",
         `${sdk}@3.13.0`, `${ui}@3.13.0`]);

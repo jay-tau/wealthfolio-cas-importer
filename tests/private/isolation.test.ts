@@ -1,26 +1,29 @@
-// scripts/check-private.ts's sandbox, with tests/private/probe.mjs in place of its worker, and the
+// scripts/check-private.ts's sandbox, with tests/private/probe.ts in place of its worker, and the
 // launcher when Bubblewrap fails. Needs Linux, Bubblewrap and python3; `pnpm test:private` runs it.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, connect } from "node:net";
+import type { AddressInfo, ListenOptions, NetConnectOpts, Server } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { checkPrivate, runWorker, SLOTS_DIR } from "../../scripts/check-private.ts";
-import { EXPECTED } from "../check-private-counts.mjs";
+import { EXPECTED } from "../check-private-counts.ts";
+import type { ProbeReport } from "./probe.ts";
 
 const REPO = resolve(import.meta.dirname, "../..");
-const dirs = [];
-const servers = [];
+const dirs: string[] = [];
+const servers: Server[] = [];
+type TcpServer = Omit<Server, "address"> & { address(): AddressInfo };
 after(async () => {
   for (const server of servers) server.close();
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-async function privateDir(files) {
+async function privateDir(files: Record<string, string | Buffer>) {
   const dir = await mkdtemp("/tmp/check-private-");
   dirs.push(dir);
   for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content);
@@ -28,21 +31,23 @@ async function privateDir(files) {
 }
 
 /** A server that accepts and closes connections, listening at `options`. */
-async function listen(options) {
+function listen(options: { host: string; port: number }): Promise<TcpServer>;
+function listen(options: ListenOptions): Promise<Server>;
+async function listen(options: ListenOptions) {
   const server = createServer((socket) => socket.destroy());
   servers.push(server);
-  await new Promise((resolve, reject) => server.once("error", reject).listen(options, resolve));
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(options, resolve));
   return server;
 }
 
-const reach = (options) =>
+const reach = (options: NetConnectOpts) =>
   new Promise((resolve) => {
     const socket = connect(options);
     socket.on("connect", () => {
       socket.destroy();
       resolve("ok");
     });
-    socket.on("error", (error) => resolve(error.code));
+    socket.on("error", (error: NodeJS.ErrnoException) => resolve(error.code));
   });
 
 test("the worker reaches no host socket, sees only what it needs, and writes nothing", async () => {
@@ -51,7 +56,7 @@ test("the worker reaches no host socket, sees only what it needs, and writes not
   const dir = await privateDir({ "s.pdf": statement, "s.txt": password });
   const loopback = (await listen({ host: "127.0.0.1", port: 0 })).address().port;
   const everywhere = (await listen({ host: "0.0.0.0", port: 0 })).address().port;
-  const external = Object.values(networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal)?.address;
+  const external = Object.values(networkInterfaces()).flat().find((a) => a!.family === "IPv4" && !a!.internal)?.address;
   const tcp = [
     { host: "127.0.0.1", port: loopback },
     { host: "127.0.0.1", port: everywhere },
@@ -76,7 +81,7 @@ test("the worker reaches no host socket, sees only what it needs, and writes not
   ];
   const namespaces = ["user", "net", "mnt", "ipc", "pid"].map((name) => `/proc/self/ns/${name}`);
   const run = await runWorker({
-    worker: "tests/private/probe.mjs",
+    worker: "tests/private/probe.ts",
     files: [{ slot: "S1", pdf: join(dir, "s.pdf"), password: join(dir, "s.txt") }],
     job: {
       tcp,
@@ -88,7 +93,7 @@ test("the worker reaches no host socket, sees only what it needs, and writes not
     },
   });
   assert.equal(run.outcome, "ok");
-  const report = JSON.parse(run.stdout);
+  const report: ProbeReport = JSON.parse(run.stdout);
   assert.equal(report.tcp.length, tcp.length);
   assert.equal(report.sockets.length, sockets.length);
   for (const [i, result] of report.tcp.entries()) assert.ok(typeof result === "string" && result !== "ok", JSON.stringify(tcp[i]));
@@ -118,17 +123,17 @@ test("the worker reaches no host socket, sees only what it needs, and writes not
 });
 
 /** Runs `action` while counting opens and reads of `files`, by any process. */
-async function watchOpens(files, action) {
+async function watchOpens<T>(files: string[], action: () => Promise<T>): Promise<{ result: T; opens: number[] }> {
   const watcher = spawn("python3", ["-I", "tests/private/watch_opens.py", ...files], { stdio: ["pipe", "pipe", "inherit"] });
   const lines = createInterface({ input: watcher.stdout })[Symbol.asyncIterator]();
-  let result;
+  let result: T;
   try {
     assert.equal((await lines.next()).value, "ready");
     result = await action();
   } finally {
     watcher.stdin.end();
   }
-  return { result, opens: JSON.parse((await lines.next()).value) };
+  return { result, opens: JSON.parse((await lines.next()).value!) };
 }
 
 test("stops without opening a statement or password when Bubblewrap fails", async () => {

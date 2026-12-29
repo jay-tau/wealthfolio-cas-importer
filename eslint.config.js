@@ -31,6 +31,15 @@ export default defineConfig([
     rules: { "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", ignoreRestSiblings: true }] },
   },
   {
+    files: ["tests/**/*.{ts,tsx}"],
+    rules: {
+      "@typescript-eslint/no-floating-promises": ["error", {
+        ignoreVoid: false,
+        allowForKnownSafeCalls: [{ from: "package", name: ["test", "describe"], package: "node:test" }],
+      }],
+    },
+  },
+  {
     files: ["scripts/**/*.{js,mjs,cjs}", "tests/**/*.{js,mjs,cjs}", "src/cas/worker.js"],
     extends: [js.configs.recommended],
     linterOptions: { reportUnusedDisableDirectives: "error" },

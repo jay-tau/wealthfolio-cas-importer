@@ -47,7 +47,7 @@ const TIMEOUT_MS = 30 * 60 * 1000;
 /** Larger manifests, baselines or worker results are refused. */
 const MAX_TEXT = 1024 * 1024;
 
-// The SDK's ACTIVITY_TYPES (tests/check-private.test.mjs checks they match).
+// The SDK's ACTIVITY_TYPES (tests/check-private.test.ts checks they match).
 const ACTIVITY_TYPES = ["BUY", "SELL", "SPLIT", "DIVIDEND", "INTEREST", "DEPOSIT", "WITHDRAWAL", "TRANSFER_IN", "TRANSFER_OUT", "FEE", "TAX", "CREDIT", "ADJUSTMENT", "UNKNOWN"];
 
 /** These counts must be zero in both modes. */

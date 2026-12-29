@@ -29,7 +29,7 @@ const released = `# Changelog
 - Start the parser
 `;
 
-async function run(tag, { manifest = "1.2.0", pkg = "1.2.0", changelog = released } = {}) {
+async function run(tag: string, { manifest = "1.2.0", pkg = "1.2.0", changelog = released } = {}) {
   await writeFile(join(temporary, "manifest.json"), JSON.stringify({ version: manifest }));
   await writeFile(join(temporary, "package.json"), JSON.stringify({ version: pkg }));
   await writeFile(join(temporary, "CHANGELOG.md"), changelog);
