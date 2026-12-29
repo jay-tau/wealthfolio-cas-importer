@@ -101,7 +101,7 @@ how well everything is tested: the report leaves out the pages and Python code, 
 ### Files in the report
 
 - The `src/**` filter limits the report to source files under `src/`. It includes coverage that
-  Node can attribute to those files, such as `src/cas/decimal.ts` from `tests/holdings.test.mjs`.
+  Node can attribute to those files, such as `src/cas/decimal.ts` from `tests/holdings.test.ts`.
 - `--test-coverage-include-all` adds `.js`, `.cjs`, `.mjs`, `.ts`, `.cts` and `.mts`
   files under `src/` with no recorded execution, including `.d.ts` files. These files add lines
   to the totals. They add zero branches and functions, so Node displays 100% in those columns.
@@ -112,7 +112,7 @@ how well everything is tested: the report leaves out the pages and Python code, 
 ### Gaps in this suite's coverage report
 
 - `tests/counts.test.ts`, `tests/detailed-review.test.ts`,
-  `tests/holdings-review.test.mjs` and `tests/import-page.test.ts` load the pages and components
+  `tests/holdings-review.test.ts` and `tests/import-page.test.ts` load the pages and components
   through Vite's server. This setup leaves the execution of those modules unattributed to the
   original files in `src/`. For example, only the stripped type lines in
   `src/components/review/search.ts` count as covered.
@@ -159,7 +159,7 @@ The selected tests run code in `src/cas` or `src/lib` with Node alone, without V
 - `tests/fund-label.test.ts`
 - `tests/fund-name.test.ts`
 - `tests/hegel-properties.test.ts`
-- `tests/holdings.test.mjs`
+- `tests/holdings.test.ts`
 - `tests/mapping.test.ts`
 - `tests/new-accounts.test.ts`
 - `tests/parse-warnings.test.ts`
