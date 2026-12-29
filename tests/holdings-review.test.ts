@@ -1609,7 +1609,7 @@ for (const legacy of [false, true]) test(`choosing the same saved Auto listing a
   api.market.searchTicker = async () => [result];
   const key = holdingKey(holdingToReplace);
   // Before #371 an unnamed listing with a custom display code kept that code as its name.
-  await saveFund((api.storage as HostApi["storage"]), key, { ...toFund(result as unknown as SymbolSearchResult), name: result.longName }); // only the search fields used by toFund are present
+  await saveFund((api.storage as HostApi["storage"]), key, { ...toFund(result as unknown as /* optional search fields are deliberately absent */ SymbolSearchResult), name: result.longName });
   props.fundChoices[key] = { fund: (await readFund((api.storage as HostApi["storage"]), key))! };
   await saveImported((api.storage as HostApi["storage"]), first, "A", "2025-02-28", { "OLD@XBOM": [holdingToReplace.isin!] });
   await run.flush();
@@ -2030,14 +2030,14 @@ test("closing Change refreshes every ready row for the edited asset (#371)", asy
     assetId: "auto-asset", symbol: "0P0000ZZZZ", exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "EQUITY",
     providerId: "YAHOO", manual: false, name,
   };
-  const row = { id: "shared", accountId: "A", position: { lines: [] }, item, items: [item, other], fund, by: "you", name, units: "2 units", notes: [] } satisfies PartialReadyRow as unknown as /* only its source is rendered */ ReadyRow;
+  const row = { id: "shared", accountId: "A", position: { lines: [] }, item, items: [item, other], fund, by: "you", name, units: "2 units", notes: [] } satisfies PartialReadyRow as unknown as /* only source text is asserted */ ReadyRow;
   const secondRow = { ...row, id: "second-account", accountId: "B" };
   let preferred: string | undefined = undefined;
   const ctx = { api: { assets: { getProfile: async () => ({
     quoteMode: "MARKET" as const, providerConfig: { preferred_provider: preferred },
   }) } } };
   const run = active = controller<{ changing?: string }>({}, ({ changing }) => {
-    const handlers = { changing, changingItem: other.key, changingAssetId: changing ? fund.assetId : undefined, ids: () => ({}), changePanel: () => null } satisfies PartialReadyHandlers as unknown as /* only Change is rendered */ ReadyHandlers;
+    const handlers = { changing, changingItem: other.key, changingAssetId: changing ? fund.assetId : undefined, ids: () => ({}), changePanel: () => null } satisfies PartialReadyHandlers as unknown as /* unused handlers are omitted */ ReadyHandlers;
     const table = ReadyTable({ ctx: ctx as unknown as ReviewProps["ctx"], rows: [row, secondRow], date: "2025-03-31", wide: false, handlers } satisfies Partial<Parameters<typeof ReadyTable>[0]> as unknown as Parameters<typeof ReadyTable>[0]);
     return readySources(table).map((label) => label.split(" · ")[0]);
   });

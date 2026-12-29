@@ -496,7 +496,7 @@ test("takes the cost from the average cost when the total isn't printed", () => 
         mutual_funds: [
           { name: "F", isin: "INFZ90K01FC8", balance: "2.5", nav: "40", value: "100", avg_cost: "30.5", total_cost: null, folio: "1 / 2" },
           { name: "G", isin: "INFZ90K01LQ6", balance: "2", nav: "40", value: "80", avg_cost: "0", total_cost: "0.00", folio: "1 / 2" },
-        ] satisfies Partial<DematFund>[] as /* only the cost fields are read */ DematFund[],
+        ] satisfies Partial<DematFund>[] as /* amfi/type/ucc/pnl/return are not read */ DematFund[],
       },
     ],
     statement_period: { from: "01-03-2025", to: "31/03/2025" },
@@ -1004,7 +1004,7 @@ const marchWithIds = () => {
 const NOT_LISTED = [true, "missing", []];
 const notListed = (p: PlannedPosition) => [p.ref, p.include, p.ask?.kind, p.notes];
 /** A plan of `holdings` from the reconciled record of each source. */
-const planReconciled = (holdings: Holdings, existing: ExistingSnapshot, reconciled: (source: Source) => Partial<ImportRecord> | undefined, more = {}) => plan(holdings, {
+const planReconciled = (holdings: Holdings, existing: ExistingSnapshot, reconciled: (source: Source) => Partial<ImportRecord> | undefined, more: Partial<PlanInput> = {}) => plan(holdings, {
   existing: () => existing, remembered: (s) => reconciled(s)?.remembered ?? new Map(), recorded: (s) => reconciled(s) ?? {}, ...more,
 });
 const entriesAndIds = (account: AccountPlan, choices = noChoices, found?: ReadonlyMap<string, string>) => importedRefs(account, choices, found).map(({ refs, ids }) => [refs, ids]);
@@ -1322,7 +1322,7 @@ test("overlap leaves only folio contributions out and saves selected contributio
 });
 
 const OVERLAP = "Mutual funds already holds this fund, from its transactions. Including it here counts it twice.";
-const flexiAsset = (units: string, more = {}) => heldBefore(amfi, units, { assetId: "flexi-asset", ...more });
+const flexiAsset = (units: string, more: Partial<ExistingPosition> = {}) => heldBefore(amfi, units, { assetId: "flexi-asset", ...more });
 
 test("a fund left out for overlap that an earlier import of its folio added needs a choice to keep or remove the account's units", () => {
   const records = recordsOf(plan(statementOf("2025-03-31", folioOf("91234567 / 12", flexi("100"))), { asset: () => amfi })[0]);
@@ -1999,7 +1999,7 @@ test("an asset that an unlisted source's earlier import added isn't offered for 
 const toOtherShares = (s: Source) => (s.id === "demat|2|2" ? "holdings-2" : s.id === "demat|3|3" ? undefined : "holdings-1");
 const accountName = (id: string) => ({ "holdings-1": "Shares", "holdings-2": "Other shares" })[id];
 /** Shares' plan: it held `held`, and `records` are what earlier imports into it recorded, by source ID. */
-const sharesPlan = (holdings: Holdings, held: ExistingSnapshot, records: Records, more = {}) => plan(holdings, {
+const sharesPlan = (holdings: Holdings, held: ExistingSnapshot, records: Records, more: Partial<PlanInput> = {}) => plan(holdings, {
   account: toOtherShares, accountName, existing: (id) => (id === "holdings-1" ? held : none),
   remembered: (s, id) => (id === "holdings-1" && records.get(s.id)) || new Map(), ...more,
 })[0];
@@ -2084,7 +2084,7 @@ test("a moved folio's earlier import keeps an old asset from replacement, overla
   const MOVED = "An earlier import of Fictiva Mutual Fund, folio 2 recorded adding this holding here. Fictiva Mutual Fund, folio 2 now goes to Other shares and still lists it.";
   const later = statementOf("2025-04-30", folioOf("1", flexi("66")), folioOf("2", flexi("44")));
   const first = (chosen: ChosenAsset) => recordsOf(plan(statementOf("2025-03-31", folioOf("1", flexi("60")), folioOf("2", flexi("40"))), { asset: () => chosen })[0]);
-  const inShares = (records: Records, existing: ExistingSnapshot, more = {}) => plan(later, {
+  const inShares = (records: Records, existing: ExistingSnapshot, more: Partial<PlanInput> = {}) => plan(later, {
     account: folio2Moved, accountName, asset: () => amfi, existing: (id) => (id === "holdings-1" ? existing : none),
     remembered: (s, id) => (id === "holdings-1" ? records.get(s.id) : new Map()), ...more,
   })[0];
@@ -3226,7 +3226,7 @@ test("a misread line's fund keeps the account's units, cost, price and import re
   // An earlier import of each folio added them.
   const [first] = plan(readHoldings(await fixture("made-up-summary-cams")));
   const earlier = new Map(importedRefs(first, noChoices).map(({ source, refs }) => [source.id, new Map(Object.entries(refs))]));
-  const position = (isin: string, more = {}) =>
+  const position = (isin: string, more: Partial<ExistingPosition> = {}) =>
     ({ assetId: `asset-${isin}`, ref: ref(isin), symbol: isin, name: `Asset ${isin}`, units: "100", cost: "1000", currency: "INR", ...more });
   const existing = { ...none, date: "2025-02-28", positions: [
     position(MISREAD[0], { manual: true, price: { close: "2900", currency: "INR" } }),
