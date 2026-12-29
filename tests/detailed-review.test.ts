@@ -35,7 +35,7 @@ type ReviewHooks = Pick<typeof import("react"),
   "useState" | "useRef" | "useMemo" | "useId" | "useEffect" | "useLayoutEffect" | "useSyncExternalStore">;
 declare global {
   // Vite forwards the virtual module's exports to hooks with React's signatures.
-  var reviewHooks: ReviewHooks | undefined;
+  var reviewHooks: Partial<typeof import("react")> | undefined;
 }
 
 let server: ViteDevServer;
@@ -59,6 +59,7 @@ type HostAccount = Pick<Account, "id" | "name" | "currency" | "trackingMode" | "
 type HostEntry = Pick<ActivityDetails, "id" | "accountId" | "activityType" | "status" | "idempotencyKey" | "sourceSystem" | "isUserModified" | "metadata" | "assetId" | "assetSymbol" | "assetName">
   & Pick<ActivityImport, "quantity" | "unitPrice" | "amount" | "fee" | "tax" | "fxRate" | "currency" | "sourceGroupId" | "isExternal">
   & { date: string; createdAt?: string; needsReview?: ActivityDetails["needsReview"]; subtype?: string | null; comment?: string | null; description?: string | null; exchangeMic?: string | null; sourceRecordId?: string | null };
+type HostPair = Record<keyof InternalTransferPairResponse, HostEntry>;
 type HostImport = Omit<ImportActivitiesResult, "summary" | "importRunId"> &
   Partial<Pick<ImportActivitiesResult, "importRunId">> & {
     summary: Pick<ImportActivitiesResult["summary"], "success"> & Partial<ImportActivitiesResult["summary"]>;
@@ -82,15 +83,15 @@ type TestProps = Omit<ReviewProps, "ctx" | "accounts" | "allAccounts" | "onCreat
   accounts: HostAccount[];
   allAccounts: HostAccount[];
   onCreated?: (accounts: HostAccount[]) => void;
-  fundChoices: Record<string, FundSelection>;
+  fundChoices: Record<string, FundSelection | undefined>;
 };
 type TestApi = {
-  logger: { error: (message: string) => number; warn: (message: string) => number };
+  logger: Pick<HostApi["logger"], "error" | "warn">;
   activities: Pick<HostApi["activities"], "checkImport"> & {
     getAll: (accountId?: string) => Promise<HostEntry[]>;
-    getTransferPair: (id: string) => Promise<{ [Leg in keyof InternalTransferPairResponse]: HostEntry | undefined } | null>;
+    getTransferPair: (id: string) => Promise<HostPair | null>;
     import: (rows: ActivityImport[]) => Promise<HostImport>;
-    create?: (row: Omit<ActivityCreate, "activityType" | "activityDate" | "metadata"> & { activityType: ActivityType; activityDate: string; metadata?: ActivityDetails["metadata"] }) => Promise<Pick<Activity, "id"> | void>;
+    create?: (row: Omit<ActivityCreate, "activityType" | "activityDate" | "metadata"> & { activityType: ActivityType; activityDate: string; metadata?: ActivityDetails["metadata"] }) => Promise<Pick<Activity, "id">>;
     update?: (row: ActivityUpdate) => Promise<unknown>;
     linkTransfer?: (...args: Parameters<HostApi["activities"]["linkTransfer"]>) => Promise<unknown>;
   };
@@ -279,7 +280,7 @@ function setup({ remembered, entries = ENTRIES, change = (data) => data }: Setup
   const statement = change(structuredClone(fixture));
   const data = withoutClosed(withReadableNames(statement));
   const [fictiva, testbridge] = data.folios;
-  const keys = {
+  const keys: { pan: string; fictiva: string | undefined; testbridge: string | undefined } = {
     pan: choices.panKey("ABCDE1234F"),
     fictiva: fictiva && choices.folioKey(fictiva),
     testbridge: testbridge && choices.folioKey(testbridge),
@@ -324,7 +325,7 @@ function setup({ remembered, entries = ENTRIES, change = (data) => data }: Setup
   active = controller(props);
   return { run: active, props, api, keys, data, remembers, priceAssets, departures, imported, activities, profiles, logged };
 }
-const saveTo = (run: Run) => find(run, "SaveToDetailed")!;
+const saveTo = (run: Run) => find(run, "SaveToDetailed");
 /** The made-up statement's folio keys, before a review is set up. */
 const keys0 = () => ({ fictiva: choices.folioKey(fixture.folios[0]), testbridge: choices.folioKey(fixture.folios[1]) });
 /** The rare questions' open cards, and their answered lines. */
@@ -338,7 +339,7 @@ const notIncludedChanges = (run: Run) => {
 };
 
 /** The bank checks shown under the bank choice with this key. */
-const checksUnder = (run: Run, key: string) => nodes(saveTo(run).checks(key)).filter((node): node is ComponentNode<"BankCheck"> => node.type?.name === "BankCheck").map((node) => node.props);
+const checksUnder = (run: Run, key: string) => nodes(saveTo(run)!.checks(key)).filter((node): node is ComponentNode<"BankCheck"> => node.type?.name === "BankCheck").map((node) => node.props);
 
 for (const moved of ["stayed", "another control", "host"]) {
   test(`detailed retry stays busy through a deferred read and respects focus (${moved})`, async () => {
@@ -464,7 +465,7 @@ for (const other of ["imported", "not imported"]) test(`a fund whose rows don't 
   await run.flush();
   const [unbalanced, balanced] = data.folios;
   if (other === "not imported") {
-    saveTo(run).onChange(choices.folioKey(balanced), choices.LEFT_OUT);
+    saveTo(run)!.onChange(choices.folioKey(balanced), choices.LEFT_OUT);
     await run.flush();
   }
   const named = other === "imported";
@@ -487,7 +488,7 @@ test("Change beside a skipped fund whose rows don't add up names its fund and fo
   const { run, props, data } = setup({ entries: [], change: liquidInTwoFolios(true) });
   const [unbalanced] = data.folios;
   // Its listing's name isn't the statement's.
-  props.fundChoices[choices.fundKey(unbalanced.schemes[0])].fund!.name = "Liquid Listing Fund";
+  props.fundChoices[choices.fundKey(unbalanced.schemes[0])]!.fund!.name = "Liquid Listing Fund";
   await run.flush();
   const which = `Liquid Listing Fund, folio ${unbalanced.folio}`;
   const [card] = askCards(run);
@@ -514,7 +515,7 @@ test("a fund's question counts only the folios its units come from", async () =>
   props.fundChoices = {};
   await run.flush();
   assert.equal(onStatement(run), "16.106 units · in 2 folios");
-  saveTo(run).onChange(choices.folioKey(data.folios[1]), choices.LEFT_OUT);
+  saveTo(run)!.onChange(choices.folioKey(data.folios[1]), choices.LEFT_OUT);
   await run.flush();
   assert.equal(onStatement(run), "8.053 units · in 1 of its 2 folios");
   // In one folio, it isn't counted.
@@ -593,7 +594,7 @@ for (const differentNames of [false, true]) test(`two fund houses' folios with o
   assert.equal(liquid.scheme !== twin.scheme, differentNames);
   assert.notEqual(choices.fundKey(liquid), choices.fundKey(twin));
   // The numbers come from the questions even when the printed names differ.
-  for (const scheme of [liquid, twin]) props.fundChoices[choices.fundKey(scheme)].fund!.name = "Shared Listing Fund";
+  for (const scheme of [liquid, twin]) props.fundChoices[choices.fundKey(scheme)]!.fund!.name = "Shared Listing Fund";
   await run.flush();
   let cards = askCards(run);
   assert.equal(cards.length, 2);
@@ -782,7 +783,7 @@ test("excluding every folio after a failed refresh drops obsolete questions and 
   api.activities.getAll = async () => { throw new Error("made-up failed refresh"); };
   run.update({ visit: {} });
   await run.flush();
-  saveTo(run).onChange(keys.pan, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.pan, choices.LEFT_OUT);
   await run.flush();
   assert.deepEqual(askCards(run), []);
   const action = find(run, "Footer")!.action;
@@ -798,14 +799,14 @@ test("a remembered bank account that tracks holdings asks again, and the import 
   const { run, keys } = setup({ remembered: { pan: undefined, [choices.panKey("ABCDE1234F")]: "mf", [choices.bankKey(choices.panKey("ABCDE1234F"))]: "demat" } });
   await run.flush();
   const bank = choices.bankKey(keys.pan);
-  assert.equal(saveTo(run).values[bank], null);
-  assert.deepEqual(saveTo(run).ignored[bank], { ids: ["demat"], name: "Demat" });
+  assert.equal(saveTo(run)!.values[bank], null);
+  assert.deepEqual(saveTo(run)!.ignored[bank], { ids: ["demat"], name: "Demat" });
   assert.deepEqual(footer(run), ["1 question left: the account choice before importing."]);
   assert.equal(find(run, "Footer")!.action.disabled, true);
-  saveTo(run).onChange(bank, "bank");
+  saveTo(run)!.onChange(bank, "bank");
   await run.flush();
-  assert.equal(saveTo(run).values[bank], "bank");
-  assert.equal(saveTo(run).ignored[bank], undefined);
+  assert.equal(saveTo(run)!.values[bank], "bank");
+  assert.equal(saveTo(run)!.ignored[bank], undefined);
   // Its check is the question now.
   assert.equal(checksUnder(run, bank).length, 1);
   assert.match(footer(run)[0], /^1 question left: the payment check before importing\.$/);
@@ -815,14 +816,14 @@ test("a folio's own bank account gets its check under the folio's choice, with t
   const { run, keys } = setup();
   await run.flush();
   assert.equal(checksUnder(run, choices.bankKey(keys.pan)).length, 0);
-  saveTo(run).onChange(choices.bankKey(keys.testbridge), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.testbridge!), "bank");
   await run.flush();
   assert.equal(checksUnder(run, choices.bankKey(keys.pan)).length, 0);
-  const [check] = checksUnder(run, choices.bankKey(keys.testbridge));
+  const [check] = checksUnder(run, choices.bankKey(keys.testbridge!));
   assert.deepEqual(check.check.pairs.map((p) => [p.entry.id, p.strong]), [["dividend", true]]);
   assert.equal(check.answered, undefined);
   // An open check under a folio keeps the box's folios open.
-  assert.equal(saveTo(run).open[keys.pan], true);
+  assert.equal(saveTo(run)!.open[keys.pan], true);
   // The Fictiva folio's purchase has no bank account, so its entry isn't offered.
   assert.equal(check.check.pairs.some((p) => p.entry.id === "purchase"), false);
 });
@@ -833,19 +834,19 @@ test("a folio without a PAN has a box of its own, with its remembered account an
     return data;
   };
   const probe = setup({ change });
-  const testbridgeKey = probe.keys.testbridge;
+  const testbridgeKey = probe.keys.testbridge!;
   probe.run.dispose();
   const { run, keys } = setup({ change, remembered: { [choices.panKey("ABCDE1234F")]: "mf", [testbridgeKey]: "other", [choices.bankKey(testbridgeKey)]: "bank" } });
   await run.flush();
-  const { boxes, values } = saveTo(run);
+  const { boxes, values } = saveTo(run)!;
   assert.deepEqual(boxes.map((b) => [b.key === keys.pan, b.key === keys.testbridge, b.title, b.pan]), [
     [true, false, "ANANYA R TESTWALA's funds", true],
     [false, true, "Testbridge Mutual Fund folio 1040012345 (no PAN printed)", false],
   ]);
-  assert.deepEqual([values[keys.testbridge], values[choices.bankKey(keys.testbridge)]], ["other", "bank"]);
+  assert.deepEqual([values[keys.testbridge!], values[choices.bankKey(keys.testbridge!)]], ["other", "bank"]);
   // Each box says its own account was chosen last time.
-  assert.deepEqual([...saveTo(run).remembered], [keys.pan, keys.testbridge]);
-  const [check] = checksUnder(run, choices.bankKey(keys.testbridge));
+  assert.deepEqual([...saveTo(run)!.remembered], [keys.pan, keys.testbridge]);
+  const [check] = checksUnder(run, choices.bankKey(keys.testbridge!));
   assert.equal(check.check.bankName, "Savings");
   // Each box's funds go under who they belong to and where.
   assert.deepEqual([...new Set(find(run, "FundsReadyTable")!.rows.map((r) => r.groupTitle))], ["ANANYA R TESTWALA → Mutual funds", "ANANYA R TESTWALA → Other funds"]);
@@ -860,18 +861,18 @@ test("on a family statement, each box says whether its own funds' account was ch
     return data;
   }, remembered: { [choices.panKey("ABCDE1234F")]: "mf", [choices.bankKey(other)]: "bank" } });
   await run.flush();
-  assert.deepEqual(saveTo(run).boxes.map((b) => b.key), [keys.pan, other]);
-  assert.equal(saveTo(run).values[other], null);
-  assert.deepEqual([...saveTo(run).remembered], [keys.pan]);
+  assert.deepEqual(saveTo(run)!.boxes.map((b) => b.key), [keys.pan, other]);
+  assert.equal(saveTo(run)!.values[other], null);
+  assert.deepEqual([...saveTo(run)!.remembered], [keys.pan]);
   // An account chosen on this read is used next time; it wasn't chosen last time.
-  saveTo(run).onChange(other, "other");
+  saveTo(run)!.onChange(other, "other");
   await run.flush();
-  assert.deepEqual([...saveTo(run).remembered], [keys.pan]);
+  assert.deepEqual([...saveTo(run)!.remembered], [keys.pan]);
   // Nor is the remembered one once it's changed, even back to itself.
-  saveTo(run).onChange(keys.pan, "other");
-  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run)!.onChange(keys.pan, "other");
+  saveTo(run)!.onChange(keys.pan, "mf");
   await run.flush();
-  assert.deepEqual([...saveTo(run).remembered], []);
+  assert.deepEqual([...saveTo(run)!.remembered], []);
 });
 
 test("changing another folio's bank keeps an answered check; a change to its own pairs asks again", async () => {
@@ -884,7 +885,7 @@ test("changing another folio's bank keeps an answered check; a change to its own
   [check] = checksUnder(run, choices.bankKey(keys.pan));
   assert.equal(check.answered, 2);
   // The Testbridge folio's cash goes outside Wealthfolio now: its pair goes, and the check asks again.
-  saveTo(run).onChange(choices.bankKey(keys.testbridge), choices.NO_BANK);
+  saveTo(run)!.onChange(choices.bankKey(keys.testbridge!), choices.NO_BANK);
   await run.flush();
   [check] = checksUnder(run, choices.bankKey(keys.pan));
   assert.deepEqual(check.check.pairs.map((p) => p.entry.id), ["purchase"]);
@@ -892,7 +893,7 @@ test("changing another folio's bank keeps an answered check; a change to its own
   check.onNone();
   await run.flush();
   // A choice that leaves its pairs as they are keeps the answer.
-  saveTo(run).onChange(choices.folioKey(run && find(run, "SaveToDetailed")!.boxes[0].folios[1]), "other");
+  saveTo(run)!.onChange(choices.folioKey(run && find(run, "SaveToDetailed")!.boxes[0].folios[1]), "other");
   await run.flush();
   [check] = checksUnder(run, choices.bankKey(keys.pan));
   assert.equal(check.answered, 0);
@@ -901,8 +902,8 @@ test("changing another folio's bank keeps an answered check; a change to its own
 test("the PAN's funds set to Don't import keep the check of a folio that's still imported", async () => {
   const { run, keys } = setup({ remembered: { [choices.panKey("ABCDE1234F")]: "mf", [choices.bankKey(choices.panKey("ABCDE1234F"))]: "bank" } });
   await run.flush();
-  saveTo(run).onChange(keys.pan, choices.LEFT_OUT);
-  saveTo(run).onChange(keys.testbridge, "other");
+  saveTo(run)!.onChange(keys.pan, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.testbridge!, "other");
   await run.flush();
   const [check] = checksUnder(run, choices.bankKey(keys.pan));
   assert.deepEqual(check.check.pairs.map((p) => p.entry.id), ["dividend"]);
@@ -923,14 +924,14 @@ test("the footer counts what each choice imports, and the bank movements from th
   assert.deepEqual(footer(run), ["Import 13 transactions for 4 funds into Mutual funds.", "See every transaction"]);
   assert.equal(find(run, "Footer")!.action.label, "Import 13 transactions");
   assert.deepEqual(find(run, "NotIncludedDetailed")!.earlier.map((f) => [f.units, f.waiting]), [["1,250.000 units", 26]]);
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   assert.deepEqual(footer(run), [
     "Import 13 transactions for 4 funds into Mutual funds.",
     "ANANYA R TESTWALA's purchases transfer from Savings, and sales and payouts back to it: 9 get new transfers.",
     "See every transaction",
   ]);
-  saveTo(run).onChange(keys.testbridge, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.testbridge!, choices.LEFT_OUT);
   await run.flush();
   assert.deepEqual(footer(run).slice(0, 2), [
     "Import 7 transactions for 2 funds into Mutual funds.",
@@ -986,7 +987,7 @@ test("a possible duplicate imported anyway counts in every number, and its fund'
 test("choices are remembered on import, not before, so Use another file discards them", async () => {
   const { run, keys, remembers, departures, imported } = setup({ entries: [] });
   await run.flush();
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   const header = find(run, "ReviewHeader");
   assert.equal(header!.changes, 1);
@@ -1003,21 +1004,21 @@ test("choices are remembered on import, not before, so Use another file discards
 // #280: a folio's choices under its fund house's other names.
 test("a folio's choices that differ under its fund house's names ask on Save to before importing, with its box's folios open", async () => {
   const { run, props, keys, remembers, imported } = setup({ entries: [] });
-  const bank = choices.bankKey(keys.fictiva);
+  const bank = choices.bankKey(keys.fictiva!);
   const under = (a: string, b: string) => ({ under: [{ name: "Bandhan Mutual Fund", choice: a }, { name: "IDFC Mutual Fund", choice: b }] });
-  props.unavailable = { [keys.fictiva]: under("Other funds", "Don't import"), [bank]: under("Savings", "None") };
+  props.unavailable = { [keys.fictiva!]: under("Other funds", "Don't import"), [bank]: under("Savings", "None") };
   await run.flush();
-  assert.deepEqual([saveTo(run).values[keys.fictiva], saveTo(run).values[bank]], [null, null]);
-  assert.deepEqual(saveTo(run).ignored[keys.fictiva], props.unavailable[keys.fictiva]);
-  assert.equal(saveTo(run).open[keys.pan], true);
+  assert.deepEqual([saveTo(run)!.values[keys.fictiva!], saveTo(run)!.values[bank]], [null, null]);
+  assert.deepEqual(saveTo(run)!.ignored[keys.fictiva!], props.unavailable[keys.fictiva!]);
+  assert.equal(saveTo(run)!.open[keys.pan], true);
   assert.deepEqual(footer(run), ["1 question left: the account choice before importing."]);
   assert.equal(find(run, "Footer")!.action.disabled, true);
   // Same as above and None are choices here, and are remembered as such.
-  saveTo(run).onChange(keys.fictiva, "");
+  saveTo(run)!.onChange(keys.fictiva!, "");
   await run.flush();
-  assert.equal(saveTo(run).ignored[keys.fictiva], undefined);
+  assert.equal(saveTo(run)!.ignored[keys.fictiva!], undefined);
   assert.deepEqual(footer(run), ["1 question left: the account choice before importing."]);
-  saveTo(run).onChange(bank, "");
+  saveTo(run)!.onChange(bank, "");
   await run.flush();
   assert.equal(find(run, "Footer")!.action.disabled, false);
   find(run, "Footer")!.action.onClick!();
@@ -1028,20 +1029,20 @@ test("a folio's choices that differ under its fund house's names ask on Save to 
 
 test("a folio's choice found under its fund house's former name is used and says so, with its box's folios open", async () => {
   const { run, props, keys } = setup({ entries: [], remembered: { [choices.panKey("ABCDE1234F")]: "mf", [keys0().fictiva]: "other" } });
-  props.formerNames = { [keys.fictiva]: "IDFC Mutual Fund" };
+  props.formerNames = { [keys.fictiva!]: "IDFC Mutual Fund" };
   await run.flush();
-  assert.equal(saveTo(run).values[keys.fictiva], "other");
-  assert.deepEqual(saveTo(run).formerNames, { [keys.fictiva]: "IDFC Mutual Fund" });
-  assert.equal(saveTo(run).open[keys.pan], true);
+  assert.equal(saveTo(run)!.values[keys.fictiva!], "other");
+  assert.deepEqual(saveTo(run)!.formerNames, { [keys.fictiva!]: "IDFC Mutual Fund" });
+  assert.equal(saveTo(run)!.open[keys.pan], true);
   assert.equal(find(run, "Footer")!.action.disabled, false);
   // Another choice is the user's own.
-  saveTo(run).onChange(keys.fictiva, "mf");
+  saveTo(run)!.onChange(keys.fictiva!, "mf");
   await run.flush();
-  assert.deepEqual(saveTo(run).formerNames, {});
+  assert.deepEqual(saveTo(run)!.formerNames, {});
   // Its box's folios stay open until closed.
-  saveTo(run).onOpen(keys.pan, false);
+  saveTo(run)!.onOpen(keys.pan, false);
   await run.flush();
-  assert.equal(saveTo(run).open[keys.pan], false);
+  assert.equal(saveTo(run)!.open[keys.pan], false);
 });
 
 test("a renamed folio without a PAN shows its recovered no-bank choice and requires answers to disputes", async () => {
@@ -1055,20 +1056,20 @@ test("a renamed folio without a PAN shows its recovered no-bank choice and requi
   } });
   props.formerNames = { [own]: "IDFC Mutual Fund", [bank]: "IDFC Mutual Fund" };
   await run.flush();
-  assert.equal(saveTo(run).boxes[0].key, own);
-  assert.equal(saveTo(run).boxes[0].pan, false);
-  assert.deepEqual([saveTo(run).values[own], saveTo(run).values[bank]], ["other", ""]);
-  assert.deepEqual(saveTo(run).formerNames, props.formerNames);
+  assert.equal(saveTo(run)!.boxes[0].key, own);
+  assert.equal(saveTo(run)!.boxes[0].pan, false);
+  assert.deepEqual([saveTo(run)!.values[own], saveTo(run)!.values[bank]], ["other", ""]);
+  assert.deepEqual(saveTo(run)!.formerNames, props.formerNames);
   const under = { under: [{ name: "Bandhan Mutual Fund", choice: "Other funds" }, { name: "IDFC Mutual Fund", choice: "Savings" }] };
   run.update({ accountChoices: {}, formerNames: {}, unavailable: { [own]: under, [bank]: under } });
   await run.flush();
-  assert.deepEqual([saveTo(run).values[own], saveTo(run).values[bank]], [null, null]);
+  assert.deepEqual([saveTo(run)!.values[own], saveTo(run)!.values[bank]], [null, null]);
   assert.equal(find(run, "Footer")!.action.disabled, true);
-  saveTo(run).onChange(own, "mf");
-  saveTo(run).onChange(bank, "");
+  saveTo(run)!.onChange(own, "mf");
+  saveTo(run)!.onChange(bank, "");
   await run.flush();
   // The box shows None, which is remembered as the folio's own None (#423).
-  assert.equal(saveTo(run).values[bank], "");
+  assert.equal(saveTo(run)!.values[bank], "");
   assert.equal(find(run, "Footer")!.action.disabled, false);
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -1118,7 +1119,7 @@ test("None for bank transfers in a folio's own box is remembered, and kept when 
   const pan = choices.panKey("ABCDE1234F");
   const { run, remembers } = setup({ remembered: { [own]: "other", [bank]: "bank" }, change: fictivaOnly(false) });
   await run.flush();
-  assert.deepEqual(saveTo(run).boxes.map((b) => [b.key, b.pan]), [[own, false]]);
+  assert.deepEqual(saveTo(run)!.boxes.map((b) => [b.key, b.pan]), [[own, false]]);
   assert.deepEqual([selectOf(run, bank).value, selectOf(run, bank).shown], ["bank", "Savings (INR)"]);
   selectOf(run, bank).choose(NONE);
   await run.flush();
@@ -1136,9 +1137,9 @@ test("None for bank transfers in a folio's own box is remembered, and kept when 
     });
     await again.run.flush();
     if (withPan) {
-      assert.deepEqual(saveTo(again.run).boxes.map((b) => [b.key, b.pan]), [[pan, true]]);
+      assert.deepEqual(saveTo(again.run)!.boxes.map((b) => [b.key, b.pan]), [[pan, true]]);
       assert.equal(selectOf(again.run, choices.bankKey(pan)).value, "bank");
-      saveTo(again.run).onOpen(pan, true);
+      saveTo(again.run)!.onOpen(pan, true);
       await again.run.flush();
     }
     assert.deepEqual([selectOf(again.run, bank).value, selectOf(again.run, bank).shown], [withPan ? choices.NO_BANK : "", NONE], `with PAN: ${withPan}`);
@@ -1165,7 +1166,7 @@ for (const [name, pan, rememberedBank, choose, saves] of [
     const bank = choices.bankKey(box);
     const { run, remembers } = setup({ remembered: { [box]: "other", ...(rememberedBank && { [bank]: rememberedBank }) }, change: fictivaOnly(pan) });
     await run.flush();
-    assert.deepEqual(saveTo(run).boxes.map((b) => [b.key, b.pan]), [[box, pan]]);
+    assert.deepEqual(saveTo(run)!.boxes.map((b) => [b.key, b.pan]), [[box, pan]]);
     for (const label of choose!) {
       selectOf(run, bank).choose(label);
       await run.flush();
@@ -1250,7 +1251,7 @@ test("a folio printed under both names of a renamed fund house without a PAN has
   await run.flush();
   const key = choices.folioKey(data.folios[0]);
   assert.equal(choices.folioKey(data.folios[1]), key);
-  const { boxes } = saveTo(run);
+  const { boxes } = saveTo(run)!;
   assert.deepEqual(boxes.map((b) => [b.key === key, b.title, b.folios.length, b.pan]), [
     [true, "Bandhan Mutual Fund and IDFC Mutual Fund folio 91234567 / 12 (no PAN printed)", 2, false],
   ]);
@@ -1263,8 +1264,8 @@ test("a folio printed under both names of a renamed fund house without a PAN has
   const group = html.match(/<div role="group" aria-labelledby="([^"]*)"/g);
   assert.equal(group!.length, 1);
   assert.match(html, new RegExp(`<label[^>]*\\sid="${group![0].match(/aria-labelledby="([^"]*)"/)![1]}"[^>]*\\sfor="${key}"`));
-  saveTo(run).onChange(key, "other");
-  saveTo(run).onChange(choices.bankKey(key), "bank");
+  saveTo(run)!.onChange(key, "other");
+  saveTo(run)!.onChange(choices.bankKey(key), "bank");
   await run.flush();
   const [check, ...more] = checksUnder(run, choices.bankKey(key));
   assert.deepEqual([check.check.pairs.map((p) => p.entry.id).sort(), more], [["dividend", "purchase"], []]);
@@ -1285,7 +1286,7 @@ test("a folio printed under both names of a renamed fund house with one PAN has 
   const bank = choices.bankKey(key);
   props.unavailable = { [key]: { name: "Old funds", state: "archived" } };
   await run.flush();
-  assert.deepEqual(saveTo(run).boxes.map((b) => [b.key === keys.pan, b.folios.length]), [[true, 2]]);
+  assert.deepEqual(saveTo(run)!.boxes.map((b) => [b.key === keys.pan, b.folios.length]), [[true, 2]]);
   assert.deepEqual(footer(run), ["1 question left: the account choice before importing."]);
   document.activeElement = document.body;
   const focused: string[] = [];
@@ -1294,15 +1295,15 @@ test("a folio printed under both names of a renamed fund house with one PAN has 
   find(run, "Footer")!.go!.onClick();
   await run.flush();
   assert.deepEqual(focused, [key]);
-  assert.equal(saveTo(run).open[keys.pan], true);
+  assert.equal(saveTo(run)!.open[keys.pan], true);
   let html = saveToMarkup(run);
   idsHold(html);
   // Five sections, of four funds: the Liquid Fund is under both names.
   const name = "Bandhan Mutual Fund and IDFC Mutual Fund folio 91234567 / 12";
   assert.deepEqual([labelsFor(html, key), labelsFor(html, bank)], [[`${name} · 4 funds`], [`Bank account for ${name}`]]);
   assert.equal(html.split(` id="${key}"`).length, 2);
-  saveTo(run).onChange(key, "other");
-  saveTo(run).onChange(bank, "bank");
+  saveTo(run)!.onChange(key, "other");
+  saveTo(run)!.onChange(bank, "bank");
   await run.flush();
   // One check for the folio's payments under both names, under its one bank choice.
   const [check, ...more] = checksUnder(run, bank);
@@ -1337,9 +1338,9 @@ test("a folio printed under both names of a renamed fund house with one PAN gets
   await run.flush();
   const key = choices.folioKey(data.folios[0]);
   assert.equal(choices.folioKey(data.folios[2]), key);
-  saveTo(run).onChange(key, proposedId(key));
+  saveTo(run)!.onChange(key, proposedId(key));
   await run.flush();
-  assert.deepEqual([saveTo(run).proposed(keys.pan)!.name, saveTo(run).proposed(key)!.name], ["Mutual funds", first]);
+  assert.deepEqual([saveTo(run)!.proposed(keys.pan)!.name, saveTo(run)!.proposed(key)!.name], ["Mutual funds", first]);
   find(run, "Footer")!.action.onClick!();
   await run.flush();
   assert.deepEqual(asked.map((a) => a.name), [first, "Mutual funds"]);
@@ -1403,7 +1404,7 @@ test("a fund question and Not included count a renamed folio once", async () => 
     const card = find(run, "QuestionCard");
     assert.equal(card!.item.key, choices.fundKey(liquid));
     assert.deepEqual([card!.units, card!.where], ["18.254 units", undefined]);
-    saveTo(run).onChange(key, choices.LEFT_OUT);
+    saveTo(run)!.onChange(key, choices.LEFT_OUT);
     await run.flush();
     assert.deepEqual(find(run, "NotIncludedDetailed")!.notImported, ["Bandhan Mutual Fund and IDFC Mutual Fund folio 91234567 / 12 (4 funds)"]);
     assert.equal(find(run, "QuestionCard"), undefined);
@@ -1424,10 +1425,10 @@ test("a folio that prints a fund in two sections counts it once on its row and u
     return d;
   } });
   await run.flush();
-  saveTo(run).onOpen(keys.pan, true);
-  saveTo(run).onChange(keys.testbridge, choices.LEFT_OUT);
+  saveTo(run)!.onOpen(keys.pan, true);
+  saveTo(run)!.onChange(keys.testbridge!, choices.LEFT_OUT);
   await run.flush();
-  assert.deepEqual(labelsFor(saveToMarkup(run), keys.testbridge), ["Testbridge Mutual Fund folio 1040012345 · 1 fund"]);
+  assert.deepEqual(labelsFor(saveToMarkup(run), keys.testbridge!), ["Testbridge Mutual Fund folio 1040012345 · 1 fund"]);
   assert.deepEqual(find(run, "NotIncludedDetailed")!.notImported, ["Testbridge Mutual Fund folio 1040012345 (1 fund)"]);
 });
 
@@ -1473,7 +1474,7 @@ test("a folio printed under both names of a renamed fund house with a PAN under 
     // The folio's own account was archived, so it's chosen again in its row.
     if (explicit) props.unavailable = { [key]: { name: "Old funds", state: "archived" } };
     await run.flush();
-    assert.deepEqual(saveTo(run).boxes.map((b) => [b.key === pan, b.title, b.folios.length, b.pan]), [[true, "A. Investor's funds", 2, true]]);
+    assert.deepEqual(saveTo(run)!.boxes.map((b) => [b.key === pan, b.title, b.folios.length, b.pan]), [[true, "A. Investor's funds", 2, true]]);
     document.activeElement = document.body;
     const focused: string[] = [];
     document.getElementById = (id) => ({ dataset: {}, focus() { focused.push(id); }, scrollIntoView() {} });
@@ -1483,13 +1484,13 @@ test("a folio printed under both names of a renamed fund house with a PAN under 
     find(run, "Footer")!.go!.onClick();
     await run.flush();
     assert.deepEqual(focused, [explicit ? key : pan]);
-    assert.equal(saveTo(run).open[pan], explicit);
+    assert.equal(saveTo(run)!.open[pan], explicit);
     if (!explicit) {
-      saveTo(run).onChange(pan, "mf");
-      saveTo(run).onOpen(pan, true);
+      saveTo(run)!.onChange(pan, "mf");
+      saveTo(run)!.onOpen(pan, true);
     }
     await run.flush();
-    assert.equal(saveTo(run).open[pan], true);
+    assert.equal(saveTo(run)!.open[pan], true);
     let html = saveToMarkup(run);
     idsHold(html);
     const selects = selectsShown(run);
@@ -1497,17 +1498,17 @@ test("a folio printed under both names of a renamed fund house with a PAN under 
     assert.deepEqual([labelsFor(html, key), labelsFor(html, bank)], [[`${RENAMED_NAME} · 4 funds`], [`Bank account for ${RENAMED_NAME}`]]);
     assert.deepEqual(descriptionsOf(html, key), explicit ? ["Chosen before: Old funds, which is archived in Wealthfolio, so choose again."] : []);
     assert.deepEqual(descriptionsOf(html, bank), [BANK_HINT]);
-    assert.equal(selects.props[bank].describedBy, `${saveTo(run).partId}-0-folio-0-bank-hint`);
+    assert.equal(selects.props[bank].describedBy, `${saveTo(run)!.partId}-0-folio-0-bank-hint`);
     // The PAN's box is named by its title.
     assert.deepEqual(groupTitles(html), ["A. Investor's funds"]);
     // Same as above is the PAN's account and bank account, for both entries.
     assert.deepEqual([selects.props[key].inherit, selects.props[bank].inherit], ["Same as above (Mutual funds)", `Same as above (${explicit ? "None" : "Savings"})`]);
     assert.deepEqual([selects.props[key].value, selects.props[bank].value], [explicit ? null : "", ""]);
     if (explicit) {
-      saveTo(run).onChange(key, "other");
-      saveTo(run).onChange(bank, "bank");
+      saveTo(run)!.onChange(key, "other");
+      saveTo(run)!.onChange(bank, "bank");
       // An open check keeps the row visible. Going to it should keep the row open after it is answered.
-      saveTo(run).onOpen(pan, false);
+      saveTo(run)!.onOpen(pan, false);
     }
     await run.flush();
     // One check for the folio's payments under both names, under the bank choice that sets them.
@@ -1522,7 +1523,7 @@ test("a folio printed under both names of a renamed fund house with a PAN under 
     assert.deepEqual(focused, [explicit ? key : pan, check.headingId]);
     check.onNone();
     await run.flush();
-    assert.equal(saveTo(run).open[pan], true);
+    assert.equal(saveTo(run)!.open[pan], true);
     assert.equal(focused.at(-1), "review-summary");
     find(run, "Footer")!.action.onClick!();
     await run.flush();
@@ -1560,7 +1561,7 @@ test("a folio printed under both names of a renamed fund house with different PA
   assert.equal(choices.folioKey(data.folios[2]), key);
   const title = `${RENAMED_NAME} (different PANs printed)`;
   await run.flush();
-  assert.deepEqual(saveTo(run).boxes.map((b) => [b.key, b.title, b.folios.map((f) => f.folio), b.pan]), [
+  assert.deepEqual(saveTo(run)!.boxes.map((b) => [b.key, b.title, b.folios.map((f) => f.folio), b.pan]), [
     [key, title, ["91234567 / 12", "91234567 / 12"], false],
     [first, "ANANYA R TESTWALA (PAN ABCDE1234F)'s funds", ["777"], true],
     [second, "ANANYA R TESTWALA (PAN FGHIJ5678K)'s funds", ["888"], true],
@@ -1574,10 +1575,10 @@ test("a folio printed under both names of a renamed fund house with different PA
   find(run, "Footer")!.go!.onClick();
   await run.flush();
   assert.deepEqual(focused, [key]);
-  assert.deepEqual([saveTo(run).open[first], saveTo(run).open[second]], [false, false]);
+  assert.deepEqual([saveTo(run)!.open[first], saveTo(run)!.open[second]], [false, false]);
   // Each PAN's folios list only its own.
-  saveTo(run).onOpen(first, true);
-  saveTo(run).onOpen(second, true);
+  saveTo(run)!.onOpen(first, true);
+  saveTo(run)!.onOpen(second, true);
   await run.flush();
   let html = saveToMarkup(run);
   idsHold(html);
@@ -1592,9 +1593,9 @@ test("a folio printed under both names of a renamed fund house with different PA
   assert.deepEqual([descriptionsOf(html, key), descriptionsOf(html, bank)], [["Used again for your next statement."], [BANK_HINT]]);
   // Its funds have no Same as above, and its bank account starts at None.
   assert.deepEqual([selects.props[key].inherit, selects.props[bank].inherit, selects.props[bank].value], [undefined, "None: don't add bank transfers", ""]);
-  assert.equal(selects.props[bank].describedBy, `${saveTo(run).partId}-0-bank-hint`);
-  saveTo(run).onChange(key, "combined");
-  saveTo(run).onChange(bank, "bank");
+  assert.equal(selects.props[bank].describedBy, `${saveTo(run)!.partId}-0-bank-hint`);
+  saveTo(run)!.onChange(key, "combined");
+  saveTo(run)!.onChange(bank, "bank");
   await run.flush();
   // One check for the folio's payments under both names, under its bank choice.
   const [check, ...more] = checksUnder(run, bank);
@@ -1643,13 +1644,13 @@ test("a folio printed under both names of a renamed fund house with different PA
   });
   const key = choices.folioKey(data.folios[1]);
   await run.flush();
-  const { boxes, values, proposed } = saveTo(run);
+  const { boxes, values, proposed } = saveTo(run)!;
   assert.deepEqual(boxes.map((b) => [b.key, b.name, b.folios.length]), [
     [first, "PAN ABCDE1234F", 1], [key, RENAMED_NAME, 3],
   ]);
   assert.deepEqual([values[first], values[key], proposed(key)!.name], [proposedId(first), null, "Mutual funds 2"]);
   assert.equal(find(run, "Footer")!.action.disabled, true);
-  saveTo(run).onChange(key, proposedId(key));
+  saveTo(run)!.onChange(key, proposedId(key));
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -1663,8 +1664,8 @@ test("a folio printed under both names of a renamed fund house with different PA
 test("a failed remembered asset can be changed without a prepared plan", async () => {
   const { run, props, profiles, remembers } = setup({ entries: [] });
   const [key, choice] = Object.entries(props.fundChoices)[0];
-  choice.fund!.assetId = "missing-type";
-  profiles["missing-type"] = { instrumentSymbol: choice.fund!.symbol, instrumentExchangeMic: "XBOM" };
+  choice!.fund!.assetId = "missing-type";
+  profiles["missing-type"] = { instrumentSymbol: choice!.fund!.symbol, instrumentExchangeMic: "XBOM" };
   await run.flush();
   // The add-on's own explanation goes under the bar's sentence.
   assert.equal(footer(run)[0], "We couldn't work out what will be saved. Nothing was saved.");
@@ -1676,7 +1677,7 @@ test("a failed remembered asset can be changed without a prepared plan", async (
   await run.flush();
   const question = find(run, "QuestionCard");
   assert.equal(question!.item.key, key);
-  const { assetId, ...replacement } = choice.fund!;
+  const { assetId, ...replacement } = choice!.fund!;
   question!.onAnswer({ fund: replacement });
   await run.flush();
   assert.equal(find(run, "Footer")!.action.disabled, false);
@@ -1688,7 +1689,7 @@ test("reopened lookups keep their count and respect focus while the plan still f
   const { run, props, api, profiles } = setup({ entries: [] });
   const [flexi, liquid, balanced] = props.data.folios[0].schemes;
   const [bond] = props.data.folios[1].schemes;
-  const broken = props.fundChoices[choices.fundKey(flexi)].fund;
+  const broken = props.fundChoices[choices.fundKey(flexi)]!.fund;
   broken!.assetId = "missing-type";
   profiles[broken!.assetId] = { instrumentSymbol: broken!.symbol, instrumentExchangeMic: "XBOM" };
   const pending = new Map<string, { resolve: (results: SearchListing[]) => void; reject: (error: Error) => void }>();
@@ -1747,7 +1748,7 @@ test("reopened lookups keep their count and respect focus while the plan still f
   searches.setText(item.key, "TYPED AGAIN");
   await run.flush();
   searches.search(item);
-  api.logger.error = () => pending.get("TYPED AGAIN")!.resolve([liquidScheme, switchedResult()])!;
+  api.logger.error = () => pending.get("TYPED AGAIN")!.resolve([liquidScheme, switchedResult()]);
   failRetry!(new Error("Activities unavailable"));
   await run.flush();
   assert.deepEqual(footer(run).slice(0, 2), ["Looking up 1 fund…", planError]);
@@ -1765,7 +1766,7 @@ test("reopened lookups keep their count and respect focus while the plan still f
 test("leaving out a reopened fund's folio doesn't announce the plan error it clears (#413)", async () => {
   const { run, props, api, profiles, keys } = setup({ entries: [] });
   const [flexi, liquid] = props.data.folios[0].schemes;
-  const broken = props.fundChoices[choices.fundKey(flexi)].fund;
+  const broken = props.fundChoices[choices.fundKey(flexi)]!.fund;
   broken!.assetId = "missing-type";
   profiles[broken!.assetId] = { instrumentSymbol: broken!.symbol, instrumentExchangeMic: "XBOM" };
   api.market.searchTicker = () => new Promise(() => {});
@@ -1777,7 +1778,7 @@ test("leaving out a reopened fund's folio doesn't announce the plan error it cle
   // The lookup ends with the folio, a commit before the plan's error is cleared, and within the
   // status region's 60 ms delay. The plan is still being worked out again after it.
   api.activities.checkImport = () => new Promise(() => {});
-  saveTo(run).onChange(keys.fictiva, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.fictiva!, choices.LEFT_OUT);
   await run.flush();
   assert.deepEqual(footer(run), ["Working out what will be imported…"]);
   assert.equal(await announced(run), "");
@@ -1786,7 +1787,7 @@ test("leaving out a reopened fund's folio doesn't announce the plan error it cle
 test("a plan retry that settles with a reopened lookup still returns focus to the bar (#413)", async () => {
   const { run, props, api, profiles } = setup({ entries: [] });
   const [flexi, liquid] = props.data.folios[0].schemes;
-  const broken = props.fundChoices[choices.fundKey(flexi)].fund;
+  const broken = props.fundChoices[choices.fundKey(flexi)]!.fund;
   broken!.assetId = "missing-type";
   const profile: Partial<Asset> = { instrumentSymbol: broken!.symbol, instrumentExchangeMic: "XBOM" };
   profiles[broken!.assetId] = profile;
@@ -1835,7 +1836,7 @@ test("chips count each PAN's own rows when one shared fund waits for earlier pur
   assert.deepEqual(footer(run)[0], "Import 3 transactions for 1 fund into Mutual funds.");
   assert.equal(find(run, "NotIncludedDetailed")!.earlier.length, 1);
   // Excluding one PAN doesn't mark the other PAN's waiting rows ready.
-  saveTo(run).onChange(keys.pan, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.pan, choices.LEFT_OUT);
   await run.flush();
   assert.match(textOf(run.tree), /2 funds0 ready2 not included/);
   assert.equal(readyHeading(run), undefined);
@@ -1852,7 +1853,7 @@ const liquidTwice = (second?: Partial<CasFolio>) => (data: CasData) => {
 test("the ready count, Ready to import and the bar count one fund in two folios once, whatever accounts they go to", async () => {
   const { run, keys } = setup({ entries: [], change: liquidTwice() });
   await run.flush();
-  saveTo(run).onChange(keys.testbridge, "other");
+  saveTo(run)!.onChange(keys.testbridge!, "other");
   await run.flush();
   // One row for each account it goes to, and one fund in every count.
   assert.deepEqual(find(run, "FundsReadyTable")!.rows.map((r) => [r.groupTitle, r.name]),
@@ -1911,7 +1912,7 @@ const segregatedFixture: CasData = JSON.parse(await readFile("tests/fixtures/mad
  */
 function segregatedSetup({ entries = [], change = (data) => data }: Pick<SetupOptions, "entries" | "change"> = {}) {
   const review = setup({ entries, change: () => change(structuredClone(segregatedFixture)) });
-  const symbol = Object.values(review.props.fundChoices).find((c) => c.fund!.name.includes("Segregated"))!.fund!.symbol;
+  const symbol = Object.values(review.props.fundChoices).find((c) => c!.fund!.name.includes("Segregated"))!.fund!.symbol;
   review.profiles["segregated-asset"] = { instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", instrumentType: "MUTUALFUND" };
   const byHand = (id: string, quantity: Decimal): HostEntry => ({
     id, accountId: "mf", activityType: "BUY", subtype: null, status: "POSTED" as const, date: "2024-02-16T00:00:00Z", quantity, unitPrice: "0",
@@ -2045,7 +2046,7 @@ test("same-day credits left out for different purchases with the same descriptio
   } });
   activities.push(byHand("copy-mf", "1.000"), { ...byHand("copy-other", "1.000"), accountId: "other" });
   await run.flush();
-  saveTo(run).onChange(choices.folioKey(data.folios[1]), "other");
+  saveTo(run)!.onChange(choices.folioKey(data.folios[1]), "other");
   await run.flush();
   const line = `${CREDIT}: ${oneCreditByHand("1.000")}`;
   assert.deepEqual(leftOutLines(run), [[SEGREGATED, [line, line]]]);
@@ -2065,7 +2066,7 @@ test("a paired gift left out for a transfer entered by hand counts once on its l
     data.folios = [{ ...data.folios[0], folio: "33333333", schemes: [giving] }, { ...data.folios[0], folio: "11111111", schemes: [receiving] }];
     return data;
   } });
-  const symbol = Object.values(props.fundChoices)[0].fund!.symbol;
+  const symbol = Object.values(props.fundChoices)[0]!.fund!.symbol;
   profiles.asset = { instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", instrumentType: "MUTUALFUND" };
   activities.push({
     id: "gift-by-hand", accountId: "other", activityType: "TRANSFER_IN", subtype: null, status: "POSTED" as const, date: "2024-06-03T00:00:00Z",
@@ -2073,7 +2074,7 @@ test("a paired gift left out for a transfer entered by hand counts once on its l
     comment: null, assetId: "asset", assetSymbol: symbol, sourceRecordId: null,
   });
   await run.flush();
-  saveTo(run).onChange(choices.folioKey(data.folios.find((f) => f.folio === "11111111")!), "other");
+  saveTo(run)!.onChange(choices.folioKey(data.folios.find((f) => f.folio === "11111111")!), "other");
   await run.flush();
   assert.deepEqual(leftOutLines(run), [["Fictiva Liquid Fund", [
     "3 Jun 2024 · Gifting of units-TO Folio No: 11111111 and 3 Jun 2024 · Gifting of units - From Folio No.33333333: Wealthfolio has a transfer in of these units at ₹40 a unit on this day, perhaps entered by hand, so this gift isn't imported. If that's how this gift was entered, keep the activity, or delete it and any cash that came with it and read the statement again to import this gift from the statement.",
@@ -2083,24 +2084,29 @@ test("a paired gift left out for a transfer entered by hand counts once on its l
 test("while the plan is worked out, or couldn't be, the import button gives no count", async () => {
   const { run, api, keys } = setup({ entries: [] });
   const check = api.activities.checkImport;
-  let finish: ((ok: boolean) => Promise<void> | void) | undefined;
-  api.activities.checkImport = (rows) => new Promise((resolve, reject) => { finish = (ok: boolean) => (ok ? check(rows).then(resolve) : reject(new Error("made-up check failure"))); });
+  let finish: ((ok: boolean) => void) | undefined;
+  api.activities.checkImport = (rows) => new Promise((resolve, reject) => {
+    finish = (ok) => {
+      if (ok) check(rows).then(resolve, reject);
+      else reject(new Error("made-up check failure"));
+    };
+  });
   await run.flush();
   const shown = () => ({ line: footer(run)[0], label: find(run, "Footer")!.action.label, disabled: find(run, "Footer")!.action.disabled });
   // The first plan.
   assert.deepEqual(shown(), { line: "Working out what will be imported…", label: "Import", disabled: true });
-  await finish!(true);
+  finish!(true);
   await run.flush();
   assert.deepEqual(shown(), { line: "Import 13 transactions for 4 funds into Mutual funds.", label: "Import 13 transactions", disabled: false });
   // A change works it out again, and it fails.
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   assert.deepEqual(shown(), { line: "Working out what will be imported…", label: "Import", disabled: true });
-  await finish!(false);
+  finish!(false);
   await run.flush();
   assert.deepEqual(shown(), { line: "We couldn't work out what will be saved. Nothing was saved.", label: "Import", disabled: true });
   // With every folio set to Don't import, it's still Finish.
-  saveTo(run).onChange(keys.pan, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.pan, choices.LEFT_OUT);
   await run.flush();
   assert.deepEqual(shown(), { line: "Nothing from this statement will be imported.", label: "Finish", disabled: false });
 });
@@ -2145,7 +2151,7 @@ test("a fund waiting for earlier purchases says how many units each account need
   const held = setup({ entries: [], change, remembered: toOther });
   ({ run, props } = held);
   const { profiles, activities } = held;
-  const symbol = Object.values(props.fundChoices)[0].fund!.symbol;
+  const symbol = Object.values(props.fundChoices)[0]!.fund!.symbol;
   profiles.asset = { instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", instrumentType: "MUTUALFUND" };
   activities.push({
     id: "other-buy", accountId: "other", activityType: "BUY", subtype: null, status: "POSTED" as const, date: "2023-03-01T00:00:00Z",
@@ -2447,7 +2453,7 @@ for (const open of ["0", "100"]) test(`a Wealthfolio fund that two of the statem
     },
     edit({ props }) {
       const [flexi, liquid] = ["Flexi", "Liquid"].map((name) => choices.fundKey(props.data.folios[0].schemes.find((s) => s.scheme.includes(name))!));
-      props.fundChoices = { ...props.fundChoices, [liquid]: props.fundChoices[flexi] };
+      props.fundChoices = { ...props.fundChoices, [liquid]: props.fundChoices[flexi]! };
     },
   };
   const { run, earlier: counted } = await earlierWith([flexiCap("hand", "BUY", "500")], options);
@@ -2806,7 +2812,7 @@ function twinChosen({ props, data }: Pick<Review, "props" | "data">) {
   const [liquid, twin] = data.folios.map((f) => f.schemes[0]);
   assert.equal(data.folios[0].folio, data.folios[1].folio);
   assert.equal(liquid.scheme, twin.scheme);
-  props.fundChoices[choices.fundKey(twin)].fund!.name = "Testbridge Liquid Fund - Direct Plan - Growth";
+  props.fundChoices[choices.fundKey(twin)]!.fund!.name = "Testbridge Liquid Fund - Direct Plan - Growth";
   return [liquid, twin];
 }
 
@@ -2902,7 +2908,7 @@ function shownPairs(node: ReactNode) {
   });
 }
 /** The bank checks under the bank choice with this key, as elements. */
-const checkNodes = (run: Run, key: string) => nodes(saveTo(run).checks(key)).filter((node): node is ComponentNode<"BankCheck"> => node.type?.name === "BankCheck");
+const checkNodes = (run: Run, key: string) => nodes(saveTo(run)!.checks(key)).filter((node): node is ComponentNode<"BankCheck"> => node.type?.name === "BankCheck");
 /** See every transaction's rows as shown: each one's cells' text. */
 async function shownTable(run: Run) {
   if (!find(run, "ActivityTable")) {
@@ -2934,7 +2940,8 @@ test("table row identity doesn't recalculate every equal row's fund name", async
   await run.flush();
   await shownTable(run);
   let namesRead = 0;
-  for (const { fund } of Object.values(props.fundChoices)) {
+  for (const choice of Object.values(props.fundChoices)) {
+    const { fund } = choice!;
     const name = fund!.name;
     Object.defineProperty(fund, "name", { get() { namesRead++; return name; } });
   }
@@ -2944,7 +2951,7 @@ test("table row identity doesn't recalculate every equal row's fund name", async
   assert.ok(namesRead <= 40, `${namesRead} fund-name reads for 40 row labels`);
   // Changing a chosen listing's name must update the cached folio rule, even though the statement stays.
   const keys = Object.keys(props.fundChoices);
-  const renamed = { ...props.fundChoices, [keys[1]]: { fund: { ...props.fundChoices[keys[1]].fund!, name: props.fundChoices[keys[0]].fund!.name } } };
+  const renamed = { ...props.fundChoices, [keys[1]]: { fund: { ...props.fundChoices[keys[1]]!.fund!, name: props.fundChoices[keys[0]]!.fund!.name } } };
   run.update({ fundChoices: renamed });
   await run.flush();
   const changed = find(run, "ActivityTable");
@@ -3118,7 +3125,7 @@ function shownResult(run: Run) {
   return {
     lines: [...html.matchAll(/<li[^>]*>(.*?)<\/li>/g)].map(([, line]) => text(line)),
     buttons: [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(([, button]) =>
-      [...button.matchAll(/<[^>]+>|([^<]+)/g)].map(([, label]) => label).join("")),
+      [...button.matchAll(/<[^>]+>|(<|[^<]+)/g)].map(([, label]) => label).join("")),
   };
 }
 /** The import result's line that counts the bank entries linked, if it shows one. */
@@ -3333,7 +3340,7 @@ async function twinLinks() {
   api.accounts.create = async (payload) => ({ id: "created-1", ...payload, isArchived: false, group: null });
   props.onCreated = (made) => run.update({ accounts: [...props.accounts, ...made], allAccounts: [...props.allAccounts, ...made] });
   await run.flush();
-  saveTo(run).onChange(keys.pan, proposedId(keys.pan));
+  saveTo(run)!.onChange(keys.pan, proposedId(keys.pan));
   await run.flush();
   return { ...context, failing };
 }
@@ -3489,7 +3496,7 @@ test("two transaction accounts of one name are told apart in Save to, the duplic
   api.activities.checkImport = async (rows) => rows.map((r) => r.activityType === "BUY" ? { ...r, duplicateOfId: "previous" } : r);
   await run.flush();
   // The select lists both with what tells them apart, and Same as above says which is chosen.
-  const box = saveTo(run);
+  const box = saveTo(run)!;
   assert.deepEqual([...box.labels.values()].filter((l) => l.text.startsWith("Mutual funds")).map((l) => [l.text, l.option]), [
     ["Mutual funds (ending 4821)", "Mutual funds (ending 4821) · INR"], ["Mutual funds (ending 7310)", "Mutual funds (ending 7310) · INR"],
   ]);
@@ -3531,11 +3538,11 @@ test("the first announcement counts bank and account questions; with questions u
   await run.flush();
   assert.equal(nodes(run.tree).find((node): node is StatusNode => node.props?.role === "status")!.props.children, "1 question for you: the payment check.");
   // Keep the purchase check, with an account question in the other folio and a fund question here.
-  saveTo(run).onChange(keys.testbridge, "");
-  props.unavailable[choices.bankKey(keys.testbridge)] = { name: "Missing bank" };
-  const fund = props.data.folios[0].schemes.find((s) => !s.scheme.includes("Liquid")!)!;
+  saveTo(run)!.onChange(keys.testbridge!, "");
+  props.unavailable[choices.bankKey(keys.testbridge!)] = { name: "Missing bank" };
+  const fund = props.data.folios[0].schemes.find((s) => !s.scheme.includes("Liquid"))!;
   delete props.fundChoices[choices.fundKey(fund)];
-  saveTo(run).onChange(keys.fictiva, "mf");
+  saveTo(run)!.onChange(keys.fictiva!, "mf");
   await run.flush();
   // The other imported funds still provide the bank check. The count says what it includes; the
   // questions section counts only its own card.
@@ -3555,7 +3562,7 @@ test("with an account to choose and fund questions, every count says the account
   await run.flush();
   await new Promise((resolve) => setTimeout(resolve, 70));
   await run.flush();
-  assert.equal(saveTo(run).values[choices.panKey("ABCDE1234F")], null);
+  assert.equal(saveTo(run)!.values[choices.panKey("ABCDE1234F")], null);
   assert.equal(nodes(run.tree).find((node): node is StatusNode => node.props?.role === "status")!.props.children, "3 questions for you: the account choice and 2 fund questions.");
   const heading = nodes(run.tree).find((n) => n.type === "h3" && /questions/i.test(textOf(n)));
   assert.equal(textOf(heading), "Fund questions · 2 of 2 left");
@@ -3563,7 +3570,7 @@ test("with an account to choose and fund questions, every count says the account
   assert.equal(textOf(button), "3 questions: the account choice and 2 fund questions");
   assert.deepEqual(footer(run), ["3 questions left: the account choice and 2 fund questions before importing."]);
   // Once the account is chosen, the questions section has every open question again.
-  saveTo(run).onChange(choices.panKey("ABCDE1234F"), "mf");
+  saveTo(run)!.onChange(choices.panKey("ABCDE1234F"), "mf");
   await run.flush();
   assert.equal(textOf(nodes(run.tree).find((n) => n.type === "h3" && /questions/i.test(textOf(n)))), "Questions for you · 2 of 2 left");
   assert.equal(textOf(nodes(run.tree).find((n) => n.type?.name === "Button" && /^\d+ questions?/.test(textOf(n)))), "2 questions");
@@ -3589,7 +3596,7 @@ test("preparation shares cached reads, ignores an older run, and imports the cur
   await run.flush();
   assert.equal(pending.length, 1);
   assert.equal(find(run, "Footer")!.action.disabled, true);
-  saveTo(run).onChange(keys.pan, "other");
+  saveTo(run)!.onChange(keys.pan, "other");
   await run.flush();
   assert.equal(pending.length, 2);
   assert.equal(reads, 1);
@@ -3612,11 +3619,11 @@ test("opening the page again refreshes Wealthfolio reads", async () => {
   let reads = 0;
   api.activities.getAll = async (...args) => { reads++; return read(...args); };
   await run.flush();
-  saveTo(run).onChange(keys.pan, "other");
+  saveTo(run)!.onChange(keys.pan, "other");
   await run.flush();
   assert.equal(reads, 1);
   props.visit = {};
-  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run)!.onChange(keys.pan, "mf");
   await run.flush();
   assert.equal(reads, 2);
 });
@@ -3662,7 +3669,7 @@ test("an accepted paired gift shows the right difference note in both accounts, 
       data.folios = receivingFirst ? [receiver, giver] : [giver, receiver];
       return data;
     } });
-    const symbol = Object.values(props.fundChoices)[0].fund!.symbol;
+    const symbol = Object.values(props.fundChoices)[0]!.fund!.symbol;
     profiles.asset = { instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", instrumentType: "MUTUALFUND" };
     for (const accountId of ["mf", "other"]) activities.push({
       id: `${accountId}-buy`, accountId, activityType: "BUY", subtype: null, status: "POSTED" as const, date: "2023-04-04T00:00:00Z",
@@ -3671,7 +3678,7 @@ test("an accepted paired gift shows the right difference note in both accounts, 
     });
     api.activities.checkImport = async (rows) => rows.map((r) => r.activityType.startsWith("TRANSFER") ? { ...r, duplicateOfId: "host-existing" } : r);
     await run.flush();
-    saveTo(run).onChange(choices.folioKey(data.folios.find((f) => f.folio === "11111111")!), "other");
+    saveTo(run)!.onChange(choices.folioKey(data.folios.find((f) => f.folio === "11111111")!), "other");
     await run.flush();
     const cards = askCards(run);
     assert.equal(cards.length, 1);
@@ -3704,7 +3711,7 @@ test("AMFI's remaining-question announcement waits for the newly matched fund's 
   api.market.searchTicker = () => new Promise((resolve) => { finishSearch = resolve; });
   props.amfi.searches++;
   props.amfi.status = "on";
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   finishSearch!([{ symbol: "123456", longName: props.data.folios[0].schemes[0].scheme, currency: "INR", quoteType: "MUTUALFUND", providerId: "AMFI" }]);
   await run.flush();
@@ -3726,7 +3733,7 @@ test("answering a bank check during a fund lookup doesn't announce readiness", a
   const { run, props, api, keys } = setup({ remembered: {
     [choices.panKey("ABCDE1234F")]: "mf", [choices.bankKey(choices.panKey("ABCDE1234F"))]: "bank",
   } });
-  const fund = props.data.folios[0].schemes.find((s) => !s.scheme.includes("Liquid")!)!;
+  const fund = props.data.folios[0].schemes.find((s) => !s.scheme.includes("Liquid"))!;
   delete props.fundChoices[choices.fundKey(fund)];
   api.market.searchTicker = () => new Promise(() => {});
   await run.flush();
@@ -3767,7 +3774,7 @@ test("an old duplicate answer cannot force a row already imported into a newly c
   assert.equal(cards.length, 1);
   cards[0].other.onClick();
   await run.flush();
-  saveTo(run).onChange(keys.pan, "other");
+  saveTo(run)!.onChange(keys.pan, "other");
   await run.flush();
   assert.deepEqual([askCards(run).length, askAnswers(run).length], [0, 0]);
   nodes(find(run, "Footer")!.lines).find((node) => node.props?.children === "See every transaction")!.props.onClick!();
@@ -3796,9 +3803,11 @@ for (const changed of ["account", "fund", "matched activity"]) {
     const checked = changed === "matched activity"
       ? async (rows: ActivityImport[]) => (await before(rows)).map((r) => (r.duplicateOfId ? { ...r, duplicateOfId: `${r.duplicateOfId}-another` } : r))
       : before;
-    let finish: (() => Promise<void>) | undefined;
-    api.activities.checkImport = (rows) => new Promise((resolve) => { finish = async () => resolve(await checked(rows)); });
-    if (changed === "account") saveTo(run).onChange(keys.pan, "other");
+    let finish: (() => void) | undefined;
+    api.activities.checkImport = (rows) => new Promise((resolve, reject) => {
+      finish = () => { checked(rows).then(resolve, reject); };
+    });
+    if (changed === "account") saveTo(run)!.onChange(keys.pan, "other");
     else if (changed === "fund") {
       const ready = find(run, "FundsReadyTable");
       const row = ready!.rows.find((r) => r.fund.symbol === "INFZ90K01LQ6");
@@ -3808,13 +3817,13 @@ for (const changed of ["account", "fund", "matched activity"]) {
       nodes(panel).find((node): node is ComponentNode<"Picker"> => node.type?.name === "Picker")!.props.onUse({ ...row!.fund, symbol: "INFZ90K01LQ6-NEW" });
     } else {
       props.visit = {};
-      saveTo(run).onChange(keys.pan, "mf");
+      saveTo(run)!.onChange(keys.pan, "mf");
     }
     await run.flush();
     assert.ok(askCards(run).every((c) => c.disabled), "old evidence cannot be answered while the new plan waits");
     for (const card of askCards(run)) card.other.onClick();
     await run.flush();
-    await finish!();
+    finish!();
     await run.flush();
     assert.equal(askAnswers(run).length, 0);
     assert.equal(askCards(run).length, 2);
@@ -3868,9 +3877,9 @@ const ANSWER_CHANGES = {
     reopens: [],
   },
   "opening Change alone": { act: ({ run }) => openChange(run, "TONDG"), reopens: [] },
-  "another folio's account": { act: ({ run, keys }) => saveTo(run).onChange(keys.testbridge, "other"), reopens: [] },
-  "another folio not imported": { act: ({ run, keys }) => saveTo(run).onChange(keys.testbridge, choices.LEFT_OUT), reopens: [] },
-  "another folio's bank account": { act: ({ run, keys }) => saveTo(run).onChange(choices.bankKey(keys.testbridge), "bank"), reopens: [] },
+  "another folio's account": { act: ({ run, keys }) => saveTo(run)!.onChange(keys.testbridge!, "other"), reopens: [] },
+  "another folio not imported": { act: ({ run, keys }) => saveTo(run)!.onChange(keys.testbridge!, choices.LEFT_OUT), reopens: [] },
+  "another folio's bank account": { act: ({ run, keys }) => saveTo(run)!.onChange(choices.bankKey(keys.testbridge!), "bank"), reopens: [] },
   "opening the page again": { act: ({ run }) => run.update({ visit: {} }), reopens: [] },
   "a bank entry changed at Import": {
     remembered: () => ({ [choices.panKey("ABCDE1234F")]: "mf", [choices.bankKey(choices.panKey("ABCDE1234F"))]: "bank" }),
@@ -3887,9 +3896,9 @@ const ANSWER_CHANGES = {
     },
     reopens: [],
   },
-  "its own folio's account": { act: ({ run, keys }) => saveTo(run).onChange(keys.fictiva, "other"), reopens: ["Balanced", "purchase", "switch in"] },
+  "its own folio's account": { act: ({ run, keys }) => saveTo(run)!.onChange(keys.fictiva!, "other"), reopens: ["Balanced", "purchase", "switch in"] },
   // A switch in has no bank side, so its rows stay as they were.
-  "its own folio's bank account": { act: ({ run, keys }) => saveTo(run).onChange(choices.bankKey(keys.fictiva), "bank"), reopens: ["Balanced", "purchase"] },
+  "its own folio's bank account": { act: ({ run, keys }) => saveTo(run)!.onChange(choices.bankKey(keys.fictiva!), "bank"), reopens: ["Balanced", "purchase"] },
   "the duplicates' own fund": { act: ({ run }) => changeListing(run, "INFZ90K01LQ6"), reopens: ["purchase", "switch in"] },
   "the unbalanced fund's own fund": { act: ({ run }) => changeListing(run, "INFZ90K01BA1"), reopens: ["Balanced"] },
   "Wealthfolio's activity matching one duplicate": {
@@ -3958,10 +3967,10 @@ test("answers a plan dropped for their folio's other account don't come back wit
   askCards(run)[0].other.onClick();
   await run.flush();
   assert.deepEqual([askAnswers(run).length, askCards(run).length], [3, 0]);
-  saveTo(run).onChange(keys.pan, "other");
+  saveTo(run)!.onChange(keys.pan, "other");
   await run.flush();
   assert.deepEqual([askAnswers(run).length, askCards(run).length], [0, 3]);
-  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run)!.onChange(keys.pan, "mf");
   await run.flush();
   assert.deepEqual([askAnswers(run).length, askCards(run).length], [0, 3]);
   assert.equal(find(run, "Footer")!.action.disabled, true);
@@ -3988,7 +3997,7 @@ for (const state of ["pending", "failed"]) {
     let reject: ((error: Error) => void) | undefined;
     const check = api.activities.checkImport;
     api.activities.checkImport = () => new Promise((resolve, fail) => { reject = fail; });
-    saveTo(run).onChange(keys.fictiva, "other");
+    saveTo(run)!.onChange(keys.fictiva!, "other");
     // On other evidence, before and after effects, no answer shows or counts.
     const away = () => {
       assert.deepEqual([askCards(run).length, askAnswers(run).length], [0, 0]);
@@ -4007,7 +4016,7 @@ for (const state of ["pending", "failed"]) {
       assert.match(footer(run)[0], /We couldn't work out/);
     }
     api.activities.checkImport = check;
-    saveTo(run).onChange(keys.fictiva, "mf");
+    saveTo(run)!.onChange(keys.fictiva!, "mf");
     // Back to what they were given for, which no plan showed changed, the answers count again.
     run.render();
     assert.deepEqual(askAnswers(run).map((a) => a.text), answered);
@@ -4043,7 +4052,7 @@ test("a duplicate bank entry names the bank account in its question and evidence
   api.activities.checkImport = async (rows) => rows.map((r) => r.accountId === "bank" && r.date === "2023-05-05"
     ? { ...r, duplicateOfId: "bank-match" } : r);
   await run.flush();
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   const card = askCards(run).find((c) => c.title === "The bank entry for this purchase may already be in Savings");
   assert.ok(card);
@@ -4066,7 +4075,7 @@ test("an immediate AMFI result is announced after its bank plan settles", async 
   api.market.searchTicker = async () => [{ symbol: "123456", longName: props.data.folios[0].schemes[0].scheme, currency: "INR", quoteType: "MUTUALFUND", providerId: "AMFI" }];
   props.amfi.searches++;
   props.amfi.status = "on";
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   await new Promise((resolve) => setTimeout(resolve, 70));
   await run.flush();
@@ -4095,7 +4104,7 @@ test("a confirmed fund waiting only for earlier purchases can be changed", async
     data.folios[0].schemes = [data.folios[0].schemes.find((s) => Number(s.open) > 0)!];
     return data;
   } });
-  const choice = Object.values(props.fundChoices)[0].fund;
+  const choice = Object.values(props.fundChoices)[0]!.fund;
   choice!.symbol = "WRONG-ASSET";
   choice!.name = "Wrong Fund - Direct Plan - Growth";
   await run.flush();
@@ -4220,7 +4229,7 @@ test("Nothing new's Change names the fund its line names, numbered when two fund
     } });
     const { props, data, activities, profiles } = context;
     for (const scheme of data.folios[0].schemes) {
-      props.fundChoices[choices.fundKey(scheme)].fund!.name = "Shared Listing Fund";
+      props.fundChoices[choices.fundKey(scheme)]!.fund!.name = "Shared Listing Fund";
       profiles[`asset-${scheme.isin}`] = { instrumentSymbol: scheme.isin, instrumentExchangeMic: "XBOM", instrumentType: "MUTUALFUND" };
       activities.push({
         id: `held-${scheme.isin}`, accountId: "mf", activityType: "BUY", subtype: null, status: "POSTED" as const, date: "2023-03-01T00:00:00Z", quantity: "10",
@@ -4269,7 +4278,7 @@ test("Change on a Ready row answers no question, unless its fund was asked about
   const review = async (asked: string[]) => {
     const { run, props } = setup({ entries: [] });
     const keys = Object.fromEntries(["Liquid", "Corporate Bond", "Overnight"]
-      .map((name) => [name, Object.keys(props.fundChoices).find((key) => props.fundChoices[key].fund!.name.includes(name))!] as const));
+      .map((name) => [name, Object.keys(props.fundChoices).find((key) => props.fundChoices[key]!.fund!.name.includes(name))!] as const));
     for (const name of asked) delete props.fundChoices[keys[name]];
     await run.flush();
     await new Promise((resolve) => setTimeout(resolve, 70));
@@ -4330,14 +4339,14 @@ test("Change on a Ready row answers no question, unless its fund was asked about
 
 test("a fund asked about, then left out with its folio and included again, is a change on its row again (#291)", async () => {
   const { run, props, profiles, keys } = setup({ entries: [] });
-  const [key, choice] = Object.entries(props.fundChoices).find(([, c]) => c.fund!.name.includes("Liquid"))!;
+  const [key, choice] = Object.entries(props.fundChoices).find(([, c]) => c!.fund!.name.includes("Liquid"))!;
   // A remembered asset Wealthfolio can't use asks about the fund again.
-  choice.fund!.assetId = "missing-type";
-  profiles["missing-type"] = { instrumentSymbol: choice.fund!.symbol, instrumentExchangeMic: "XBOM" };
+  choice!.fund!.assetId = "missing-type";
+  profiles["missing-type"] = { instrumentSymbol: choice!.fund!.symbol, instrumentExchangeMic: "XBOM" };
   await run.flush();
   nodes(run.tree).find((node) => node.props?.["aria-label"]?.startsWith("Change: Fictiva Liquid") && node.props.onClick)!.props.onClick!();
   await run.flush();
-  const { assetId, ...replacement } = choice.fund!;
+  const { assetId, ...replacement } = choice!.fund!;
   find(run, "QuestionCard")!.onAnswer({ fund: replacement });
   await run.flush();
   const answered = () => nodes(run.tree).filter((n): n is ComponentNode<"AnsweredLine"> => n.type?.name === "AnsweredLine").map((n) => n.props.item.key);
@@ -4345,10 +4354,10 @@ test("a fund asked about, then left out with its folio and included again, is a 
   // Wealthfolio's asset is fixed meanwhile. Leaving the folio out drops the answer, so the remembered
   // asset is back, and Change on its row is a change there.
   profiles["missing-type"].instrumentType = "MUTUALFUND";
-  saveTo(run).onChange(keys.fictiva, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.fictiva!, choices.LEFT_OUT);
   await run.flush();
   props.visit = {};
-  saveTo(run).onChange(keys.fictiva, "");
+  saveTo(run)!.onChange(keys.fictiva!, "");
   await run.flush();
   let ready = find(run, "FundsReadyTable");
   assert.equal(ready!.rows.find((r) => r.items.some((i) => i.key === key))!.fund.assetId, "missing-type");
@@ -4366,20 +4375,20 @@ test("a fund asked about, then left out with its folio and included again, is a 
 test("a shared bank check anchors under its first imported folio even if only a later folio has a match", async () => {
   const { run, keys } = setup({ entries: [ENTRIES[0]] });
   await run.flush();
-  saveTo(run).onChange(choices.bankKey(keys.fictiva), "bank");
-  saveTo(run).onChange(choices.bankKey(keys.testbridge), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.fictiva!), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.testbridge!), "bank");
   await run.flush();
-  const [check] = checksUnder(run, choices.bankKey(keys.fictiva));
+  const [check] = checksUnder(run, choices.bankKey(keys.fictiva!));
   assert.ok(check);
   assert.deepEqual(check.check.pairs.map((p) => p.entry.id), ["dividend"]);
-  assert.equal(checksUnder(run, choices.bankKey(keys.testbridge)).length, 0);
+  assert.equal(checksUnder(run, choices.bankKey(keys.testbridge!)).length, 0);
   check.onNone();
   await run.flush();
   // Removing that folio moves the unchanged check and preserves its answer.
-  saveTo(run).onChange(keys.fictiva, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.fictiva!, choices.LEFT_OUT);
   await run.flush();
-  assert.equal(checksUnder(run, choices.bankKey(keys.fictiva)).length, 0);
-  assert.equal(checksUnder(run, choices.bankKey(keys.testbridge))[0].answered, 0);
+  assert.equal(checksUnder(run, choices.bankKey(keys.fictiva!)).length, 0);
+  assert.equal(checksUnder(run, choices.bankKey(keys.testbridge!))[0].answered, 0);
 });
 
 test("PAN titles disambiguate equal investor names after whitespace collapses", async () => {
@@ -4390,7 +4399,7 @@ test("PAN titles disambiguate equal investor names after whitespace collapses", 
     return data;
   } });
   await run.flush();
-  const boxes = saveTo(run).boxes;
+  const boxes = saveTo(run)!.boxes;
   assert.ok(boxes.every((b) => b.name === "A. Investor"));
   assert.equal(new Set(boxes.map((b) => b.title.replace(/\s+/g, " "))).size, 2);
   assert.ok(boxes.every((b) => b.title.includes(b.folios[0].PAN!)));
@@ -4407,9 +4416,13 @@ test("secondary Change controls for merged funds distinguish same-named accounts
   } });
   props.accounts = props.accounts.map((a) => ({ ...a, name: a.id === "other" ? "Mutual funds" : a.name }));
   props.allAccounts = props.accounts;
-  Object.values(props.fundChoices).forEach(({ fund }) => { fund!.symbol = "shared-fund"; fund!.name = "Fictiva Shared Fund"; });
+  Object.values(props.fundChoices).forEach((choice) => {
+    const { fund } = choice!;
+    fund!.symbol = "shared-fund";
+    fund!.name = "Fictiva Shared Fund";
+  });
   await run.flush();
-  saveTo(run).onChange(choices.folioKey(data.folios[1]), "other");
+  saveTo(run)!.onChange(choices.folioKey(data.folios[1]), "other");
   await run.flush();
   const table = find(run, "FundsReadyTable");
   assert.equal(table!.rows.length, 2);
@@ -4443,7 +4456,7 @@ test("a payment check of two says both: in its answer, the announcement and the 
     [check] = checksUnder(run, choices.bankKey(keys.pan));
     assert.equal(check.answered, linked ? 2 : 0);
     const receipt = linked ? "Both payments linked to entries already in Savings" : "Not linked: both payments get new transfers from Savings";
-    const answer = markup(nodes(saveTo(run).checks(choices.bankKey(keys.pan))).find((node): node is ComponentNode<"BankCheck"> => node.type?.name === "BankCheck"));
+    const answer = markup(nodes(saveTo(run)!.checks(choices.bankKey(keys.pan))).find((node): node is ComponentNode<"BankCheck"> => node.type?.name === "BankCheck"));
     assert.ok(answer.includes(`>${receipt}<`), answer);
     assert.match(await announced(run), new RegExp(`^${receipt}\\. All questions answered\\.`));
     const movements = linked ? "both use entries already there" : "2 get new transfers";
@@ -4471,16 +4484,16 @@ test("starting bank ticks survive changed evidence with the same pairs, before a
       },
     });
     await run.flush();
-    let [check] = checksUnder(run, choices.bankKey(keys.fictiva));
+    let [check] = checksUnder(run, choices.bankKey(keys.fictiva!));
     assert.equal(check.check.pairs[0].strong, true);
     assert.equal(check.ticked.size, 1);
     assert.equal(find(run, "ReviewHeader")!.changes, 0, "automatic defaults are not unsaved user changes");
     const signature = check.check.signature;
     if (linked) { check.onLink(); await run.flush(); }
-    const second = saveTo(run).boxes[0].folios[1];
-    saveTo(run).onChange(choices.bankKey(choices.folioKey(second)), "bank");
+    const second = saveTo(run)!.boxes[0].folios[1];
+    saveTo(run)!.onChange(choices.bankKey(choices.folioKey(second)), "bank");
     await run.flush();
-    [check] = checksUnder(run, choices.bankKey(keys.fictiva));
+    [check] = checksUnder(run, choices.bankKey(keys.fictiva!));
     assert.equal(check.check.signature, signature);
     assert.equal(check.check.pairs[0].strong, false);
     assert.equal(check.ticked.size, 1);
@@ -4504,14 +4517,14 @@ test("returning to an earlier bank pair set never revives its old answer with ne
   checksUnder(run, anchor)[0].onLink();
   await run.flush();
   assert.equal(checksUnder(run, anchor)[0].answered, 1);
-  saveTo(run).onChange(choices.bankKey(keys.testbridge), choices.NO_BANK);
+  saveTo(run)!.onChange(choices.bankKey(keys.testbridge!), choices.NO_BANK);
   await run.flush();
   [check] = checksUnder(run, anchor);
   assert.notEqual(check.check.signature, original);
   assert.equal(check.answered, undefined);
   check.onTick(check.check.pairs[0].key, false);
   await run.flush();
-  saveTo(run).onChange(choices.bankKey(keys.testbridge), "");
+  saveTo(run)!.onChange(choices.bankKey(keys.testbridge!), "");
   await run.flush();
   [check] = checksUnder(run, anchor);
   assert.equal(check.check.signature, original);
@@ -4549,7 +4562,7 @@ test("Import rechecks accepted bank details after a revisit, then accepts the di
     if (change === "unknown") unreadable = true;
     if (change === "amount") activities[0] = { ...activities[0], amount: "24998.75" };
     props.visit = {};
-    saveTo(run).onChange(anchor, "bank");
+    saveTo(run)!.onChange(anchor, "bank");
     await run.flush();
     [check] = checksUnder(run, anchor);
     assert.equal(check.check.signature, signature);
@@ -4716,7 +4729,7 @@ test("a fund a detailed statement has no transactions for says so, under Not inc
       }
       assert.equal(find(run, "Footer")!.action.label, "Finish", what);
       // Excluding every folio still explains that the statement has no transactions.
-      saveTo(run).onChange(choices.panKey("ABCDE1234F"), choices.LEFT_OUT);
+      saveTo(run)!.onChange(choices.panKey("ABCDE1234F"), choices.LEFT_OUT);
       await run.flush();
       assert.equal(find(run, "TransactionsSummary")!.breakdown.total, 0, what);
       assert.equal(find(run, "NotIncludedDetailed")!.notImported.length, 1, what);
@@ -4756,20 +4769,20 @@ test("two folios with their own bank accounts each get a check under their own c
   const entries = [ENTRIES[1], { ...ENTRIES[0], accountId: "other" }];
   const { run, keys } = setup({ entries });
   await run.flush();
-  saveTo(run).onChange(choices.bankKey(keys.fictiva), "bank");
-  saveTo(run).onChange(choices.bankKey(keys.testbridge), "other");
+  saveTo(run)!.onChange(choices.bankKey(keys.fictiva!), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.testbridge!), "other");
   await run.flush();
   assert.equal(checksUnder(run, choices.bankKey(keys.pan)).length, 0);
-  const [savings] = checksUnder(run, choices.bankKey(keys.fictiva));
-  const [other] = checksUnder(run, choices.bankKey(keys.testbridge));
+  const [savings] = checksUnder(run, choices.bankKey(keys.fictiva!));
+  const [other] = checksUnder(run, choices.bankKey(keys.testbridge!));
   assert.deepEqual([savings.check.bankName, savings.check.pairs.map((p) => p.entry.id)], ["Savings", ["purchase"]]);
   assert.deepEqual([other.check.bankName, other.check.pairs.map((p) => p.entry.id)], ["Other funds", ["dividend"]]);
   assert.match(footer(run)[0], /^2 questions left: 2 payment checks before importing\.$/);
   savings.onLink();
   await run.flush();
   // Answering one leaves the other open.
-  assert.equal(checksUnder(run, choices.bankKey(keys.testbridge))[0].answered, undefined);
-  assert.equal(checksUnder(run, choices.bankKey(keys.fictiva))[0].answered, 1);
+  assert.equal(checksUnder(run, choices.bankKey(keys.testbridge!))[0].answered, undefined);
+  assert.equal(checksUnder(run, choices.bankKey(keys.fictiva!))[0].answered, 1);
 });
 
 test("a remembered bank account of another account type that tracks transactions is kept", async () => {
@@ -4777,9 +4790,9 @@ test("a remembered bank account of another account type that tracks transactions
   const { run, props, keys } = setup({ remembered: { [pan]: "mf", [choices.bankKey(pan)]: "other" } });
   props.accounts = props.allAccounts = ACCOUNTS.map((a) => (a.id === "other" ? { ...a, accountType: "SECURITIES" } : { ...a, accountType: "CASH" }));
   await run.flush();
-  assert.equal(saveTo(run).values[choices.bankKey(keys.pan)], "other");
-  assert.equal(saveTo(run).ignored[choices.bankKey(keys.pan)], undefined);
-  assert.deepEqual([...saveTo(run).remembered], [keys.pan]);
+  assert.equal(saveTo(run)!.values[choices.bankKey(keys.pan)], "other");
+  assert.equal(saveTo(run)!.ignored[choices.bankKey(keys.pan)], undefined);
+  assert.deepEqual([...saveTo(run)!.remembered], [keys.pan]);
 });
 
 // #351: Wealthfolio refuses a fund purchase in a credit card account, but takes a transfer to or from one.
@@ -4800,15 +4813,15 @@ test("the funds' selects leave out a credit card, which the bank selects keep (#
   const { run, props, keys } = setup();
   props.accounts = props.allAccounts = WITH_CARD;
   await run.flush();
-  saveTo(run).onOpen(keys.pan, true);
+  saveTo(run)!.onOpen(keys.pan, true);
   await run.flush();
   const { selects, again } = saveToView(run);
   const offered = (key: string) => selects[key].accounts.map((a) => a.id);
   // The PAN's and a folio's funds, and the PAN's and the folio's bank accounts.
-  for (const key of [keys.pan, keys.fictiva]) assert.deepEqual(offered(key), ["mf", "bank"], key);
-  for (const key of [keys.pan, keys.fictiva].map(choices.bankKey)) assert.deepEqual(offered(key), ["mf", "bank", "card"], key);
+  for (const key of [keys.pan, keys.fictiva]) assert.deepEqual(offered(key!), ["mf", "bank"], key);
+  for (const key of [keys.pan, keys.fictiva!].map(choices.bankKey)) assert.deepEqual(offered(key), ["mf", "bank", "card"], key);
   assert.deepEqual(again, []);
-  assert.equal(saveTo(run).values[keys.pan], "mf");
+  assert.equal(saveTo(run)!.values[keys.pan], "mf");
 });
 
 test("a remembered credit card for funds asks again, saying why, while one for bank transfers is kept (#351)", async () => {
@@ -4818,27 +4831,27 @@ test("a remembered credit card for funds asks again, saying why, while one for b
   props.accounts = props.allAccounts = WITH_CARD;
   await run.flush();
   for (const key of [keys.pan, keys.fictiva]) {
-    assert.equal(saveTo(run).values[key], null, key);
-    assert.deepEqual(saveTo(run).ignored[key], { ids: ["card"], name: "Visa card", why: "is a credit card. Credit cards can't hold fund purchases" }, key);
+    assert.equal(saveTo(run)!.values[key!], null, key);
+    assert.deepEqual(saveTo(run)!.ignored[key!], { ids: ["card"], name: "Visa card", why: "is a credit card. Credit cards can't hold fund purchases" }, key);
   }
-  assert.equal(saveTo(run).values[choices.bankKey(keys.pan)], "card");
-  assert.equal(saveTo(run).ignored[choices.bankKey(keys.pan)], undefined);
-  assert.deepEqual([...saveTo(run).remembered], []);
+  assert.equal(saveTo(run)!.values[choices.bankKey(keys.pan)], "card");
+  assert.equal(saveTo(run)!.ignored[choices.bankKey(keys.pan)], undefined);
+  assert.deepEqual([...saveTo(run)!.remembered], []);
   assert.deepEqual(footer(run), ["1 question left: the account choice before importing."]);
   assert.equal(find(run, "Footer")!.action.disabled, true);
   const warning = "Chosen before: Visa card, which is a credit card. Credit cards can't hold fund purchases, so choose again.";
-  saveTo(run).onOpen(keys.pan, true);
+  saveTo(run)!.onOpen(keys.pan, true);
   await run.flush();
   assert.deepEqual(saveToView(run).again, [warning, warning]);
   // The PAN's choice leaves the folio's as it was: it's still to choose again.
-  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run)!.onChange(keys.pan, "mf");
   await run.flush();
-  assert.equal(saveTo(run).values[keys.fictiva], null);
+  assert.equal(saveTo(run)!.values[keys.fictiva!], null);
   const { selects, again } = saveToView(run);
   assert.deepEqual(again, [warning]);
-  assert.equal(selects[keys.fictiva].inherit, "Same as above (Mutual funds)");
+  assert.equal(selects[keys.fictiva!].inherit, "Same as above (Mutual funds)");
   assert.equal(find(run, "Footer")!.action.disabled, true);
-  saveTo(run).onChange(keys.fictiva, "");
+  saveTo(run)!.onChange(keys.fictiva!, "");
   await run.flush();
   assert.deepEqual(saveToView(run).again, []);
   assert.equal(find(run, "Footer")!.action.disabled, false);
@@ -4891,7 +4904,7 @@ test("Change beside a fund with rows left out names the fund its line names, num
       data.folios = [{ ...data.folios[0], schemes: funds }];
       return data;
     } });
-    for (const scheme of context.data.folios[0].schemes) context.props.fundChoices[choices.fundKey(scheme)].fund!.name = "Shared Listing Fund";
+    for (const scheme of context.data.folios[0].schemes) context.props.fundChoices[choices.fundKey(scheme)]!.fund!.name = "Shared Listing Fund";
     await context.run.flush();
     return context;
   };
@@ -4963,8 +4976,8 @@ test("a fund keeps its Nothing new line when another fund confirmed as its listi
     first.run.dispose();
     const { run, props, profiles, data } = setup({ entries: storedRows(rows), change: funds(true) });
     const [liquid, balanced] = data.folios[0].schemes.map(choices.fundKey);
-    props.fundChoices[balanced] = structuredClone(props.fundChoices[liquid]);
-    const { fund } = props.fundChoices[liquid];
+    props.fundChoices[balanced] = structuredClone(props.fundChoices[liquid]!);
+    const { fund } = props.fundChoices[liquid]!;
     profiles[`asset-${fund!.symbol}`] = { instrumentSymbol: fund!.symbol, instrumentExchangeMic: fund!.exchangeMic, instrumentType: fund!.instrumentType };
     await run.flush();
     if (other === "skipped") {
@@ -4999,7 +5012,8 @@ test("a statement read again after importing a fund with its difference doesn't 
   };
   const review = async (entries: HostEntry[]) => {
     const context = setup({ entries, change });
-    for (const { fund } of Object.values(context.props.fundChoices)) {
+    for (const choice of Object.values(context.props.fundChoices)) {
+      const { fund } = choice!;
       context.profiles[`asset-${fund!.symbol}`] = { instrumentSymbol: fund!.symbol, instrumentExchangeMic: fund!.exchangeMic, instrumentType: fund!.instrumentType };
     }
     await context.run.flush();
@@ -5062,7 +5076,7 @@ test("a review that finds the transactions on refresh shows one closing warning 
     data.folios = [{ ...data.folios[0], schemes: [liquid] }, balanced];
     return data;
   } });
-  const fund = props.fundChoices["isin:INFZ90K01LQ6"].fund;
+  const fund = props.fundChoices["isin:INFZ90K01LQ6"]!.fund;
   fund!.name = "Chosen Liquid Fund";
   profiles["asset-INFZ90K01LQ6"] = { instrumentSymbol: fund!.symbol, instrumentExchangeMic: fund!.exchangeMic, instrumentType: fund!.instrumentType };
   await run.flush();
@@ -5261,7 +5275,7 @@ const textOfLine = (node: ReactNode): string => (Array.isArray(node) ? node.map(
 test("a new profile proposes Mutual funds, creates it on importing, checks its rows there and only then remembers it", async () => {
   const { run, keys, asked, checkedAt, imported, remembers } = withNewAccounts();
   await run.flush();
-  const box = saveTo(run);
+  const box = saveTo(run)!;
   assert.equal(box.values[keys.pan], proposedId(keys.pan));
   assert.deepEqual(box.proposed(keys.pan), { id: proposedId(keys.pan), name: "Mutual funds" });
   assert.equal(box.values[choices.folioKey(find(run, "SaveToDetailed")!.boxes[0].folios[0])], "");
@@ -5287,10 +5301,10 @@ test("a new profile proposes Mutual funds, creates it on importing, checks its r
 test("with an account for transactions but none remembered, nothing is preselected and the new one stays offered", async () => {
   const { run, keys, asked } = withNewAccounts({ accounts: [account("mf", "Mutual funds")] });
   await run.flush();
-  assert.equal(saveTo(run).values[keys.pan], null);
-  assert.equal(saveTo(run).proposed(keys.pan)!.name, "Mutual funds 2");
+  assert.equal(saveTo(run)!.values[keys.pan], null);
+  assert.equal(saveTo(run)!.proposed(keys.pan)!.name, "Mutual funds 2");
   assert.equal(find(run, "Footer")!.action.disabled, true);
-  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run)!.onChange(keys.pan, "mf");
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -5300,13 +5314,13 @@ test("with an account for transactions but none remembered, nothing is preselect
 test("with only a credit card, the funds' new account is preselected, and the card is offered for bank transfers (#351)", async () => {
   const { run, keys, asked, imported } = withNewAccounts({ accounts: [card] });
   await run.flush();
-  assert.equal(saveTo(run).values[keys.pan], proposedId(keys.pan));
-  assert.equal(saveTo(run).proposed(keys.pan)!.name, "Mutual funds");
-  saveTo(run).onOpen(keys.pan, true);
+  assert.equal(saveTo(run)!.values[keys.pan], proposedId(keys.pan));
+  assert.equal(saveTo(run)!.proposed(keys.pan)!.name, "Mutual funds");
+  saveTo(run)!.onOpen(keys.pan, true);
   await run.flush();
   const { selects } = saveToView(run);
   assert.deepEqual(selects[keys.pan].accounts, []);
-  assert.deepEqual(selects[keys.fictiva].accounts, []);
+  assert.deepEqual(selects[keys.fictiva!].accounts, []);
   assert.deepEqual(selects[choices.bankKey(keys.pan)].accounts.map((a) => a.id), ["card"]);
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -5317,9 +5331,9 @@ test("with only a credit card, the funds' new account is preselected, and the ca
 test("a folio sent to its own new account gets one, named after it", async () => {
   const { run, keys, asked, imported } = withNewAccounts();
   await run.flush();
-  saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
+  saveTo(run)!.onChange(keys.testbridge!, proposedId(keys.testbridge!));
   await run.flush();
-  assert.equal(saveTo(run).proposed(keys.testbridge)!.name, "Testbridge Mutual Fund folio 1040012345");
+  assert.equal(saveTo(run)!.proposed(keys.testbridge!)!.name, "Testbridge Mutual Fund folio 1040012345");
   const lines = footer(run).filter((l) => l.startsWith("Create"));
   assert.equal(lines.length, 2);
   assert.match(lines[1], /^Create the Wealthfolio account Testbridge Mutual Fund folio 1040012345 and import \d+ transactions? for \d+ funds? into it\.$/);
@@ -5363,7 +5377,7 @@ test("a fund waiting for earlier purchases says when its new account won't be cr
     return data;
   } }));
   await run.flush();
-  saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
+  saveTo(run)!.onChange(keys.testbridge!, proposedId(keys.testbridge!));
   await run.flush();
   assert.deepEqual(earlierOf(run), [{ name: "Fictiva Flexi Cap Fund", uncreated: [{ account: "Testbridge Mutual Fund folio 1040012345", folios: ["1040012345"] }] }]);
   assert.match(footer(run)[0], /^Create the Wealthfolio account Mutual funds and import/);
@@ -5375,7 +5389,7 @@ test("a fund waiting for earlier purchases says when its new account won't be cr
     return data;
   } }));
   await run.flush();
-  saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
+  saveTo(run)!.onChange(keys.testbridge!, proposedId(keys.testbridge!));
   await run.flush();
   const [flexi] = find(run, "NotIncludedDetailed")!.earlier;
   assert.deepEqual(flexi.accounts!.map((a) => [a.account, a.folios]), [["Mutual funds", ["91234567 / 12"]], ["Testbridge Mutual Fund folio 1040012345", ["1040012345"]]]);
@@ -5395,9 +5409,9 @@ test("a waiting fund keeps its held units separate from an account this import w
     profiles.flexi = { instrumentSymbol: "INFZ90K01FC8", instrumentExchangeMic: "XBOM", instrumentType: "MUTUALFUND" };
     activities.push(activity);
     await run.flush();
-    saveTo(run).onChange(keys.pan, "mf");
+    saveTo(run)!.onChange(keys.pan, "mf");
     await run.flush();
-    saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
+    saveTo(run)!.onChange(keys.testbridge!, proposedId(keys.testbridge!));
     await run.flush();
     assert.deepEqual(find(run, "NotIncludedDetailed")!.earlier.map(({ units, accounts, uncreated }) => ({ units, accounts, uncreated })), [{
       units: "2,500.000 units",
@@ -5487,8 +5501,8 @@ test("a gift to an account Wealthfolio didn't create waits whole, and Try again 
   const refuse = new Set(["Mutual funds (B. Investor)"]);
   const { run, asked, imported, remembers } = withNewAccounts({ refuse, change: twoInvestorGift });
   await run.flush();
-  const boxes = saveTo(run).boxes;
-  assert.deepEqual(boxes.map((b) => saveTo(run).proposed(b.key)!.name), ["Mutual funds", "Mutual funds (B. Investor)"]);
+  const boxes = saveTo(run)!.boxes;
+  assert.deepEqual(boxes.map((b) => saveTo(run)!.proposed(b.key)!.name), ["Mutual funds", "Mutual funds (B. Investor)"]);
   assert.match(find(run, "Footer")!.action.label, /^Create 2 accounts and import \d+ transactions$/);
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -5532,14 +5546,14 @@ test("a gift retry stops before creating either account if one returned an unusa
     accounts: [account("mf", "Mutual funds")], change: twoInvestorGift,
   });
   await run.flush();
-  const [first, second] = saveTo(run).boxes;
+  const [first, second] = saveTo(run)!.boxes;
   const giving = choices.folioKey(first.folios.find((f) => f.folio === "33333333")!);
-  saveTo(run).onChange(keys.pan, "mf");
-  saveTo(run).onChange(giving, proposedId(giving));
-  saveTo(run).onChange(second.key, proposedId(second.key));
+  saveTo(run)!.onChange(keys.pan, "mf");
+  saveTo(run)!.onChange(giving, proposedId(giving));
+  saveTo(run)!.onChange(second.key, proposedId(second.key));
   await run.flush();
-  const giver = saveTo(run).proposed(giving)!.name;
-  const recipient = saveTo(run).proposed(second.key)!.name;
+  const giver = saveTo(run)!.proposed(giving)!.name;
+  const recipient = saveTo(run)!.proposed(second.key)!.name;
   refuse.add(giver).add(recipient);
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -5611,7 +5625,7 @@ test("Rename of a new account waits the import and changes the name it's created
   const { run, keys, asked } = withNewAccounts();
   document.getElementById = () => ({ dataset: {}, focus() {}, scrollIntoView() {} });
   await run.flush();
-  const line = () => (saveTo(run).newLine(keys.pan, "funds") as NewAccountElement).props;
+  const line = () => (saveTo(run)!.newLine(keys.pan, "funds") as NewAccountElement).props;
   line().onRename();
   await run.flush();
   assert.deepEqual(footer(run), ["Save or cancel the new account name first."]);
@@ -5633,9 +5647,9 @@ test("a new transaction account can't take the label of an existing account", as
   }));
   const { run, keys } = withNewAccounts({ accounts });
   await run.flush();
-  saveTo(run).onChange(keys.pan, proposedId(keys.pan));
+  saveTo(run)!.onChange(keys.pan, proposedId(keys.pan));
   await run.flush();
-  const line = () => (saveTo(run).newLine(keys.pan, "funds") as NewAccountElement).props;
+  const line = () => (saveTo(run)!.newLine(keys.pan, "funds") as NewAccountElement).props;
   line().onRename();
   await run.flush();
   line().onDraft("Funds (ending 4821)");
@@ -5653,7 +5667,7 @@ test("generated account names leave existing account labels free", async () => {
     return data;
   } });
   await run.flush();
-  const box = saveTo(run);
+  const box = saveTo(run)!;
   const investor = box.boxes.find((b) => b.name === "USD");
   assert.equal(box.labels.get("USD")!.text, "Mutual funds (USD)");
   assert.equal(box.proposed(investor!.key)!.name, "Mutual funds (USD) 2");
@@ -5667,16 +5681,16 @@ test("a family statement without holder names names a later PAN's new account by
     return data;
   } });
   await run.flush();
-  const { boxes, proposed } = saveTo(run);
+  const { boxes, proposed } = saveTo(run)!;
   // The screen shows the whole PAN: nothing saves it.
   assert.deepEqual(boxes.map((b) => b.title), ["PAN ABCDE1234F's funds", "PAN FGHIJ5678K's funds"]);
   const names = [...boxes.map((b) => b.key), ...boxes.flatMap((b) => b.folios).map(choices.folioKey)].map((key) => proposed(key)!.name);
   assert.deepEqual(names.slice(0, 2), ["Mutual funds", "Mutual funds (PAN ending 678K)"]);
   const key = boxes[1].key;
-  (saveTo(run).newLine(key, boxes[1].title) as NewAccountElement).props.onRename();
+  (saveTo(run)!.newLine(key, boxes[1].title) as NewAccountElement).props.onRename();
   await run.flush();
-  assert.equal((saveTo(run).newLine(key, boxes[1].title) as NewAccountElement).props.editing!.draft, names[1]);
-  (saveTo(run).newLine(key, boxes[1].title) as NewAccountElement).props.onCancel();
+  assert.equal((saveTo(run)!.newLine(key, boxes[1].title) as NewAccountElement).props.editing!.draft, names[1]);
+  (saveTo(run)!.newLine(key, boxes[1].title) as NewAccountElement).props.onCancel();
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -5704,7 +5718,7 @@ for (const { label, investors, expected } of [
       return data;
     } });
     await run.flush();
-    const { boxes, proposed } = saveTo(run);
+    const { boxes, proposed } = saveTo(run)!;
     assert.deepEqual(boxes.map((b) => proposed(b.key)!.name), expected);
   });
 }
@@ -5717,13 +5731,13 @@ for (const pan of ["K7", "678K", "   "]) {
       return data;
     } });
     await run.flush();
-    const { boxes, proposed, newLine } = saveTo(run);
+    const { boxes, proposed, newLine } = saveTo(run)!;
     const key = boxes[1].key;
     assert.equal(proposed(key)!.name, "Mutual funds (This investor)");
     (newLine(key, boxes[1].title) as NewAccountElement).props.onRename();
     await run.flush();
-    assert.equal((saveTo(run).newLine(key, boxes[1].title) as NewAccountElement).props.editing!.draft, "Mutual funds (This investor)");
-    (saveTo(run).newLine(key, boxes[1].title) as NewAccountElement).props.onCancel();
+    assert.equal((saveTo(run)!.newLine(key, boxes[1].title) as NewAccountElement).props.editing!.draft, "Mutual funds (This investor)");
+    (saveTo(run)!.newLine(key, boxes[1].title) as NewAccountElement).props.onCancel();
     await run.flush();
     find(run, "Footer")!.action.onClick!();
     await run.flush();
@@ -5739,8 +5753,8 @@ test("a created account stops being offered as new after an import exception, an
   find(run, "Footer")!.action.onClick!();
   await run.flush();
   assert.equal(find(run, "ImportResult"), undefined);
-  assert.equal(saveTo(run).values[keys.pan], "created-1");
-  assert.equal(saveTo(run).proposed(keys.pan), undefined);
+  assert.equal(saveTo(run)!.values[keys.pan], "created-1");
+  assert.equal(saveTo(run)!.proposed(keys.pan), undefined);
   const view = nodes(run.tree).find((n): n is ComponentNode<"SaveToDetailed"> => n.type?.name === "SaveToDetailed");
   const select = nodes(view!.type(view!.props)).find((n): n is ComponentNode<"AccountSelect"> => n.type?.name === "AccountSelect" && n.props.id === keys.pan);
   assert.equal(select!.props.proposed, undefined);
@@ -5856,9 +5870,9 @@ test("a validation-rejected held transaction stays whole while the rest and its 
   api.activities.update = async () => { changed.push("update"); };
   api.activities.linkTransfer = async () => { changed.push("link"); };
   await run.flush();
-  saveTo(run).onChange(keys.pan, proposedId(keys.pan));
-  saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(keys.pan, proposedId(keys.pan));
+  saveTo(run)!.onChange(keys.testbridge!, proposedId(keys.testbridge!));
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   const [check] = checksUnder(run, choices.bankKey(keys.pan));
   assert.deepEqual(check.check.pairs.map((p) => p.entry.id), ["dividend"]);
@@ -5909,12 +5923,12 @@ test("Rename's footer message and Go to it take precedence over a failed detaile
   api.activities.getAll = async () => { throw new Error("made-up planning failure"); };
   await run.flush();
   assert.equal(footer(run)[0], "We couldn't work out what will be saved. Nothing was saved.");
-  (saveTo(run).newLine(keys.pan, "funds") as NewAccountElement).props.onRename();
+  (saveTo(run)!.newLine(keys.pan, "funds") as NewAccountElement).props.onRename();
   await run.flush();
   assert.deepEqual(footer(run), ["Save or cancel the new account name first."]);
   assert.equal(find(run, "Footer")!.go!.label, "Go to it");
   assert.equal(find(run, "Footer")!.action.disabled, true);
-  (saveTo(run).newLine(keys.pan, "funds") as NewAccountElement).props.onCancel();
+  (saveTo(run)!.newLine(keys.pan, "funds") as NewAccountElement).props.onCancel();
   await run.flush();
   assert.equal(footer(run)[0], "We couldn't work out what will be saved. Nothing was saved.");
   assert.equal(find(run, "Footer")!.go!.label, "Try again");
@@ -5924,8 +5938,8 @@ test("a failed new account holds back a purchase and both new bank-transfer legs
   const refuse = new Set(["Mutual funds"]);
   const { run, keys, asked, imported } = withNewAccounts({ accounts: [account("bank", "Savings")], refuse });
   await run.flush();
-  saveTo(run).onChange(keys.pan, proposedId(keys.pan));
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(keys.pan, proposedId(keys.pan));
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   assert.equal(find(run, "Footer")!.action.disabled, false);
   find(run, "Footer")!.action.onClick!();
@@ -5945,11 +5959,11 @@ test("a failed new account holds back a purchase and both new bank-transfer legs
 test("a fresh detailed no-PAN folio has its own preselected proposal and leaving everything out creates nothing", async () => {
   const { run, asked } = withNewAccounts({ change(data) { data.folios[1].PAN = null; return data; } });
   await run.flush();
-  const boxes = saveTo(run).boxes;
+  const boxes = saveTo(run)!.boxes;
   assert.equal(boxes.length, 2);
   assert.equal(boxes[1].pan, false);
-  assert.equal(saveTo(run).values[boxes[1].key], proposedId(boxes[1].key));
-  for (const box of boxes) saveTo(run).onChange(box.key, choices.LEFT_OUT);
+  assert.equal(saveTo(run)!.values[boxes[1].key], proposedId(boxes[1].key));
+  for (const box of boxes) saveTo(run)!.onChange(box.key, choices.LEFT_OUT);
   await run.flush();
   assert.deepEqual(footer(run), ["Nothing from this statement will be imported."]);
   assert.equal(find(run, "Footer")!.action.label, "Finish");
@@ -5961,7 +5975,7 @@ test("a fresh detailed no-PAN folio has its own preselected proposal and leaving
 test("Try again after an account isn't created waits for the same answers as importing", async () => {
   const { run, keys, asked, imported } = withNewAccounts({ accounts: [account("mf", "Mutual funds")], refuse: new Set(["Mutual funds 2"]) });
   await run.flush();
-  saveTo(run).onChange(keys.pan, proposedId(keys.pan));
+  saveTo(run)!.onChange(keys.pan, proposedId(keys.pan));
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -5969,9 +5983,9 @@ test("Try again after an account isn't created waits for the same answers as imp
   const tryAgain = () => nodes(run.tree).find((n) => n.type?.name === "WrapButton" && textOfLine(n) === "Try again");
   assert.equal(tryAgain()!.props.disabled, false);
   // The Testbridge folio now goes to Mutual funds with Mutual funds as its bank account too: a question.
-  saveTo(run).onChange(keys.testbridge, "mf");
+  saveTo(run)!.onChange(keys.testbridge!, "mf");
   await run.flush();
-  saveTo(run).onChange(choices.bankKey(keys.testbridge), "mf");
+  saveTo(run)!.onChange(choices.bankKey(keys.testbridge!), "mf");
   await run.flush();
   assert.equal(find(run, "Footer")!.action.disabled, true);
   assert.equal(tryAgain()!.props.disabled, true);
@@ -6126,14 +6140,14 @@ test("a bank entry that wasn't linked says how far it got, and Try again goes on
 test("a bank link whose response failed finishes category removal without linking again", async () => {
   const { run, api, activities, steps } = await withChosenEntry(true);
   const removed: Parameters<HostApi["spending"]["unassignCategory"]>[] = [];
-  let pair: { [Leg in keyof InternalTransferPairResponse]: HostEntry | undefined } | undefined;
+  let pair: HostPair | undefined;
   api.spending.unassignCategory = async (id, kind) => removed.push([id, kind]);
   api.activities.linkTransfer = async (bankId, fundId) => {
     steps.push("link");
-    pair = { transferOut: activities.find((a) => a.id === bankId), transferIn: activities.find((a) => a.id === fundId) };
+    pair = { transferOut: activities.find((a) => a.id === bankId)!, transferIn: activities.find((a) => a.id === fundId)! };
     throw new Error("made-up failed answer after linking");
   };
-  api.activities.getTransferPair = async (id) => pair && [pair.transferOut!.id, pair.transferIn!.id].includes(id) ? pair : null;
+  api.activities.getTransferPair = async (id) => pair && [pair.transferOut.id, pair.transferIn.id].includes(id) ? pair : null;
   find(run, "Footer")!.action.onClick!();
   await run.flush();
   let result = find(run, "ImportResult");
@@ -6190,7 +6204,7 @@ function addingAssets(provider = "AMFI") {
   } });
   const { props, api, activities, profiles } = review;
   const [liquid, overnight] = props.data.folios.map((f) => choices.fundKey(f.schemes[0]));
-  props.fundChoices[overnight].fund!.providerId = provider;
+  props.fundChoices[overnight]!.fund!.providerId = provider;
   const assets: Record<string, string> = { [LIQUID_ISIN]: "liquid-added", TONDG: "overnight-added" };
   for (const [symbol, id] of Object.entries(assets)) {
     profiles[id] = { id, instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", instrumentType: "EQUITY", quoteMode: "MARKET" };
@@ -6205,7 +6219,7 @@ function addingAssets(provider = "AMFI") {
 
 test("the units check after importing remembers the asset Wealthfolio added for a new Yahoo listing, for its price label alone (#411)", async () => {
   const { run, props, priceAssets, imported, liquid } = addingAssets();
-  const before = props.fundChoices[liquid].fund;
+  const before = props.fundChoices[liquid]!.fund;
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -6218,7 +6232,7 @@ test("the units check after importing remembers the asset Wealthfolio added for 
 
 test("Check again finds the price-label asset for the new listing and skips a choice with its own asset ID (#411)", async () => {
   const { run, props, api, priceAssets, imported, liquid, overnight } = addingAssets("YAHOO");
-  props.fundChoices[overnight].fund!.assetId = "overnight-added";
+  props.fundChoices[overnight]!.fund!.assetId = "overnight-added";
   await run.flush();
   const getAll = api.activities.getAll;
   let fail = true;
@@ -6242,7 +6256,7 @@ test("Check again finds the price-label asset for the new listing and skips a ch
 test("a remembered price-label asset that's gone or another listing's doesn't stop the review or go into the import (#411)", async () => {
   for (const gone of [true, false]) {
     const { run, props, api, priceAssets, imported, liquid } = addingAssets();
-    props.fundChoices[liquid].fund!.priceAssetId = "deleted-asset";
+    props.fundChoices[liquid]!.fund!.priceAssetId = "deleted-asset";
     const read = api.assets.getProfile;
     const asked: string[] = [];
     api.assets.getProfile = async (id) => {
@@ -6424,7 +6438,7 @@ test("an account's validation failures leave its paired rows out and let the oth
     };
   };
   await run.flush();
-  saveTo(run).onChange(keys.testbridge, "other");
+  saveTo(run)!.onChange(keys.testbridge!, "other");
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -6460,8 +6474,8 @@ test("a validation failure without identified rows waits for a retry without rep
 test("Try again reads Wealthfolio afresh, so a fund's type fixed there lets the plan through", async () => {
   const { run, props, profiles } = setup({ entries: [] });
   const [, choice] = Object.entries(props.fundChoices)[0];
-  choice.fund!.assetId = "missing-type";
-  profiles["missing-type"] = { instrumentSymbol: choice.fund!.symbol, instrumentExchangeMic: "XBOM" };
+  choice!.fund!.assetId = "missing-type";
+  profiles["missing-type"] = { instrumentSymbol: choice!.fund!.symbol, instrumentExchangeMic: "XBOM" };
   await run.flush();
   assert.match(footer(run)[1], /type .* isn't set/);
   // Set in Wealthfolio, as the line asks: the profile read before must be read again.
@@ -6544,7 +6558,7 @@ test("a recovered conversion reports its deleted split and stopped sync while us
 test("the bar's narrow form says what's imported in one line, for one account or several, and folds the rest", async () => {
   const { run, keys } = setup({ entries: [] });
   await run.flush();
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   let { narrow } = find(run, "Footer")!;
   assert.equal(textOf(narrow!.brief), "Import 13 transactions for 4 funds into Mutual funds.");
@@ -6553,7 +6567,7 @@ test("the bar's narrow form says what's imported in one line, for one account or
     "See every transaction",
   ]);
   assert.equal(narrow!.warnings, 0);
-  saveTo(run).onChange(keys.testbridge, "other");
+  saveTo(run)!.onChange(keys.testbridge!, "other");
   await run.flush();
   ({ narrow } = find(run, "Footer")!);
   assert.equal(textOf(narrow!.brief), "Import 13 transactions for 4 funds into 2 accounts.");
@@ -6563,8 +6577,8 @@ test("the bar's narrow form says what's imported in one line, for one account or
     "Import 6 transactions for 2 funds into Other funds.",
   ]);
   // Nothing new to import: that line, with what's folded under it.
-  saveTo(run).onChange(keys.pan, choices.LEFT_OUT);
-  saveTo(run).onChange(keys.testbridge, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.pan, choices.LEFT_OUT);
+  saveTo(run)!.onChange(keys.testbridge!, choices.LEFT_OUT);
   await run.flush();
   assert.equal(find(run, "Footer")!.narrow, undefined, "nothing is imported: one line, nothing folded");
 });
@@ -6678,9 +6692,9 @@ async function withHeldFolio({ dividend = ENTRIES[0], timeZone = "UTC" } = {}) {
   api.activities.update = async () => { changed.push("update"); };
   api.activities.linkTransfer = async () => { changed.push("link"); };
   await run.flush();
-  saveTo(run).onChange(keys.pan, proposedId(keys.pan));
-  saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(keys.pan, proposedId(keys.pan));
+  saveTo(run)!.onChange(keys.testbridge!, proposedId(keys.testbridge!));
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   checksUnder(run, choices.bankKey(keys.pan))[0].onLink();
   await run.flush();
@@ -7070,9 +7084,9 @@ test("a new account Wealthfolio creates with a known account's ID stops the impo
   const create = api.accounts.create;
   api.accounts.create = async (payload) => ({ ...(await create!(payload)), id: "mf" });
   await run.flush();
-  saveTo(run).onChange(keys.pan, "mf");
+  saveTo(run)!.onChange(keys.pan, "mf");
   await run.flush();
-  saveTo(run).onChange(keys.testbridge, proposedId(keys.testbridge));
+  saveTo(run)!.onChange(keys.testbridge!, proposedId(keys.testbridge!));
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   await run.flush();
@@ -7103,11 +7117,11 @@ test("changing to a proposed account checks the existing bank rows again and sto
     return check(rows);
   };
   await run.flush();
-  saveTo(run).onChange(keys.pan, "mf");
-  saveTo(run).onChange(choices.bankKey(keys.pan), "bank");
+  saveTo(run)!.onChange(keys.pan, "mf");
+  saveTo(run)!.onChange(choices.bankKey(keys.pan), "bank");
   await run.flush();
   armed = true;
-  saveTo(run).onChange(keys.pan, proposedId(keys.pan));
+  saveTo(run)!.onChange(keys.pan, proposedId(keys.pan));
   await run.flush();
   assert.equal(typeof repeated, "number", "switching to the proposal changed the check's cache key");
   find(run, "Footer")!.action.onClick!();
