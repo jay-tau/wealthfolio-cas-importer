@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { build } from "vite";
 import type { AddonAssets } from "@wealthfolio/addon-sdk";
 import type { CasParser } from "../src/cas/parser.ts";
-import type { CasData, CasTransaction, DepositoryData, TransactionType } from "../src/cas/types.ts";
+import type { CasData, CasScheme, CasTransaction, DematOwner, DepositoryData, NpsAccount, Statement, TransactionType } from "../src/cas/types.ts";
 
 const output = await build({
   configFile: false,
@@ -17,11 +17,18 @@ assert.ok(Array.isArray(output));
 const [bundle] = output;
 assert.ok("code" in bundle.output[0]);
 const PERIOD = { from: "01-Apr-2023", to: "31-Mar-2025" };
-type Fixture = CasData & Omit<DepositoryData, "file_type">;
+type FixtureNames = {
+  "made-up-cas": CasData;
+  "made-up-summary-cams": CasData;
+  "made-up-summary-kfintech": CasData;
+  "made-up-nsdl": DepositoryData;
+  "made-up-cdsl": DepositoryData;
+};
+type Empty = { cas_type?: CasData["cas_type"]; file_type?: Statement["file_type"]; [key: string]: unknown };
 type Context = { parser?: { CasParser: new (source: Pick<AddonAssets, "getBlob">) => CasParser }; [key: string]: unknown };
 type Message = { type?: string; id?: number; json?: unknown; fatal?: boolean };
 /** A reply with the fields every statement needs and nothing in it. */
-const empty = (fields: Partial<Fixture>) => ({ statement_period: PERIOD, investor_info: { name: "ANANYA R TESTWALA", email: "" }, parse_warnings: [], ...fields });
+const empty = (fields: Partial<Statement>): Empty => ({ statement_period: PERIOD, investor_info: { name: "ANANYA R TESTWALA", email: "" }, parse_warnings: [], ...fields });
 const EMPTY_NSDL = empty({ file_type: "NSDL", accounts: [], nps: null });
 const assets = { getBlob: async () => new Blob([JSON.stringify({ files: [], wasmParts: [], wheels: [] })]) };
 
@@ -207,7 +214,7 @@ for (const data of [
 }
 
 // casparser's JSON for each made-up PDF (tests/parse.test.ts).
-const fixtures: Record<string, Fixture> = Object.fromEntries(
+const fixtures: Partial<FixtureNames> = Object.fromEntries(
   await Promise.all(
     (await readdir("tests/fixtures"))
       .filter((name) => name.endsWith(".json"))
@@ -215,8 +222,8 @@ const fixtures: Record<string, Fixture> = Object.fromEntries(
   ),
 );
 /** A made-up statement's JSON after `change`. */
-const edited = (name: string, change: (data: Fixture) => unknown) => {
-  const data = structuredClone(fixtures[name]);
+const edited = <K extends keyof FixtureNames>(name: K, change: (data: FixtureNames[K]) => unknown) => {
+  const data = structuredClone(fixtures[name]!);
   change(data);
   return JSON.stringify(data);
 };
@@ -229,7 +236,7 @@ test("passes fields the add-on doesn't read, a folio without a holder, and an ac
   for (const json of [
     edited("made-up-cas", (d) => {
       // Deliberately passes an extra casparser field through.
-      (d as Fixture & { casparser_version: string }).casparser_version = "1.5";
+      (d as CasData & { casparser_version: string }).casparser_version = "1.5";
       d.folios[0].schemes[0].valuation.date = "31-Mar-2025";
       // Deliberately passes an extra transaction field through.
       (d.folios[0].schemes[0].transactions[0] as CasTransaction & { note: unknown }).note = { printed: ["Purchase"] };
@@ -244,8 +251,8 @@ test("passes fields the add-on doesn't read, a folio without a holder, and an ac
 });
 
 const UNREADABLE = { kind: "parse", message: "Couldn't parse this PDF. Check that it is a CAMS, KFintech, NSDL or CDSL statement.", reason: undefined };
-const row = (d: Fixture) => d.folios[0].schemes[0].transactions[0];
-const bond = (d: Fixture) => d.accounts[0].bonds[0];
+const row = (d: CasData) => d.folios[0].schemes[0].transactions[0];
+const bond = (d: DepositoryData) => d.accounts[0].bonds[0];
 
 test("accepts leap days, an UNKNOWN row, casparser 1.5.0's new row types, inclusive decimal bounds and printed bond maturity text", { timeout: 1000 }, async () => {
   const detailed = edited("made-up-cas", (d) => {
@@ -270,17 +277,17 @@ for (const [name, json] of [
   ["a string", JSON.stringify("CAMS")],
   ["an unknown provider", edited("made-up-cas", (d) => (d.file_type = "UNKNOWN"))],
   ["a provider in lower case", edited("made-up-nsdl", (d) => (d.file_type = "nsdl" as never))],
-  ["a CAMS statement with accounts", edited("made-up-cas", (d) => (d.accounts = []))],
+  ["a CAMS statement with accounts", edited("made-up-cas", (d) => ((d as CasData & { accounts?: unknown }).accounts = []))],
   ["an undetermined CAMS statement with accounts", edited("made-up-cas", (d) => Object.assign(d, { cas_type: "UNKNOWN", accounts: [] }))],
-  ["a CAMS statement without its type", edited("made-up-cas", (d) => delete (d as Partial<Fixture>).cas_type)],
-  ["an NSDL statement with a type", edited("made-up-nsdl", (d) => (d.cas_type = "SUMMARY"))],
+  ["a CAMS statement without its type", edited("made-up-cas", (d) => delete (d as Partial<CasData>).cas_type)],
+  ["an NSDL statement with a type", edited("made-up-nsdl", (d) => ((d as DepositoryData & { cas_type?: CasData["cas_type"] }).cas_type = "SUMMARY"))],
   ["an NSDL statement with folios instead of accounts", edited("made-up-nsdl", (d) => {
     // Deliberately substitutes accounts for folios and omits the required accounts.
-    d.folios = d.accounts as never;
-    delete (d as Partial<Fixture>).accounts;
+    (d as DepositoryData & { folios?: CasData["folios"] }).folios = d.accounts as never;
+    delete (d as Partial<DepositoryData>).accounts;
   })],
   ["a period date in an array", edited("made-up-cas", (d) => (d.statement_period.from = ["01-Apr-2023"] as never))],
-  ["no period end", edited("made-up-cdsl", (d) => delete (d.statement_period as Partial<Fixture["statement_period"]>).to)],
+  ["no period end", edited("made-up-cdsl", (d) => delete (d.statement_period as Partial<Statement["statement_period"]>).to)],
   ["no investor's email", edited("made-up-cas", (d) => (d.investor_info.email = null as never))],
   ["a warning that isn't text", edited("made-up-nsdl", (d) => (d.parse_warnings = [{ text: "MF holdings" }] as never))],
   // Detailed.
@@ -291,7 +298,7 @@ for (const [name, json] of [
     d.statement_period.from = "29-Feb-2023";
   })],
   ["a folio's name as false", edited("made-up-cas", (d) => (d.folios[0].name = false as never))],
-  ["no closing balance worked out", edited("made-up-cas", (d) => delete (d.folios[0].schemes[0] as Partial<Fixture["folios"][number]["schemes"][number]>).close_calculated)],
+  ["no closing balance worked out", edited("made-up-cas", (d) => delete (d.folios[0].schemes[0] as Partial<CasScheme>).close_calculated)],
   ["transactions in an object", edited("made-up-cas", (d) => (d.folios[0].schemes[0].transactions = {} as never))],
   ["a row without units", edited("made-up-cas", (d) => delete (row(d) as Partial<CasTransaction>).units)],
   ["a row type casparser doesn't have", edited("made-up-cas", (d) => (row(d).type = "BUY" as never))],
@@ -304,7 +311,7 @@ for (const [name, json] of [
   ["a gift's other folio as a number", edited("made-up-cas", (d) => (row(d).gift_folio = 92345678 as never))],
   ["a balance with an exponent past 64", edited("made-up-cas", (d) => (row(d).balance = "1353088e-65"))],
   // Summary.
-  ["a summary without a NAV", edited("made-up-summary-kfintech", (d) => delete (d.folios[0].schemes[0].valuation as Partial<Fixture["folios"][number]["schemes"][number]["valuation"]>).nav)],
+  ["a summary without a NAV", edited("made-up-summary-kfintech", (d) => delete (d.folios[0].schemes[0].valuation as Partial<CasScheme["valuation"]>).nav)],
   ["a summary cost as a JSON number", edited("made-up-summary-cams", (d) => (d.folios[0].schemes[0].valuation.cost = 154554 as never))],
   ["a summary fund house as null", edited("made-up-summary-cams", (d) => (d.folios[0].amc = null as never))],
   ["a summary ISIN as a number", edited("made-up-summary-kfintech", (d) => (d.folios[0].schemes[0].isin = 5 as never))],
@@ -312,13 +319,13 @@ for (const [name, json] of [
   ["a bond's face value with an exponent past 64", edited("made-up-nsdl", (d) => (bond(d).face_value = "1e65"))],
   ["a bond's maturity as a number", edited("made-up-nsdl", (d) => (bond(d).maturity_date = 20310415 as never))],
   ["a share without an ISIN", edited("made-up-nsdl", (d) => (d.accounts[0].equities[0].isin = null as never))],
-  ["an owner without a PAN", edited("made-up-nsdl", (d) => delete (d.accounts[0].owners[0] as Partial<Fixture["accounts"][number]["owners"][number]>).PAN)],
+  ["an owner without a PAN", edited("made-up-nsdl", (d) => delete (d.accounts[0].owners[0] as Partial<DematOwner>).PAN)],
   ["a fund value longer than 64 characters", edited("made-up-nsdl", (d) => (d.accounts[0].mutual_funds[0].value = `${"0".repeat(56)}298381.44`))],
   ["an account without a type", edited("made-up-cdsl", (d) => (d.accounts[0].type = null as never))],
   ["a folio number as a number", edited("made-up-cdsl", (d) => (d.accounts[1].mutual_funds[0].folio = 91234567 as never))],
   ["NPS holdings in an array", edited("made-up-cdsl", (d) => (d.nps = [d.nps] as never))],
   ["a PRAN as a number", edited("made-up-cdsl", (d) => (d.nps!.pran = 9001 as never))],
-  ["an NPS scheme without units", edited("made-up-cdsl", (d) => delete (d.nps!.schemes[0] as Partial<NonNullable<Fixture["nps"]>["schemes"][number]>).units)],
+  ["an NPS scheme without units", edited("made-up-cdsl", (d) => delete (d.nps!.schemes[0] as Partial<NpsAccount["schemes"][number]>).units)],
 ] satisfies [string, unknown][]) {
   test(`rejects a reply with ${name}`, { timeout: 1000 }, async () => {
     await assert.rejects(replyWith(json), UNREADABLE);
@@ -348,7 +355,7 @@ for (const [name, data, period] of [
   ["an NSDL", { file_type: "NSDL", accounts: [], nps: null }, { from: "01-04-2025", to: "31-04-2025" }],
   ["a CDSL", { file_type: "CDSL", accounts: [], nps: null }, { from: "", to: "31/03/2025" }],
   ["a CDSL", { file_type: "CDSL", accounts: [], nps: null }, { from: "00/03/2025", to: "31/03/2025" }],
-] satisfies [string, Partial<Fixture>, { from: string; to: string }][]) {
+] satisfies [string, Partial<Statement>, { from: string; to: string }][]) {
   test(`rejects ${name} statement with period ${JSON.stringify(period)}`, { timeout: 1000 }, async () => {
     await assert.rejects(reply(empty({ ...data, statement_period: period })), {
       kind: "parse",

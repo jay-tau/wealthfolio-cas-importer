@@ -24,7 +24,7 @@ const outcome = (run: () => void) => {
   }
 };
 const reach = (options: NetConnectOpts) =>
-  new Promise((resolve) => {
+  new Promise<string>((resolve) => {
     const socket = connect(options);
     socket.setTimeout(5000);
     socket.on("connect", () => {
@@ -39,7 +39,7 @@ const reach = (options: NetConnectOpts) =>
   });
 const status = readFileSync("/proc/self/status", "utf8");
 const stat = readFileSync("/proc/self/stat", "utf8").split(") ")[1].split(" ");
-const report = {
+const report: ProbeReport = {
   tcp: await Promise.all(job.tcp.map((target) => reach(target))),
   sockets: await Promise.all(job.sockets.map((path) => reach({ path }))),
   paths: job.paths.map(existsSync),

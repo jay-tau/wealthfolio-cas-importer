@@ -37,6 +37,10 @@ export default defineConfig([
         ignoreVoid: false,
         allowForKnownSafeCalls: [{ from: "package", name: ["test", "describe"], package: "node:test" }],
       }],
+      "no-restricted-syntax": ["error", {
+        selector: "ExpressionStatement > CallExpression[callee.type='MemberExpression'][callee.property.name='test']",
+        message: "Await or return t.test() so the parent observes its Promise.",
+      }],
     },
   },
   {

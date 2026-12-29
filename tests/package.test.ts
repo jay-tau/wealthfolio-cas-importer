@@ -86,6 +86,11 @@ test("lint catches unobserved assertion promises and recommended JavaScript and 
     assert.deepEqual(await lint(file, `${assertion}await assert.rejects(Promise.resolve());`), []);
   }
   assert.deepEqual(await lint("tests/package.test.ts", 'import { test, describe } from "node:test";\ntest("test", () => {});\ndescribe("describe", () => {});'), []);
+  const nested = 'import { test } from "node:test";\n';
+  assert.deepEqual(await lint("tests/package.test.ts", `${nested}test("parent", async (t) => { t.test("child", () => {}); });`), ["no-restricted-syntax"]);
+  assert.deepEqual(await lint("tests/package.test.ts", `${nested}test("parent", async (t) => { void t.test("child", () => {}); });`), ["@typescript-eslint/no-floating-promises"]);
+  assert.deepEqual(await lint("tests/package.test.ts", `${nested}test("parent", async (t) => { await t.test("child", () => {}); });`), []);
+  assert.deepEqual(await lint("tests/package.test.ts", `${nested}test("parent", (t) => { return t.test("child", () => {}); });`), []);
   assert.deepEqual(await lint("tests/browser/harness.ts", "if (true) { void 0; }\ndebugger;"), ["no-constant-condition", "no-debugger"]);
   assert.deepEqual(await lint("src/cas/worker.js", "self.onmessage = () => postMessage({});"), []);
 });
