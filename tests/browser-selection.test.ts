@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import type { ImpactValue } from "axe-core";
 import test from "node:test";
-import { accessibilityFailures, classicColors, contrastAvailable } from "./browser/accessibility.mjs";
-import { browserRuns } from "./browser/selection.mjs";
+import { accessibilityFailures, classicColors, contrastAvailable } from "./browser/accessibility.ts";
+import { browserRuns } from "./browser/selection.ts";
 
 test("browser arguments select only their own checks; no arguments keep the local extras", () => {
   const groups = ["detailed", "holdings"];
@@ -47,8 +48,8 @@ test("CI runs the groups separately and keeps the two required check names", asy
 });
 
 test("only exact Wealthfolio elements are exempt; own and new serious findings fail", () => {
-  const node = (target, html = `<button>${target}</button>`) => ({ target: [target], html, failureSummary: "failure" });
-  const violation = (id, impact, nodes) => ({ id, impact, nodes });
+  const node = (target: string, html = `<button>${target}</button>`) => ({ target: [target], html, failureSummary: "failure" });
+  const violation = (id: string, impact: ImpactValue, nodes: ReturnType<typeof node>[]) => ({ id, impact, nodes });
   const allowed = [{ rule: "button-name", target: 'button[data-slot="button"]', reason: "Wealthfolio renders this button" }];
   const known = node('button[data-slot="button"]');
   const own = node("button#own");
@@ -119,13 +120,15 @@ test("generated browser checks log their seeds before opening a browser", async 
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  const logs = [];
-  t.mock.method(console, "log", (line) => logs.push(line));
-  const { checkImportSequences } = await import("./browser/import-sequences.mjs");
-  const { checkParserFuzz } = await import("./browser/parser-fuzz.mjs");
+  const logs: string[] = [];
+  t.mock.method(console, "log", (line: string) => logs.push(line));
+  const { checkImportSequences } = await import("./browser/import-sequences.ts");
+  const { checkParserFuzz } = await import("./browser/parser-fuzz.ts");
   const stop = new Error("stop before opening a browser");
   const open = () => { throw stop; };
+  // @ts-expect-error No URL is needed: the stub always throws before it is read.
   await assert.rejects(checkImportSequences({ open }), (error) => error === stop);
+  // @ts-expect-error No URL is needed: the stub always throws before it is read.
   await assert.rejects(checkParserFuzz({ open }), (error) => error === stop);
   assert.deepEqual(logs, ["  import sequences: 2 examples, up to 3 steps, seed 42", "  parser fuzz: seed 43, case budget 4"]);
 });

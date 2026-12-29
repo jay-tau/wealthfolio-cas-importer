@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import type { NodeResult, Result, RunOptions } from "axe-core";
+import type { Frame, Page } from "playwright-core";
+import type { CasData } from "../../src/cas/types.ts";
 
-const fixture = async (name) => JSON.parse(await readFile(`tests/fixtures/made-up-sequence-${name}.json`, "utf8"));
+declare global {
+  interface Window {
+    axe: typeof import("axe-core");
+  }
+}
+
+const fixture = async (name: string): Promise<CasData> => JSON.parse(await readFile(`tests/fixtures/made-up-sequence-${name}.json`, "utf8"));
 // ponytail: stubbed statements keep this under 20 s; add a fixture if a new screen diverges.
 export const accessibilityStatements = { detailed: await fixture("detailed"), summary: await fixture("summary") };
 
@@ -28,10 +37,15 @@ export const classicColors = {
 
 // Exact rule and element, never an entire rule or a component's descendants. Reasons belong to
 // Wealthfolio's markup; new nodes or rules still fail even if they use the same component.
-const hostFindings = [];
+type Violation = Pick<Result, "id" | "impact"> & {
+  nodes: Pick<NodeResult, "target" | "html" | "failureSummary">[];
+};
+type HostFinding = { rule: string; target: string; reason: string };
+type Finding = { rule: string; impact: "serious" | "critical"; target: string; html: string; reason?: string };
+const hostFindings: HostFinding[] = [];
 
-export function accessibilityFailures(violations, allowed = hostFindings) {
-  const failures = [], host = [];
+export function accessibilityFailures(violations: Violation[], allowed = hostFindings) {
+  const failures: Finding[] = [], host: Finding[] = [];
   for (const violation of violations) {
     if (violation.impact !== "serious" && violation.impact !== "critical") continue;
     for (const node of violation.nodes) {
@@ -46,27 +60,28 @@ export function accessibilityFailures(violations, allowed = hostFindings) {
   return { failures, host };
 }
 
-export const contrastAvailable = (light, dark, expected = classicColors) => Object.entries(expected).every(([theme, colors]) =>
+type Colors = Record<string, string | undefined>;
+export const contrastAvailable = (light: Colors | undefined, dark: Colors | undefined, expected: Record<string, Colors> = classicColors) => Object.entries(expected).every(([theme, colors]) =>
   Object.entries(colors).every(([role, value]) => (theme === "light" ? light : dark)?.[role] === value));
 
-const settleTheme = (frame, dark) => frame.evaluate(async (dark) => {
+const settleTheme = (frame: Frame, dark: boolean) => frame.evaluate(async (dark) => {
   document.documentElement.classList.toggle("dark", dark);
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
 }, dark);
 
-const colors = async (frame, dark) => {
+const colors = async (frame: Frame, dark: boolean) => {
   await settleTheme(frame, dark);
   return frame.evaluate(() => {
     const probe = document.createElement("span");
     probe.style.visibility = "hidden";
     document.body.append(probe);
-    const color = (element, property) => getComputedStyle(element)[property];
-    const background = (className) => {
+    const color = (element: Element, property: "color" | "backgroundColor") => getComputedStyle(element)[property];
+    const background = (className: string) => {
       probe.className = className;
       return color(probe, "backgroundColor");
     };
-    const values = {};
+    const values: Colors = {};
     try {
       values.background = color(document.body, "backgroundColor");
       values.foreground = color(document.body, "color");
@@ -76,10 +91,10 @@ const colors = async (frame, dark) => {
         values[role] = color(probe, "color");
       }
       values.warningSubtle = background("bg-warning-subtle");
-      values.warningSubtleForeground = color(document.querySelector('[data-slot="alert-title"]'), "color");
-      values.warningAlertBackground = color(document.querySelector('[data-slot="alert"]'), "backgroundColor");
+      values.warningSubtleForeground = color(document.querySelector('[data-slot="alert-title"]')!, "color");
+      values.warningAlertBackground = color(document.querySelector('[data-slot="alert"]')!, "backgroundColor");
       values.inputBackground = background("bg-input-bg");
-      values.inputRenderedBackground = color(document.querySelector("#cas-file"), "backgroundColor");
+      values.inputRenderedBackground = color(document.querySelector("#cas-file")!, "backgroundColor");
       values.buttonOutlineBackground = background("bg-(--button-outline-bg)");
       return values;
     } finally {
@@ -88,16 +103,17 @@ const colors = async (frame, dark) => {
   });
 };
 
-const scan = async (frame, screen, contrast, reported) => {
+type Report = { failures: (Finding & { screen: string; theme: string })[]; host: Map<string, Finding> };
+const scan = async (frame: Frame, screen: string, contrast: boolean, reported: Report) => {
   const start = performance.now();
   for (const dark of [false, true]) {
     if (dark && !contrast) continue;
     const theme = dark ? "dark" : "light";
     await settleTheme(frame, dark);
     const result = await frame.evaluate(async ({ only, contrast }) => {
-      const options = only ? { runOnly: { type: "rule", values: ["color-contrast"] } } : {};
+      const options: RunOptions = only ? { runOnly: { type: "rule", values: ["color-contrast"] } } : {};
       if (!contrast) options.rules = { "color-contrast": { enabled: false } };
-      const result = await window.axe.run(document.querySelector("[data-cas-importer]"), options);
+      const result = await window.axe.run(document.querySelector("[data-cas-importer]")!, options);
       return result.violations;
     }, { only: dark, contrast });
     const { failures, host } = accessibilityFailures(result);
@@ -108,31 +124,31 @@ const scan = async (frame, screen, contrast, reported) => {
   console.log(`  Accessibility: ${screen} ${((performance.now() - start) / 1000).toFixed(1)} s`);
 };
 
-export async function checkAccessibility({ open, url, css }) {
+export async function checkAccessibility({ open, url, css }: { open: () => Promise<Page>; url: string; css: string }) {
   const tab = await open();
   tab.setDefaultTimeout(10_000);
-  const reported = { failures: [], host: new Map() };
+  const reported: Report = { failures: [], host: new Map() };
   const started = performance.now();
   const { default: axe } = await import("axe-core");
-  let frame;
+  let frame!: Frame;
   const settle = async () => {
     await frame.waitForFunction(() => window.host.diagnostics.inflight.size === 0);
-    await frame.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await frame.evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await frame.waitForFunction(() => window.host.diagnostics.inflight.size === 0);
   };
   const start = async () => {
     await tab.goto(url);
     await tab.waitForFunction(() => window.result?.stubbed === true);
     frame = tab.frames()[1];
-    assert.match(await frame.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content"),
+    assert.match((await frame.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content"))!,
       /script-src 'sha256-[^']+' 'wasm-unsafe-eval' blob:/);
-    await tab.evaluate(() => Object.assign(document.querySelector("iframe").style, { width: "1000px", height: "900px" }));
+    await tab.evaluate(() => Object.assign(document.querySelector("iframe")!.style, { width: "1000px", height: "900px" }));
     await frame.evaluate((isin) => {
       window.host.answers[isin] = [
         window.host.make.listing(isin),
         { ...window.host.make.listing("0P0001SMB1"), longName: "Samplefolk Bluechip Fund - Direct Plan - Growth" },
       ];
-    }, accessibilityStatements.detailed.folios[0].schemes[0].isin);
+    }, accessibilityStatements.detailed.folios[0].schemes[0].isin!);
     await frame.getByRole("button", { name: "Read statement", exact: true }).waitFor();
     await frame.getByText("Add Indian mutual fund data (recommended)", { exact: true }).waitFor();
     await settle();
@@ -145,7 +161,7 @@ export async function checkAccessibility({ open, url, css }) {
     await frame.evaluate(axe.source);
     assert.equal(await frame.evaluate(() => window.axe?.version), axe.version, "axe runs in the CSP frame");
   };
-  const read = async (which) => {
+  const read = async (which: keyof typeof accessibilityStatements) => {
     await frame.locator("#cas-file").setInputFiles({ name: `made-up-sequence-${which}.pdf`, mimeType: "application/pdf", buffer: Buffer.from(which) });
     await frame.getByRole("button", { name: "Read statement", exact: true }).click();
     await frame.getByRole("heading", { name: which === "detailed" ? /^Transactions, / : /^Holdings on / }).waitFor();
@@ -153,15 +169,15 @@ export async function checkAccessibility({ open, url, css }) {
     await frame.getByText("Searching…", { exact: true }).waitFor({ state: "detached" });
     await settle();
   };
-  const pick = async (name, option) => {
+  const pick = async (name: string, option: string) => {
     await frame.getByRole("combobox", { name, exact: true }).click();
     await frame.getByRole("option", { name: option, exact: true }).click();
     await settle();
   };
   try {
     await start();
-    const palette = {};
-    for (const [theme, dark] of [["light", false], ["dark", true]]) {
+    const palette: Record<string, Colors> = {};
+    for (const [theme, dark] of [["light", false], ["dark", true]] as const) {
       palette[theme] = await colors(frame, dark);
     }
     await settleTheme(frame, false);

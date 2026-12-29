@@ -1,6 +1,6 @@
 // casparser under Pyodide in Node, with the packaged wheels (run `pnpm runtime` first), the
 // add-on's stub and entry point, on the made-up statements in tests/fixtures/ (make_*.py).
-// tests/browser/sandbox.mjs checks the same in browsers, inside Wealthfolio's sandbox.
+// tests/browser/sandbox.ts checks the same in browsers, inside Wealthfolio's sandbox.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { before, test } from "node:test";

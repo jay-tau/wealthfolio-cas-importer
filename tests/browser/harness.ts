@@ -1,4 +1,4 @@
-// Runs inside the sandboxed iframe that tests/browser/sandbox.mjs builds. The page posts the
+// Runs inside the sandboxed iframe that tests/browser/sandbox.ts builds. The page posts the
 // packaged files as Blobs; this stands in for ctx.assets and drives the real CasParser, then
 // mounts the import page on a fake host: accounts tracking transactions or holdings, some of them
 // hidden or archived, accounts created as Wealthfolio creates them, in-memory storage, secrets and
@@ -9,8 +9,9 @@
 // rules the add-on's writes keep as they land. The parser's Workers can be made to stall or stop.
 // Wealthfolio's own checks are left to the end-to-end run in the pull request. On the stubbed page
 // (#388), the page starts at once, with Workers that answer with parsed statements and never start Pyodide.
-// On the parser fuzz's page (#402), it starts only the parser, for tests/browser/parser-fuzz.mjs's reads.
+// On the parser fuzz's page (#402), it starts only the parser, for tests/browser/parser-fuzz.ts's reads.
 import type {
+  Account,
   ActivityCreate,
   ActivityDetails,
   ActivityImport,
@@ -44,7 +45,7 @@ interface HostAsset {
   kind?: string;
   quoteCcy?: string;
   providerConfig?: unknown;
-  metadata?: unknown;
+  metadata?: Record<string, unknown> & { casStatement?: Record<string, unknown>; bond?: Record<string, unknown> };
   /**
    * The provider it was saved from, such as AMFI for a fund with AMFI selected, even if automatic
    * updates are off: its preferred provider unless `providerConfig` says otherwise. With neither, as
@@ -58,7 +59,17 @@ interface HostAsset {
 
 type WorkerFault = "" | "no-ready" | "no-reply" | "stop" | "fatal";
 
-const account = (id: string, name: string, trackingMode: string) => ({ id, name, currency: "INR", isActive: true, isArchived: false, trackingMode });
+type HostActivity = Omit<ActivityDetails, "createdAt" | "updatedAt" | "accountName" | "accountCurrency" | "needsReview" | "metadata" | "comment">
+  & Pick<ActivityImport, "charges" | "isExternal" | "sourceGroupId" | "symbol"> & {
+    needsReview?: boolean;
+    comment?: string | null;
+    metadata?: Record<string, unknown> & {
+      addons?: { "cas-importer"?: { folio?: string; casparserType?: string; description?: string } };
+    };
+  };
+
+type HostAccount = Pick<Account, "id" | "name" | "currency" | "isActive" | "isArchived" | "provider" | "providerAccountId" | "accountNumber"> & { trackingMode: string };
+const account = (id: string, name: string, trackingMode: string): HostAccount => ({ id, name, currency: "INR", isActive: true, isArchived: false, trackingMode });
 
 const host = {
   // Wealthfolio's accounts. The add-on sees a change on its next read.
@@ -87,7 +98,7 @@ const host = {
   failSetPrefix: "",
   failedSets: [] as { key: string; saves: number }[],
   secrets: new Map<string, string>(),
-  activities: [] as ActivityDetails[],
+  activities: [] as HostActivity[],
   searches: [] as string[],
   // The searches the add-on is still waiting on, which a test that times out prints.
   unansweredSearches: [] as string[],
@@ -212,9 +223,9 @@ const host = {
   // Wealthfolio's timezone setting. Rows the add-on imports are stored at UTC midnight, on their day there too.
   timezone: "Asia/Kolkata",
   failSettings: false,
-  // The part of the browser run under way, which sandbox.mjs names here as each part starts.
+  // The part of the browser run under way, which sandbox.ts names here as each part starts.
   scenario: "",
-  // Writes that broke a rule checked as they land (#389), with the part they landed in. sandbox.mjs
+  // Writes that broke a rule checked as they land (#389), with the part they landed in. sandbox.ts
   // fails the run with them. Kept apart from the host's answers, so its simulated errors still work.
   writeFailures: [] as { scenario: string; rule: string; detail: string }[],
   // What the browser test prints when a step fails (#252), kept apart from the records above: the
@@ -233,7 +244,19 @@ declare global {
   interface Window {
     host: typeof host;
     fuzz?: (pdf: string, password: string) => Promise<FuzzOutcome>;
+    result?: HarnessResult;
   }
+}
+
+interface HarnessResult {
+  data?: Statement;
+  wrongPassword?: string;
+  error?: string;
+  startMs?: number;
+  parseMs?: number;
+  maxFrameGapMs?: number;
+  stubbed?: true;
+  fuzz?: "ready" | "failed";
 }
 window.host = host;
 
@@ -468,23 +491,23 @@ const stored = (row: ActivityImport, i: number) =>
     status: "POSTED",
     fee: row.fee == null ? null : String(row.fee),
     comment: undefined,
-  }) as unknown as ActivityDetails;
+  }) as unknown as HostActivity;
 
 // The rules each activity write keeps (#389), checked as it lands, before a test's next fixture edit
 // can hide it. A broken rule goes to `host.writeFailures`; the write itself goes ahead.
 const broken = (rule: string, detail: string) => void host.writeFailures.push({ scenario: host.scenario, rule, detail });
-const described = (a: ActivityDetails) => `${a.id} (${a.activityType} in ${a.accountId} on ${String(a.date).slice(0, 10)})`;
+const described = (a: HostActivity) => `${a.id} (${a.activityType} in ${a.accountId} on ${String(a.date).slice(0, 10)})`;
 const RECORD_PREFIX = "addon:cas-importer:";
 const BANK_KEY_PREFIX = "cas-importer-bank:";
 // What `indexActivities` in src/cas/plan.ts matches the add-on's imported rows by: account and row ID.
-const recordKey = (a: ActivityDetails) => JSON.stringify([a.accountId, a.sourceRecordId]);
+const recordKey = (a: HostActivity) => JSON.stringify([a.accountId, a.sourceRecordId]);
 
 /**
  * Each row an import saves has a row ID behind the add-on's prefix, saved once per account in the
  * batch; only Import anyway repeats one Wealthfolio has. Rows without the add-on's ID, such as those
  * a test enters by hand, don't count.
  */
-function checkImported(added: (ActivityDetails & { forceImport?: boolean })[]) {
+function checkImported(added: (HostActivity & { forceImport?: boolean })[]) {
   const had = new Set(host.activities.filter((a) => typeof a.sourceRecordId === "string").map(recordKey));
   const batch = new Set<string>();
   for (const a of added) {
@@ -501,8 +524,8 @@ function checkImported(added: (ActivityDetails & { forceImport?: boolean })[]) {
 }
 
 // Check keys among created legs still in activities, even when fixture edits reuse activity IDs.
-const createdLegs = new WeakSet<ActivityDetails>();
-function checkCreated(leg: ActivityDetails) {
+const createdLegs = new WeakSet<HostActivity>();
+function checkCreated(leg: HostActivity) {
   const key = leg.idempotencyKey;
   if (typeof key !== "string" || !key.startsWith(BANK_KEY_PREFIX) || key === BANK_KEY_PREFIX) {
     broken("a cash leg's key names a bank entry", `${described(leg)} has ${JSON.stringify(key)}`);
@@ -744,7 +767,7 @@ const api = {
       };
     },
     // Like Wealthfolio, fields left out are cleared and the pricing mode goes back to market.
-    updateProfile: async (payload: { id: string; name?: string | null; displayCode?: string | null; notes: string; kind?: string; quoteMode?: string; quoteCcy?: string; instrumentExchangeMic?: string | null; providerConfig?: unknown; metadata?: unknown }) => {
+    updateProfile: async (payload: { id: string; name?: string | null; displayCode?: string | null; notes: string; kind?: string; quoteMode?: string; quoteCcy?: string; instrumentExchangeMic?: string | null; providerConfig?: unknown; metadata?: HostAsset["metadata"] }) => {
       if (typeof payload.notes !== "string") throw new Error("missing field `notes`");
       if (host.failProfileIds.includes(payload.id)) throw new Error("Profile unavailable");
       const a = assetOf(payload.id);
@@ -807,7 +830,7 @@ const api = {
       checkImported(added);
       // Like Wealthfolio's import, link a fund's transfer in with the first unused transfer out of the
       // same day, symbol and value in another account, and group them. Cash transfers' links are `linked`.
-      const value = (a: ActivityDetails) => `${a.date}|${a.currency}|${a.assetSymbol}|${Number(a.quantity) * Number(a.unitPrice)}`;
+      const value = (a: HostActivity) => `${a.date}|${a.currency}|${a.assetSymbol}|${Number(a.quantity) * Number(a.unitPrice)}`;
       const outs = added.filter((a) => a.activityType === "TRANSFER_OUT" && a.assetSymbol);
       for (const into of added.filter((a) => a.activityType === "TRANSFER_IN" && a.assetSymbol)) {
         const out = outs.find((o) => !(o as { sourceGroupId?: string }).sourceGroupId && o.accountId !== into.accountId && value(o) === value(into));
@@ -828,7 +851,7 @@ const api = {
         // create receives stored fields directly, without the import bridge's namespace changes.
         sourceRecordId: (activity as ActivityCreate & { sourceRecordId?: string }).sourceRecordId,
         metadata: activity.metadata,
-      } as ActivityDetails;
+      } as HostActivity;
       checkCreated(row);
       host.activities.push(row);
       createdLegs.add(row);
@@ -1118,8 +1141,8 @@ class StubWorker {
 
 /** How the parser fuzz's page read one PDF (#402). */
 type FuzzOutcome =
-  | { outcome: "statement"; data: Statement }
-  | { outcome: "read error"; kind: CasErrorKind }
+  | { outcome: "statement"; data: Statement; kind?: never }
+  | { outcome: "read error"; kind: CasErrorKind; data?: never }
   | { outcome: "runtime"; message: string }
   | { outcome: "unchecked statement" }
   | { outcome: "thrown"; detail: string };
@@ -1128,7 +1151,7 @@ const readErrors: CasErrorKind[] = ["parse", "unsupported", "password"];
 // The parser fuzz's page (#402): one parser with the real Worker and Pyodide, read through the
 // unwrapped `CasParser.parse`. `window.fuzz` reads a base64 PDF after Python starts.
 const startFuzz = async (assets: AddonAssets) => {
-  let result;
+  let result: HarnessResult;
   try {
     const parser = new CasParser(assets);
     // Private, but this check times Python's start apart from the reads.
@@ -1176,7 +1199,7 @@ async function onMessage({ data }: MessageEvent) {
     await startFuzz(assets);
     return;
   }
-  const result: Record<string, unknown> = {};
+  const result: HarnessResult = {};
   let maxGap = 0;
   let last = performance.now();
   const timer = setInterval(() => {
@@ -1203,7 +1226,7 @@ async function onMessage({ data }: MessageEvent) {
   result.maxFrameGapMs = Math.round(maxGap);
   parser.dispose();
   mount(assets);
-  // Only to the test's own pages, all at sandbox.test in sandbox.mjs.
+  // Only to the test's own pages, all at sandbox.test in sandbox.ts.
   parent.postMessage({ result }, "http://sandbox.test");
 }
 window.addEventListener("message", (event) => {

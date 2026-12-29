@@ -2,8 +2,8 @@
 // A holdings save that uses the statement's price must keep the listing that detailed imports use
 // (#183), and what a holdings save leaves when its import history fails must be saved by its retry.
 //
-// tests/browser/sandbox.mjs runs this in Chromium, after its other checks there, or on its own with
-// `node tests/browser/sandbox.mjs sequences`. Each example starts the harness's stubbed page afresh: a
+// tests/browser/sandbox.ts runs this in Chromium, after its other checks there, or on its own with
+// `node tests/browser/sandbox.ts sequences`. Each example starts the harness's stubbed page afresh: a
 // new fake host, whose Workers answer with the parsed statements below in place of Pyodide, so no
 // Python starts. The made-up statements have one fund with the same ISIN: a detailed statement that
 // buys it once, and a summary statement that prices it on a later date. Each rule reads one of them,
@@ -18,9 +18,11 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { investorKey, readImported } from "../../src/lib/choices.ts";
+import type { Frame, Locator, Page } from "playwright-core";
+import type { CasData } from "../../src/cas/types.ts";
+import { type ChosenFund, investorKey, readImported } from "../../src/lib/choices.ts";
 
-const fixture = async (name) => JSON.parse(await readFile(`tests/fixtures/${name}.json`, "utf8"));
+const fixture = async (name: string): Promise<CasData> => JSON.parse(await readFile(`tests/fixtures/${name}.json`, "utf8"));
 const detailed = await fixture("made-up-sequence-detailed");
 const summary = await fixture("made-up-sequence-summary");
 /** The parsed statements, by the text of the "PDF" that stands for each, for the harness's stubbed page. */
@@ -28,7 +30,7 @@ export const sequenceStatements = { detailed, summary };
 
 const [detailedScheme] = detailed.folios[0].schemes;
 const [summaryScheme] = summary.folios[0].schemes;
-const isin = detailedScheme.isin;
+const isin = detailedScheme.isin!;
 assert.equal(summaryScheme.isin, isin, "both statements print the fund's ISIN");
 const summaryPrice = Number(summaryScheme.valuation.nav);
 const summaryUnitCost = Number(summaryScheme.valuation.cost) / Number(summaryScheme.close);
@@ -50,10 +52,10 @@ const [summaryFolio] = summary.folios;
 const folio = { id: `folio|${summaryFolio.folio.replace(/\s/g, "")}|amc:${summaryFolio.amc}` };
 const holdingsInvestor = summary.investor_info.email;
 
-const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 // As src/lib/choices.ts keys them: the folio's import history in the account, and the account's index of them.
-const historyKey = (source, accountId) => `holdings-imported:${sha256(`cas-importer holdings imported ${source.id}|${accountId}`)}`;
-const indexKey = (accountId) => `holdings-sources:${sha256(`cas-importer holdings sources ${accountId}`)}`;
+const historyKey = (source: { id: string }, accountId: string) => `holdings-imported:${sha256(`cas-importer holdings imported ${source.id}|${accountId}`)}`;
+const indexKey = (accountId: string) => `holdings-sources:${sha256(`cas-importer holdings sources ${accountId}`)}`;
 
 // The rows the detailed statement's import stores: the purchase of the listing, its stamp duty in its
 // tax, and the cash it took, paid in from outside Wealthfolio as no bank account is chosen.
@@ -66,18 +68,18 @@ const expectedActivities = [
   },
   { accountId: transactionsAccount.id, activityType: "DEPOSIT", date: `${purchase.date}T00:00:00+00:00`, assetId: "", amount: "10000", fee: null, currency: "INR" },
 ];
-const projected = (a) => Object.fromEntries(
-  ["accountId", "activityType", "date", "assetId", "symbol", "exchangeMic", "quantity", "unitPrice", "amount", "fee", "tax", "currency", "charges"]
+const projected = (a: Partial<Record<"accountId" | "activityType" | "date" | "assetId" | "symbol" | "exchangeMic" | "quantity" | "unitPrice" | "amount" | "fee" | "tax" | "currency" | "charges", unknown>>) => Object.fromEntries(
+  (["accountId", "activityType", "date", "assetId", "symbol", "exchangeMic", "quantity", "unitPrice", "amount", "fee", "tax", "currency", "charges"] as const)
     .filter((key) => a[key] !== undefined && a[key] !== "").map((key) => [key, a[key]]),
 );
-const sameUnits = (a, b) => Number(a) === Number(b);
+const sameUnits = (a: string | number, b: string) => Number(a) === Number(b);
 
 
 // Playwright gives reads such as `evaluate` and `count` no time limit, so a stalled renderer would hang
 // the run without a report (#246). These fail after the same 30 s as the tab's waits.
-const bounded = (promise) => {
-  let timer;
-  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("no answer within 30 s")), 30_000); });
+const bounded = <T>(promise: Promise<T>) => {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("no answer within 30 s")), 30_000); });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 };
 
@@ -85,25 +87,26 @@ const bounded = (promise) => {
  * Checks sequences of detailed and holdings imports. `open` opens a tab that serves the stubbed page at
  * `url`. Returns whether every example passed.
  */
-export async function checkImportSequences({ open, url }) {
+export async function checkImportSequences({ open, url }: { open: () => Promise<Page>; url: string }) {
   const examples = Number(process.env.SEQUENCE_EXAMPLES ?? 15);
   const stepCount = Number(process.env.SEQUENCE_STEPS ?? 6);
   const { seed, derandomize } = hegel.resolveSettings();
   console.log(`  import sequences: ${examples} examples, up to ${stepCount} steps, seed ${seed ?? (derandomize ? "derived from the test's identity" : "random")}`);
   const tab = await open();
   tab.setDefaultTimeout(30_000);
-  let frame;
-  const attempted = [];
-  const runtimeRequests = [];
-  const workers = [];
+  let frame: Frame | undefined;
+  const attempted: string[] = [];
+  const runtimeRequests: string[] = [];
+  const workers: string[] = [];
   tab.on("request", (request) => {
     if (new URL(request.url()).pathname.startsWith("/assets/runtime/")) runtimeRequests.push(request.url());
   });
   tab.on("worker", (worker) => workers.push(worker.url()));
-  const hosted = (fn, arg) => bounded(frame.evaluate(fn, arg));
+  const hosted = <R, Arg = undefined>(fn: Parameters<typeof tab.evaluate<R, Arg>>[0], arg?: Arg) =>
+    bounded(frame!.evaluate(fn, arg!));
   // The add-on's writes to the portfolio since `from`, the length of `host.writes` before them.
   const written = () => hosted(() => window.host.writes.length);
-  const writesSince = (from) => hosted((from) => window.host.writes.slice(from), from);
+  const writesSince = (from: number) => hosted((from) => window.host.writes.slice(from), from);
 
   // A fresh fake host on a fresh page, the import page's file form showing.
   const start = async () => {
@@ -115,7 +118,7 @@ export async function checkImportSequences({ open, url }) {
     await tab.waitForFunction(() => window.result?.stubbed === true);
     frame = tab.frames()[1];
     await bounded(tab.evaluate(() => {
-      Object.assign(document.querySelector("iframe").style, { width: "1000px", height: "900px" });
+      Object.assign(document.querySelector("iframe")!.style, { width: "1000px", height: "900px" });
     }));
     await hosted(([code, name, isin, statementAsset]) => {
       const host = window.host;
@@ -124,19 +127,19 @@ export async function checkImportSequences({ open, url }) {
       host.answers[code] = [{ ...host.make.listing(code), providerId: "YAHOO", longName: name, shortName: name }];
       host.assetIds[isin] = statementAsset;
     }, [code, listingName, isin, statementAsset]);
-    await frame.getByRole("button", { name: "Read statement", exact: true }).waitFor();
+    await frame!.getByRole("button", { name: "Read statement", exact: true }).waitFor();
   };
   // Waits until every host call the add-on made has been answered, and React has rendered after.
   const settled = async () => {
-    await frame.waitForFunction(() => window.host.diagnostics.inflight.size === 0);
-    await hosted(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await frame.waitForFunction(() => window.host.diagnostics.inflight.size === 0);
+    await frame!.waitForFunction(() => window.host.diagnostics.inflight.size === 0);
+    await hosted(() => new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await frame!.waitForFunction(() => window.host.diagnostics.inflight.size === 0);
   };
-  const anotherFile = () => frame.getByRole("button", { name: "Use another file", exact: true });
+  const anotherFile = () => frame!.getByRole("button", { name: "Use another file", exact: true });
   // Leaves a review or its result for the file form.
   const leave = async () => {
     await anotherFile().click();
-    const confirmation = frame.getByRole("button", { name: /^(Discard|Leave) and choose another file$/ });
+    const confirmation = frame!.getByRole("button", { name: /^(Discard|Leave) and choose another file$/ });
     if (await bounded(confirmation.count())) {
       assert.equal(await confirmation.innerText(), "Discard and choose another file", "the import is finished");
       await confirmation.click();
@@ -144,39 +147,40 @@ export async function checkImportSequences({ open, url }) {
     await anotherFile().waitFor({ state: "detached" });
     await settled();
   };
-  const read = async (which) => {
-    await frame.locator("#cas-file").setInputFiles({ name: `made-up-sequence-${which}.pdf`, mimeType: "application/pdf", buffer: Buffer.from(which) });
-    await frame.getByRole("button", { name: "Read statement", exact: true }).click();
-    await frame.getByRole("heading", { name: which === "detailed" ? /^Transactions, / : /^Holdings on / }).waitFor();
-    await frame.getByText(/^(Searching…|Looking up \d+ (funds?|holdings?)…)$/).first().waitFor({ state: "detached" });
+  const read = async (which: keyof typeof sequenceStatements) => {
+    await frame!.locator("#cas-file").setInputFiles({ name: `made-up-sequence-${which}.pdf`, mimeType: "application/pdf", buffer: Buffer.from(which) });
+    await frame!.getByRole("button", { name: "Read statement", exact: true }).click();
+    await frame!.getByRole("heading", { name: which === "detailed" ? /^Transactions, / : /^Holdings on / }).waitFor();
+    await frame!.getByText(/^(Searching…|Looking up \d+ (funds?|holdings?)…)$/).first().waitFor({ state: "detached" });
     await settled();
   };
-  const pick = async (select, option) => {
+  const pick = async (select: Locator, option: string) => {
     await select.click();
-    await frame.getByRole("option", { name: option, exact: true }).click();
+    await frame!.getByRole("option", { name: option, exact: true }).click();
     await settled();
   };
-  const statementPrice = (scope) => scope.getByRole("button", { name: /^(None of these: use|Use) the price on the statement for / });
+  const statementPrice = (scope: Locator) => scope.getByRole("button", { name: /^(None of these: use|Use) the price on the statement for / });
 
+  type Model = { detailed: boolean; holdings: boolean };
   // Rules. Each takes the model of what was saved, and does one import from the file form.
   const steps = {
     /** Reads the detailed statement, confirms the listing by its code, and imports into the account with no bank account. */
-    async importDetailed(model) {
+    async importDetailed(model: Model) {
       await read("detailed");
-      const card = frame.getByRole("region", { name: "Which fund is this?", exact: true });
+      const card = frame!.getByRole("region", { name: "Which fund is this?", exact: true });
       await card.getByRole("textbox", { name: /^Search by fund code for / }).fill(code);
       await card.getByRole("button", { name: /^Search for / }).click();
       await card.getByRole("button", { name: `Use this fund: ${listingName}, for ${detailedScheme.scheme}`, exact: true }).click();
       await card.waitFor({ state: "detached" });
-      await pick(frame.getByRole("combobox", { name: `${investor}'s funds`, exact: true }), `${transactionsAccount.name} (INR)`);
-      await pick(frame.getByRole("combobox", { name: `Bank account for purchases and payouts (optional): ${investor}'s funds`, exact: true }), "None: don't add bank transfers");
-      const row = frame.getByRole("row").filter({ has: frame.getByRole("button", { name: `Change: ${listingName}`, exact: true }) });
+      await pick(frame!.getByRole("combobox", { name: `${investor}'s funds`, exact: true }), `${transactionsAccount.name} (INR)`);
+      await pick(frame!.getByRole("combobox", { name: `Bank account for purchases and payouts (optional): ${investor}'s funds`, exact: true }), "None: don't add bank transfers");
+      const row = frame!.getByRole("row").filter({ has: frame!.getByRole("button", { name: `Change: ${listingName}`, exact: true }) });
       await row.getByText(/^Prices from Yahoo Finance · chosen by you · Change$/).waitFor();
       // A row gives the statement's name too only when its listing's name, as the review shows it, differs.
       await row.getByText(`On your statement: ${detailedScheme.scheme}`, { exact: true }).waitFor();
-      await frame.getByRole("button", { name: "Import 1 transaction", exact: true }).click();
-      await frame.locator("[id$='-result-title']").getByText("1 transaction imported", { exact: true }).waitFor();
-      await frame.getByText("Checked in Wealthfolio: units match the statement for the fund.").waitFor();
+      await frame!.getByRole("button", { name: "Import 1 transaction", exact: true }).click();
+      await frame!.locator("[id$='-result-title']").getByText("1 transaction imported", { exact: true }).waitFor();
+      await frame!.getByText("Checked in Wealthfolio: units match the statement for the fund.").waitFor();
       await settled();
       await leave();
       model.detailed = true;
@@ -187,32 +191,32 @@ export async function checkImportSequences({ open, url }) {
      * With `historyFault`, storage refuses the first write of its import history after the snapshot is
      * saved: the result says so, and Try again saves it.
      */
-    async saveHoldings(model, historyFault) {
+    async saveHoldings(model: Model, historyFault?: boolean) {
       await read("summary");
-      await pick(frame.getByRole("combobox", { name: `${investor}'s holdings`, exact: true }), `${holdingsAccount.name} (INR)`);
-      const question = frame.getByRole("region", { name: "Which fund is this?", exact: true });
+      await pick(frame!.getByRole("combobox", { name: `${investor}'s holdings`, exact: true }), `${holdingsAccount.name} (INR)`);
+      const question = frame!.getByRole("region", { name: "Which fund is this?", exact: true });
       if (model.detailed) {
         // The listing confirmed for detailed imports, which the transactions account already holds:
         // saved here too, and then changed to the statement's price, a distinct asset.
         assert.equal(await bounded(question.count()), 0, "the detailed import's listing is chosen before");
-        await frame.getByRole("button", { name: "Show it", exact: true }).click();
-        await frame.getByRole("button", { name: `Save in both accounts: ${listingName}`, exact: true }).click();
+        await frame!.getByRole("button", { name: "Show it", exact: true }).click();
+        await frame!.getByRole("button", { name: `Save in both accounts: ${listingName}`, exact: true }).click();
         await settled();
-        await frame.getByRole("button", { name: `Change: ${listingName}`, exact: true }).click();
-        await statementPrice(frame.getByRole("row")).click();
+        await frame!.getByRole("button", { name: `Change: ${listingName}`, exact: true }).click();
+        await statementPrice(frame!.getByRole("row")).click();
       } else {
         await statementPrice(question).click();
         await question.waitFor({ state: "detached" });
       }
       await settled();
-      const row = frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: Samplefolk Bluechip Fund$/ }) });
+      const row = frame!.getByRole("row").filter({ has: frame!.getByRole("button", { name: /^Change: Samplefolk Bluechip Fund$/ }) });
       await row.getByText(/^Prices from the statement · chosen by you · Change$/).waitFor();
       if (historyFault) await hosted(() => { window.host.failSetPrefix = "holdings-imported:"; });
-      await frame.getByRole("button", { name: "Save holdings", exact: true }).click();
-      await frame.getByText(`Saved 1 holding in ${holdingsAccount.name} on 30 Jun.`, { exact: true }).waitFor();
+      await frame!.getByRole("button", { name: "Save holdings", exact: true }).click();
+      await frame!.getByText(`Saved 1 holding in ${holdingsAccount.name} on 30 Jun.`, { exact: true }).waitFor();
       await settled();
       if (historyFault) {
-        const retry = frame.getByRole("button", { name: "Try again: save the import history", exact: true });
+        const retry = frame!.getByRole("button", { name: "Try again: save the import history", exact: true });
         await retry.waitFor();
         const host = await hostState();
         assert.equal(host.failedSets.length, 1, "one history write was refused");
@@ -223,7 +227,7 @@ export async function checkImportSequences({ open, url }) {
         await hosted(() => { window.host.failSetPrefix = ""; });
         const before = await written();
         await retry.click();
-        await frame.getByText("The import history was saved.", { exact: true }).first().waitFor();
+        await frame!.getByText("The import history was saved.", { exact: true }).first().waitFor();
         await settled();
         // `host.writes` leaves out the add-on's storage, where the import history goes.
         assert.deepEqual(await writesSince(before), [], "Try again saves only the import history: no snapshot, quote or profile");
@@ -237,13 +241,13 @@ export async function checkImportSequences({ open, url }) {
     async rereadDetailed() {
       const before = { writes: await written(), activities: (await hostState()).activities };
       await read("detailed");
-      assert.equal((await frame.getByRole("combobox", { name: `${investor}'s funds`, exact: true }).innerText()).trim(), `${transactionsAccount.name} (INR)`);
-      await frame.getByRole("heading", { name: "Ready to import (0)", exact: true }).waitFor();
-      const lines = await bounded(frame.getByText(/^Nothing new for /).allTextContents());
+      assert.equal((await frame!.getByRole("combobox", { name: `${investor}'s funds`, exact: true }).innerText()).trim(), `${transactionsAccount.name} (INR)`);
+      await frame!.getByRole("heading", { name: "Ready to import (0)", exact: true }).waitFor();
+      const lines = await bounded(frame!.getByText(/^Nothing new for /).allTextContents());
       const nothingNew = lines.map((text) => text.replace(/\s+/g, " ").replace(/\s*Change$/, ""));
       assert.deepEqual(nothingNew, [`Nothing new for ${listingName}.`]);
-      await frame.getByRole("button", { name: "Finish", exact: true }).click();
-      await frame.getByText("Finished: nothing from made-up-sequence-detailed.pdf was imported.", { exact: true }).waitFor();
+      await frame!.getByRole("button", { name: "Finish", exact: true }).click();
+      await frame!.getByText("Finished: nothing from made-up-sequence-detailed.pdf was imported.", { exact: true }).waitFor();
       await settled();
       assert.deepEqual(await writesSince(before.writes), [], "the reread and Finish write nothing to the portfolio, no import included");
       assert.deepEqual((await hostState()).activities, before.activities, "the reread leaves the activities as they were");
@@ -253,7 +257,7 @@ export async function checkImportSequences({ open, url }) {
     async rereadSummary() {
       const before = await written();
       await read("summary");
-      const row = frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: Samplefolk Bluechip Fund$/ }) });
+      const row = frame!.getByRole("row").filter({ has: frame!.getByRole("button", { name: /^Change: Samplefolk Bluechip Fund$/ }) });
       await row.getByText(/^Prices from the statement · chosen before · Change$/).waitFor();
       await leave();
       assert.deepEqual(await writesSince(before), [], "the reread and leaving write nothing to the portfolio, no snapshot included");
@@ -276,7 +280,8 @@ export async function checkImportSequences({ open, url }) {
 
   // The snapshot in the holdings account on the summary's date: the summary's units of the
   // statement-priced asset, with the summary's cost and price and the ISIN in its profile.
-  const checkSnapshot = (host) => {
+  type HostState = Awaited<ReturnType<typeof hostState>>;
+  const checkSnapshot = (host: HostState) => {
     assert.deepEqual(Object.keys(host.snapshots), [holdingsAccount.id], "only the holdings account has a snapshot");
     assert.deepEqual(Object.keys(host.snapshots[holdingsAccount.id]), [snapshotDate], "on the summary's date");
     const asset = host.assets[statementAsset];
@@ -301,8 +306,9 @@ export async function checkImportSequences({ open, url }) {
 
   // The folio's import history in the holdings account on the snapshot's date, read as the add-on
   // reads it, and the account's index of it under the investor: both there once `saved`, else neither.
-  const checkHistory = async (host, saved) => {
-    const storage = { get: async (key) => host.storage[key] ?? null };
+  const checkHistory = async (host: HostState, saved: boolean) => {
+    const storage = { get: async (key: string) => host.storage[key] ?? null };
+    // @ts-expect-error This read uses a read-only storage stub and a folio with only its ID.
     const { remembered, ids } = await readImported(storage, folio, holdingsAccount.id, snapshotDate);
     const key = historyKey(folio, holdingsAccount.id);
     const index = host.storage[indexKey(holdingsAccount.id)];
@@ -322,7 +328,7 @@ export async function checkImportSequences({ open, url }) {
   };
 
   // What the host must have after each step, from what the model says was saved.
-  const checkHost = async (model) => {
+  const checkHost = async (model: Model) => {
     const host = await hostState();
     assert.deepEqual(runtimeRequests, [], "no packaged parser files were requested");
     assert.deepEqual(workers, [], "no browser Worker started");
@@ -342,9 +348,9 @@ export async function checkImportSequences({ open, url }) {
       await checkHistory(host, true);
     }
     // The fund's choice: the listing for detailed imports, beside the statement-priced asset for holdings imports.
-    const choice = host.storage[`isin:${isin}`] && JSON.parse(host.storage[`isin:${isin}`]);
+    const choice: ChosenFund & { transactions?: ChosenFund } = host.storage[`isin:${isin}`] && JSON.parse(host.storage[`isin:${isin}`]);
     const listing = { symbol: code, exchangeMic: "XBOM", name: listingName };
-    const fields = (fund) => fund && { symbol: fund.symbol, exchangeMic: fund.exchangeMic, name: fund.name, statementPrices: fund.statementPrices };
+    const fields = (fund: Pick<ChosenFund, "symbol" | "exchangeMic" | "name" | "statementPrices"> | undefined) => fund && { symbol: fund.symbol, exchangeMic: fund.exchangeMic, name: fund.name, statementPrices: fund.statementPrices };
     if (model.holdings) {
       assert.deepEqual(fields(choice), { symbol: isin, exchangeMic: undefined, name: summaryScheme.scheme, statementPrices: true });
       assert.deepEqual(fields(choice.transactions), model.detailed ? fields(listing) : undefined, "the detailed import's listing is kept beside it");
@@ -353,11 +359,12 @@ export async function checkImportSequences({ open, url }) {
     }
   };
 
-  const runStep = (rule, model, ...args) => {
+  type Step = [rule: keyof typeof steps, historyFault?: boolean];
+  const runStep = (rule: Step[0], model: Model, ...args: [historyFault?: boolean]) => {
     attempted.push(`${rule}(${args.join(", ")})`);
     return steps[rule](model, ...args);
   };
-  const machine = {
+  const machine: hegel.stateful.StateMachine<Model> = {
     rules: {
       importDetailed: async (tc, model) => {
         tc.assume(!model.detailed);
@@ -390,12 +397,12 @@ export async function checkImportSequences({ open, url }) {
         text: document.body.innerText.replace(/\s+/g, " ").slice(0, 1500),
       })), null, 1);
     } catch (error) {
-      return `unavailable: ${error.message.split("\n")[0]}`;
+      return `unavailable: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`;
     }
   };
 
   let passed = true;
-  const body = async (tc) => {
+  const body = async (tc: hegel.TestCase) => {
     try {
       await start();
       await hegel.stateful.runAsync(tc, machine, { detailed: false, holdings: false }, { stepCount });
@@ -413,7 +420,7 @@ export async function checkImportSequences({ open, url }) {
     else await hegel.testAsync(body, settings);
   } catch (error) {
     passed = false;
-    console.log(`  FAILED: import sequences ${error.stack}`);
+    console.log(`  FAILED: import sequences ${error instanceof Error ? error.stack : undefined}`);
   }
   if (replay) {
     await tab.close();
@@ -422,7 +429,7 @@ export async function checkImportSequences({ open, url }) {
 
   // Short fixed sequences of the same steps, for what the examples may miss: both orders of the two
   // saves, each followed by both rereads, a holdings save without the fault, and one with it.
-  const fixed = {
+  const fixed: Record<string, Step[]> = {
     "detailed, then holdings": [["importDetailed"], ["saveHoldings", false], ["rereadSummary"], ["rereadDetailed"]],
     "holdings with a history failure, then detailed": [["saveHoldings", true], ["importDetailed"], ["rereadSummary"], ["rereadDetailed"]],
   };
@@ -437,7 +444,7 @@ export async function checkImportSequences({ open, url }) {
       }
     } catch (error) {
       passed = false;
-      console.log(`  FAILED: import sequence "${name}" at ${attempted.join(" → ") || "start"}: ${error.stack}`);
+      console.log(`  FAILED: import sequence "${name}" at ${attempted.join(" → ") || "start"}: ${error instanceof Error ? error.stack : undefined}`);
       console.log("  Host and page:", await diagnostics());
     }
   }

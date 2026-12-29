@@ -59,7 +59,7 @@ const ADDON = {
   "assets/runtime/a.json": "{}",
   "assets/runtime/C.txt": "C",
   "node_modules/axe-core/axe.min.js": "development only",
-  "tests/browser/accessibility.mjs": "development only",
+  "tests/browser/accessibility.ts": "development only",
   "README.md": await readFile("README.md"),
   LICENSE: await readFile("LICENSE"),
   "THIRD_PARTY_NOTICES.md": await readFile("THIRD_PARTY_NOTICES.md"),

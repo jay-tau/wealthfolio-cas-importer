@@ -1,6 +1,6 @@
 const groups = ["detailed", "holdings"];
 
-export const browserRuns = (args) => (args.length ? args : ["chromium", "firefox"]).map((arg) => {
+export const browserRuns = (args: string[]) => (args.length ? args : ["chromium", "firefox"]).map((arg) => {
   if (arg === "sequences" || arg === "fuzz") return { name: arg, groups: [], checks: [arg] };
   const [name, group, extra] = arg.split(":");
   if (name === "webkit" && group === "a11y" && extra === undefined) return { name, groups: [], checks: ["a11y"] };

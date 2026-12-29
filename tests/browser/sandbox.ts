@@ -11,20 +11,31 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import tailwindcss from "@tailwindcss/vite";
-import { chromium, firefox, webkit } from "playwright-core";
+import { chromium, firefox, webkit, type Browser, type BrowserType, type ElementHandle, type Frame, type Locator, type Page } from "playwright-core";
 import { build } from "vite";
-import { browserRuns } from "./selection.mjs";
+import type { CasData, DepositoryData } from "../../src/cas/types.ts";
+import { browserRuns } from "./selection.ts";
+
+type Host = Window["host"];
+type HostAccount = Host["accounts"][number];
+type HostActivity = Host["activities"][number];
+declare global {
+  interface Window {
+    inputLog?: string[];
+    releasePasswordRead?: () => void;
+  }
+}
 
 const browsers = browserRuns(process.argv.slice(2));
 
 // From wealthfolio/wealthfolio apps/frontend/addon-sandbox.html (v3.11.0), with the hash of
 // Wealthfolio's bootstrap script replaced by the hash of this harness.
-const csp = (hash) =>
+const csp = (hash: string) =>
   `default-src 'none'; script-src 'sha256-${hash}' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' blob:; ` +
   "img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; object-src 'none'; " +
   "base-uri 'none'; form-action 'none'";
 
-const [bundle] = await build({
+const bundles = await build({
   configFile: false,
   logLevel: "silent",
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
@@ -34,7 +45,11 @@ const [bundle] = await build({
     lib: { entry: "tests/browser/harness.ts", formats: ["iife"], name: "harness" },
   },
 });
-const script = bundle.output[0].code.replace(/<\/script/gi, "<\\/script");
+assert.ok(Array.isArray(bundles), "Expected an array of harness bundles");
+const [bundle] = bundles;
+const [chunk] = bundle.output;
+assert.ok(chunk.type === "chunk", "Expected a JavaScript harness chunk");
+const script = chunk.code.replace(/<\/script/gi, "<\\/script");
 const hash = createHash("sha256").update(script).digest("base64");
 // The frame gets none of Wealthfolio's CSS but Tailwind's sr-only rule for status regions, as Wealthfolio
 // has it. Without it, the Review screen's status paragraph takes up a line above the controls, and
@@ -42,18 +57,22 @@ const hash = createHash("sha256").update(script).digest("base64");
 // its release, so the click missed (#252). Other sr-only spans stay inline: positioned, they would be blocks,
 // and Playwright would put a space before them in accessible names.
 const statusCss = "[role=status].sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border-width:0}";
-const srcdoc = (head) => `<!doctype html>${head}<style>${statusCss}</style><script>${script}</script>`;
-const { output } = await build({
+const srcdoc = (head: string) => `<!doctype html>${head}<style>${statusCss}</style><script>${script}</script>`;
+const cssBuild = await build({
   configFile: false,
   logLevel: "silent",
   plugins: [tailwindcss()],
   build: { write: false, rollupOptions: { input: "tests/browser/wealthfolio.css" } },
 });
-const wealthfolioCss = output.find((file) => file.fileName.endsWith(".css")).source;
+assert.ok("output" in cssBuild, "Expected a single CSS build output");
+const { output } = cssBuild;
+const cssAsset = output.find((file) => file.fileName.endsWith(".css"));
+assert.ok(cssAsset?.type === "asset" && typeof cssAsset.source === "string", "Expected a CSS text asset");
+const wealthfolioCss = cssAsset.source;
 
-const paths = [];
+const paths: string[] = [];
 if (browsers.some(({ name, groups }) => name === "fuzz" || groups.length)) {
-  const runtime = JSON.parse(await readFile("assets/runtime/files.json", "utf8"));
+  const runtime: { files: string[]; wasmParts: string[]; wheels: string[] } = JSON.parse(await readFile("assets/runtime/files.json", "utf8"));
   paths.push(...["files.json", ...runtime.files, ...runtime.wasmParts, ...runtime.wheels].map((name) => `assets/runtime/${name}`));
 }
 // The meta charset matters: Playwright's WebKit reads a routed page as windows-1252 despite the
@@ -62,7 +81,7 @@ if (browsers.some(({ name, groups }) => name === "fuzz" || groups.length)) {
 // With `stubbed`, parsed statements by the text of the "PDF" that stands for each, the page sends
 // those instead, for the harness's stubbed page (#388). With `fuzz`, it sends the packaged files
 // alone, for the parser fuzz's page (#402).
-const page = (doc, stubbed, fuzz) => `<!doctype html><meta charset="utf-8"><iframe sandbox="allow-scripts"></iframe><script>
+const page = (doc: string, stubbed?: Record<string, CasData> | null, fuzz?: boolean) => `<!doctype html><meta charset="utf-8"><iframe sandbox="allow-scripts"></iframe><script>
 const paths = ${JSON.stringify(paths)};
 const stubbed = ${JSON.stringify(stubbed ?? null).replace(/<\//g, "<\\/")};
 const fuzz = ${Boolean(fuzz)};
@@ -82,7 +101,7 @@ addEventListener("message", async ({ data }) => {
 });
 frame.srcdoc = ${JSON.stringify(doc).replace(/<\//g, "<\\/")};
 </script>`;
-const pages = {
+const pages: Record<string, string> = {
   "": page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`)),
   "no-csp": page(srcdoc("")),
 };
@@ -96,31 +115,34 @@ const pages = {
 // Rendering the add-on again keeps the document and the log.
 const watchInput = () => {
   if (window === window.top || window.inputLog) return;
-  const log = (window.inputLog = []);
-  const push = (line) => {
+  const log: string[] = (window.inputLog = []);
+  const push = (line: string) => {
     log.push(`${performance.now().toFixed(0)} ${line}`);
     if (log.length > 200) log.shift();
   };
-  const name = (t) => (t && t.nodeType === 1 ? `${t.tagName}${t.id ? "#" + t.id : ""}[${(t.getAttribute("aria-label") || t.textContent || "").trim().slice(0, 50)}]` : String(t));
-  const at = (e) => (e.clientY === undefined ? "" : ` at ${Math.round(e.clientX)},${Math.round(e.clientY)}`);
+  // The recorder also sees document and non-element targets, whose element fields are absent.
+  type InputTarget = Element & { disabled?: boolean };
+  const name = (t: InputTarget | null) => (t && t.nodeType === 1 ? `${t.tagName}${t.id ? "#" + t.id : ""}[${(t.getAttribute("aria-label") || t.textContent || "").trim().slice(0, 50)}]` : String(t));
+  const at = (e: Event & Partial<Pick<MouseEvent, "clientX" | "clientY">>) => (e.clientY === undefined ? "" : ` at ${Math.round(e.clientX!)},${Math.round(e.clientY)}`);
   const layout = () => `scrollY=${Math.round(scrollY)} height=${document.documentElement.scrollHeight}`;
   for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "keydown", "focusin"]) {
     document.addEventListener(type, (e) => {
       const geometry = type === "pointerdown" || type === "pointerup" ? ` ${layout()}` : "";
-      push(`${type} ${name(e.target)}${e.target?.disabled ? " (disabled)" : ""}${at(e)}${geometry}`);
+      push(`${type} ${name(e.target as InputTarget | null)}${(e.target as InputTarget | null)?.disabled ? " (disabled)" : ""}${at(e)}${geometry}`);
     }, true);
   }
   // Capture element scroll events, which don't bubble.
-  document.addEventListener("scroll", (e) => push(`scroll ${e.target === document ? "document" : name(e.target)} ${layout()}`), { capture: true, passive: true });
+  document.addEventListener("scroll", (e) => push(`scroll ${e.target === document ? "document" : name(e.target as InputTarget | null)} ${layout()}`), { capture: true, passive: true });
   new MutationObserver((records) => {
-    const statuses = new Set();
+    const statuses = new Set<Element>();
     for (const r of records) {
       if (r.type === "attributes") {
-        if (r.target.tagName === "BUTTON") push(`attr ${r.attributeName}=${r.target.getAttribute(r.attributeName)} ${name(r.target)}`);
+        // Attribute records only target elements.
+        if ((r.target as Element).tagName === "BUTTON") push(`attr ${r.attributeName}=${(r.target as Element).getAttribute(r.attributeName!)} ${name(r.target as Element)}`);
         continue;
       }
       // The add-on renders status text as a direct child of each status region.
-      const element = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+      const element = r.target.nodeType === 1 ? r.target as Element : r.target.parentElement;
       if (element?.getAttribute("role") === "status") statuses.add(element);
     }
     for (const element of statuses) push(`status ${name(element)} ${layout()}`);
@@ -128,16 +150,16 @@ const watchInput = () => {
 };
 
 // Gives up on a diagnostic read after 10 s, as a stalled renderer may never answer (#246).
-const within = (promise) => {
-  let timer;
-  const late = new Promise((resolve) => { timer = setTimeout(resolve, 10_000, "no answer within 10 s"); });
+const within = <T>(promise: Promise<T>) => {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<string>((resolve) => { timer = setTimeout(resolve, 10_000, "no answer within 10 s"); });
   return Promise.race([promise.catch((error) => `failed: ${String(error?.message ?? error).split("\n")[0]}`), late])
     .finally(() => clearTimeout(timer));
 };
 
-const frameState = async (addonFrame) => {
+const frameState = async (addonFrame: Frame) => {
   const state = await addonFrame.evaluate(() => {
-    const bar = document.querySelector("div.sticky.bottom-0");
+    const bar = document.querySelector<HTMLElement>("div.sticky.bottom-0");
     const reviewStatus = document.querySelector("[role=status][id$='-status']");
     const fieldset = document.querySelector("fieldset");
     const formFieldset = reviewStatus ? null : fieldset?.querySelector("fieldset");
@@ -165,7 +187,7 @@ const frameState = async (addonFrame) => {
   return JSON.stringify(state, null, 1);
 };
 
-const reportState = async (tab, url, errors) => {
+const reportState = async (tab: Page, url: string, errors: string[]) => {
   // A failed navigation may have left the previous page open.
   const addonFrame = tab.url() === url ? tab.frames()[1] : undefined;
   // A failed wait may have left an alert, such as a parser error.
@@ -181,11 +203,11 @@ const reportState = async (tab, url, errors) => {
 // part, named after the comment under the call, that ends where the next one starts. `timed` adds up
 // a check's time over all its calls, the checks it calls included.
 const source = (await readFile(new URL(import.meta.url), "utf8")).split("\n");
-let parts;
-let checkTimes;
+let parts: [name: string, start: number][];
+let checkTimes: Map<string, [total: number, calls: number]>;
 // While the add-on's frame is up, names each part there too, for the fake host's write checks (#389).
-let namePart;
-const part = (name) => {
+let namePart: ((name: string) => void) | undefined;
+const part = (name?: string) => {
   if (name === undefined) {
     const caller = new Error().stack?.split("\n")[2];
     const line = Number(caller?.match(/:(\d+):\d+\)?$/)?.[1]);
@@ -195,7 +217,7 @@ const part = (name) => {
   parts.push([name, performance.now()]);
   namePart?.(name);
 };
-const timed = (name, check) => async (...args) => {
+const timed = <Args extends unknown[], Result>(name: string, check: (...args: Args) => Promise<Result>) => async (...args: Args) => {
   const start = performance.now();
   try {
     return await check(...args);
@@ -204,8 +226,8 @@ const timed = (name, check) => async (...args) => {
     checkTimes.set(name, [total + performance.now() - start, calls + 1]);
   }
 };
-const seconds = (ms) => `${(ms / 1000).toFixed(1).padStart(7)} s`;
-const reportTimes = (engine) => {
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1).padStart(7)} s`;
+const reportTimes = (engine: string) => {
   const end = performance.now();
   const lines = [`${engine}: ${seconds(end - parts[0][1]).trim()} in all (#346)`];
   parts.forEach(([name, start], i) => lines.push(`  ${seconds((parts[i + 1]?.[1] ?? end) - start)}  ${name}`));
@@ -214,46 +236,48 @@ const reportTimes = (engine) => {
   return new Promise((resolve) => process.stdout.write(`${lines.join("\n")}\n`, resolve));
 };
 
-const expected = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
-const mismatched = JSON.parse(await readFile("tests/fixtures/made-up-cas-mismatch.json", "utf8"));
-const engines = { chromium, firefox, webkit };
+const expected: CasData = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
+const mismatched: CasData = JSON.parse(await readFile("tests/fixtures/made-up-cas-mismatch.json", "utf8"));
+const engines: Record<string, BrowserType> = { chromium, firefox, webkit };
 const sandboxUrl = "http://sandbox.test/";
 const noCspUrl = `${sandboxUrl}no-csp`;
 let failed = false;
 // Serves the pages above, and the repository's files.
-const routeSandbox = (tab) => tab.route(`${sandboxUrl}**`, async (route) => {
+const routeSandbox = (tab: Page) => tab.route(`${sandboxUrl}**`, async (route) => {
   const path = new URL(route.request().url()).pathname.slice(1);
   if (Object.hasOwn(pages, path)) return route.fulfill({ contentType: "text/html; charset=utf-8", body: pages[path] });
   return route.fulfill({ body: await readFile(path) });
 });
-const runPageChecks = async (tab, frame, browser, group) => {
+const runPageChecks = async (tab: Page, frame: Frame, browser: Browser, group: string) => {
   const host = () => tab.frames()[1].evaluate(() => ({ secrets: [...window.host.secrets], storage: [...window.host.storage] }));
-  const pause = (name) => tab.frames()[1].evaluate((name) => { window.host.pause = name; }, name);
+  const pause = (name: string) => tab.frames()[1].evaluate((name) => { window.host.pause = name; }, name);
   const waiting = () => tab.frames()[1].waitForFunction(() => window.host.resume);
-  const resume = () => tab.frames()[1].evaluate(() => window.host.resume());
-  const hosted = (fn, arg) => tab.frames()[1].evaluate(fn, arg);
+  const resume = () => tab.frames()[1].evaluate(() => window.host.resume!());
+  const hosted = <R, Arg = undefined>(fn: Parameters<typeof frame.evaluate<R, Arg>>[0], arg?: Arg) =>
+    tab.frames()[1].evaluate(fn, arg!);
   // The fake host's accounts. The add-on sees a change on its next read.
   const accountList = () => tab.frames()[1].evaluate(() => window.host.accounts);
-  const setAccountList = (accounts) => tab.frames()[1].evaluate((accounts) => { window.host.accounts = accounts; }, accounts);
+  const setAccountList = (accounts: HostAccount[]) => tab.frames()[1].evaluate((accounts) => { window.host.accounts = accounts; }, accounts);
   // Changes accounts by ID, adding any that isn't listed.
-  const editAccounts = (changes) => tab.frames()[1].evaluate((changes) => {
+  const editAccounts = (changes: Record<string, Partial<HostAccount>>) => tab.frames()[1].evaluate((changes) => {
     for (const [id, fields] of Object.entries(changes)) {
       const account = window.host.accounts.find((a) => a.id === id);
       if (account) Object.assign(account, fields);
-      else window.host.accounts.push({ id, currency: "INR", isActive: true, isArchived: false, ...fields });
+      // Fixtures adding a new ID supply the name and tracking mode too.
+      else window.host.accounts.push({ id, currency: "INR", isActive: true, isArchived: false, ...fields } as HostAccount);
     }
   }, changes);
   const remember = frame.getByRole("checkbox", { name: /^Remember this password/ });
   const readButton = frame.getByRole("button", { name: "Read statement", exact: true });
   const passwordBox = frame.locator("#cas-password");
   // Types the password; with one saved, its field shows once a different password is asked for.
-  const usePassword = async (password) => {
+  const usePassword = async (password: string) => {
     if (!(await passwordBox.count())) await frame.getByRole("button", { name: "Use a different password" }).click();
     await passwordBox.fill(password);
   };
   // A control pressed with the keyboard that goes away hands the focus to what takes its place. One
   // that stays while the page is locked gets it back once the page is unlocked.
-  const focused = async (locator, what) => {
+  const focused = async (locator: Locator, what: string) => {
     await locator.waitFor({ state: "attached" });
     const element = await locator.elementHandle();
     try {
@@ -267,29 +291,29 @@ const runPageChecks = async (tab, frame, browser, group) => {
   // The line under a Save to box's main account choice says `text` (#364). It's in that select's box,
   // after the select and before the box's other choices and toggles, and only that select reads it,
   // last, after any note on numbered accounts.
-  const rememberedNote = timed("rememberedNote", async (select, text) => {
+  const rememberedNote = timed("rememberedNote", async (select: Locator, text: string | RegExp) => {
     await select.waitFor();
     const found = await select.evaluate((select) => {
       const note = document.getElementById(select.getAttribute("aria-describedby")?.split(" ").at(-1) ?? "");
       if (!note) return null;
       const box = select.closest(".rounded-lg.border");
-      const follows = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const follows = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
       return {
         text: note.textContent,
         visible: note.checkVisibility({ visibilityProperty: true }),
-        inBox: box.contains(note),
+        inBox: box!.contains(note),
         afterSelect: follows(select, note),
-        beforeOthers: [...box.querySelectorAll('[data-slot="select-trigger"], [aria-expanded]')].filter((e) => e !== select).every((e) => follows(note, e)),
+        beforeOthers: [...box!.querySelectorAll('[data-slot="select-trigger"], [aria-expanded]')].filter((e) => e !== select).every((e) => follows(note, e)),
         readBy: [...document.querySelectorAll("[aria-describedby]")]
-          .filter((e) => e.getAttribute("aria-describedby").split(" ").includes(note.id))
+          .filter((e) => e.getAttribute("aria-describedby")!.split(" ").includes(note.id))
           .map((e) => e === select),
       };
     });
     assert.deepEqual(found, { text, visible: true, inBox: true, afterSelect: true, beforeOthers: true, readBy: [true] });
   });
   // The texts a select's description reads, in order (#412).
-  const descriptionOf = (select) => select.evaluate((trigger) => {
-    const choice = trigger.parentElement.parentElement;
+  const descriptionOf = (select: Locator) => select.evaluate((trigger) => {
+    const choice = trigger.parentElement!.parentElement;
     return (trigger.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => {
       const line = document.getElementById(id);
       if (!line) throw new Error(`No description element with id ${id}`);
@@ -300,16 +324,16 @@ const runPageChecks = async (tab, frame, browser, group) => {
     });
   });
   // A clipped parent can hide overflow without changing the document's scroll width.
-  const textFits = timed("textFits", async (locator, what) => {
+  const textFits = timed("textFits", async (locator: Locator, what: string) => {
     const { width, rects } = await locator.evaluate((element) => {
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
       const rects = [];
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         // Wealthfolio's Select needs its host CSS, which this harness does not load.
-        if (node.parentElement.closest('[data-slot="select-trigger"]')) continue;
+        if (node.parentElement!.closest('[data-slot="select-trigger"]')) continue;
         // A range's rects ignore the clipping on sr-only status text.
-        if (node.parentElement.closest("[role=status].sr-only")) continue;
-        if (!node.nodeValue.trim()) continue;
+        if (node.parentElement!.closest("[role=status].sr-only")) continue;
+        if (!node.nodeValue!.trim()) continue;
         const range = document.createRange();
         range.selectNodeContents(node);
         rects.push(...[...range.getClientRects()].map((r) => ({ text: node.nodeValue, left: r.left, right: r.right })));
@@ -320,7 +344,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const outside = rects.filter((r) => r.left < -1 || r.right > width + 1);
     assert.deepEqual(outside, [], `${what}: text stays inside ${width} px`);
   });
-  const reviewFits = timed("reviewFits", async (what) => {
+  const reviewFits = timed("reviewFits", async (what: string) => {
     const review = frame.locator("fieldset").first();
     await textFits(review, what);
     const { width, outside } = await review.evaluate((element) => {
@@ -337,19 +361,19 @@ const runPageChecks = async (tab, frame, browser, group) => {
   // in it, such as a checkbox's touch area, reaches past its top or bottom. With that CSS loaded for
   // this check alone, at 1,024 px and at a phone's 360 by default, nothing scrolls but what's meant
   // to: a box with an overflow class of its own. The frame then gets its size back.
-  const scrollsOnlyWhereMeant = timed("scrollsOnlyWhereMeant", async (what, widths = [1024, 360]) => {
-    const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
+  const scrollsOnlyWhereMeant = timed("scrollsOnlyWhereMeant", async (what: string, widths: number[] = [1024, 360]) => {
+    const before = await tab.evaluate(() => document.querySelector("iframe")!.getAttribute("style"));
     try {
       for (const width of widths) {
         await tab.evaluate((width) => {
-          Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+          Object.assign(document.querySelector("iframe")!.style, { width: `${width}px`, height: "900px" });
         }, width);
         const scrolling = await tab.frames()[1].evaluate(async (css) => {
           const sheet = document.createElement("style");
           sheet.textContent = css;
           document.head.append(sheet);
           try {
-            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            await new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             return [...document.body.querySelectorAll("*")].flatMap((element) => {
               if (/(^|[\s:])overflow(-[xy])?-(auto|scroll)(\s|$)/.test(element.getAttribute("class") ?? "")) return [];
               const style = getComputedStyle(element);
@@ -372,11 +396,11 @@ const runPageChecks = async (tab, frame, browser, group) => {
       }
     } finally {
       await tab.evaluate((style) => {
-        const frame = document.querySelector("iframe");
+        const frame = document.querySelector("iframe")!;
         if (style === null) frame.removeAttribute("style");
         else frame.setAttribute("style", style);
       }, before);
-      await tab.frames()[1].evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await tab.frames()[1].evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
   });
   // Below 1,024 px Wealthfolio's Button is at least 44 px tall, link-styled ones too. With its CSS loaded
@@ -387,9 +411,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
   // `includes`: links that must be among those measured at some width, by their text. Then the frame gets
   // its size back.
   const ALONE = /^(Use another file|Details( · \d+ warnings?)?|Hide details|See every transaction|See the holdings in .+ after saving|Save part of it to another account|Why\?|Why am I asked\?|Show this statement's holdings|Use your saved password|Forget saved password)$/;
-  const linksKeepTheirLine = timed("linksKeepTheirLine", async (what, includes, widths = [360, 800]) => {
+  const linksKeepTheirLine = timed("linksKeepTheirLine", async (what: string, includes: string[], widths: number[] = [360, 800]) => {
     const inFrame = tab.frames()[1];
-    const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
+    const before = await tab.evaluate(() => document.querySelector("iframe")!.getAttribute("style"));
     const touch = browser.browserType().name() === "chromium" ? await tab.context().newCDPSession(tab) : null;
     const measured = new Set();
     try {
@@ -401,18 +425,18 @@ const runPageChecks = async (tab, frame, browser, group) => {
       }, wealthfolioCss);
       for (const width of widths) {
         await tab.evaluate((width) => {
-          Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+          Object.assign(document.querySelector("iframe")!.style, { width: `${width}px`, height: "900px" });
         }, width);
         for (const coarse of touch ? [false, true] : [false]) {
           await touch?.send("Emulation.setTouchEmulationEnabled", { enabled: coarse });
           const links = await inFrame.evaluate(async () => {
-            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            await new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             // Wealthfolio's buttons transition everything over 200 ms, their sizes too: measure where they end.
             for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
             return [...document.querySelectorAll('button[data-variant="link"]')].filter((link) => link.getClientRects().length).map((link) => {
               const range = document.createRange();
               range.selectNodeContents(link);
-              const tops = [];
+              const tops: number[] = [];
               for (const { top, height } of range.getClientRects()) if (height && !tops.some((t) => Math.abs(t - top) < 3)) tops.push(top);
               return {
                 name: link.textContent.replace(/\s+/g, " ").trim(),
@@ -439,21 +463,23 @@ const runPageChecks = async (tab, frame, browser, group) => {
       await touch?.detach();
       await inFrame.evaluate(() => document.getElementById("links-css")?.remove());
       await tab.evaluate((style) => {
-        const frame = document.querySelector("iframe");
+        const frame = document.querySelector("iframe")!;
         if (style === null) frame.removeAttribute("style");
         else frame.setAttribute("style", style);
       }, before);
-      await inFrame.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await inFrame.evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
   });
   // Below Tailwind's `sm` width the bar keeps its brief line and its buttons, with Details at the end of
   // their row saying how many warnings it folds, and folds the rest (#238). Details unfolds it above
   // the buttons and Hide details folds it again, the focus staying on the toggle; the frame's scroll
   // padding follows the bar's height each way (WCAG 2.4.11). The frame is left at `width`, 900 px tall.
-  const narrowBar = timed("narrowBar", async (bar, button, { width, brief, folded, warnings }) => {
+  const narrowBar = timed("narrowBar", async (bar: Locator, button: Locator, { width, brief, folded, warnings }: {
+    width: number; brief: RegExp; folded: (string | RegExp)[]; warnings?: RegExp | (number & { source?: never });
+  }) => {
     await tab.setViewportSize({ width: 1280, height: 1000 });
     await tab.evaluate((width) => {
-      Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+      Object.assign(document.querySelector("iframe")!.style, { width: `${width}px`, height: "900px" });
     }, width);
     const summary = bar.locator("[id$='-summary']");
     const show = bar.getByRole("button", { name: /^Details( · \d+ warnings?)?$/ });
@@ -462,37 +488,37 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.match((await summary.innerText()).trim(), brief, `${width} px: the brief line`);
     assert.equal(await show.getAttribute("aria-expanded"), "false");
     // `warnings`: how many warnings Details says it folds, if any.
-    const label = (await show.textContent()).replace(/\s+/g, " ").trim();
+    const label = (await show.textContent())!.replace(/\s+/g, " ").trim();
     if (warnings) assert.match(label, new RegExp(`^Details · ${warnings.source ?? warnings}$`));
     else assert.equal(label, "Details");
     assert.ok(await button.isVisible(), `${width} px: the main button stays`);
-    const hidden = async (state) => {
+    const hidden = async (state: boolean) => {
       for (const line of folded) assert.equal(await bar.getByText(line, { exact: true }).isVisible(), !state, `${line}: ${state ? "folded" : "shown"}`);
     };
     await hidden(true);
     const height = () => bar.evaluate((b) => b.getBoundingClientRect().height);
     // Folded, the bar shows only its brief and its buttons, and is no taller than they are with
     // the bar's spacing (`slack`): the folded lines take no room.
-    const folds = async (what, slack = 40) => {
+    const folds = async (what: string, slack = 40) => {
       const { stray, parts } = await bar.evaluate((b) => {
         const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
         const stray = [];
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           const range = document.createRange();
           range.selectNodeContents(node);
-          if (!node.nodeValue.trim() || !range.getClientRects().length) continue;
-          if (!node.parentElement.closest("[id$='-summary'], button")) stray.push(node.nodeValue);
+          if (!node.nodeValue!.trim() || !range.getClientRects().length) continue;
+          if (!node.parentElement!.closest("[id$='-summary'], button")) stray.push(node.nodeValue);
         }
         // The bar's last child: its buttons' row.
         const row = b.lastElementChild;
-        const parts = b.querySelector("[id$='-summary']").getBoundingClientRect().height + row.getBoundingClientRect().height;
+        const parts = b.querySelector("[id$='-summary']")!.getBoundingClientRect().height + row!.getBoundingClientRect().height;
         return { stray, parts };
       });
       assert.deepEqual(stray, [], `${what}: only the brief and the buttons show`);
       assert.ok((await height()) <= parts + slack, `${what}: ${await height()} px for ${parts} px of brief and buttons`);
     };
     await folds(`${width} px, folded`);
-    const padded = async (what) => {
+    const padded = async (what: string) => {
       try {
         await tab.frames()[1].waitForFunction((b) =>
           document.documentElement.style.scrollPaddingBottom === `${Math.ceil(b.getBoundingClientRect().height) + 8}px`,
@@ -530,21 +556,21 @@ const runPageChecks = async (tab, frame, browser, group) => {
         sheet.textContent = css;
         document.head.append(sheet);
       }, wealthfolioCss);
-      await bar.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await bar.evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await folds(`${width} px with Wealthfolio's CSS`, 26);
-      await tab.evaluate(() => { document.querySelector("iframe").style.height = "300px"; });
+      await tab.evaluate(() => { document.querySelector("iframe")!.style.height = "300px"; });
       await show.press("Enter");
       await hide.waitFor();
-      const place = () => bar.evaluate((b) => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const place = () => bar.evaluate((b) => new Promise<{ header: number; brief: number; buttons: number; frame: number; details: number[] }>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
         const header = document.querySelector("header");
-        const brief = b.querySelector("[id$='-summary']").getBoundingClientRect();
+        const brief = b.querySelector("[id$='-summary']")!.getBoundingClientRect();
         const details = b.querySelector("[id$='-details']");
-        const box = details.getBoundingClientRect();
-        const style = getComputedStyle(details);
+        const box = details!.getBoundingClientRect();
+        const style = getComputedStyle(details!);
         resolve({
           header: header && getComputedStyle(header).position === "sticky" ? header.getBoundingClientRect().bottom : 0,
           brief: brief.top,
-          buttons: b.lastElementChild.getBoundingClientRect().bottom,
+          buttons: b.lastElementChild!.getBoundingClientRect().bottom,
           frame: innerHeight,
           details: [box.left + parseFloat(style.paddingLeft) - brief.left, box.right - parseFloat(style.paddingRight) - brief.right],
         });
@@ -557,9 +583,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
       await hide.press("Enter");
       await show.waitFor();
     } finally {
-      await tab.evaluate(() => { document.querySelector("iframe").style.height = "900px"; });
+      await tab.evaluate(() => { document.querySelector("iframe")!.style.height = "900px"; });
       await tab.frames()[1].evaluate(() => document.getElementById("narrow-bar-css")?.remove());
-      await bar.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await bar.evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
   });
   // The same rule cuts what reaches past a .flex's or .grid's sides, and past its top and bottom where
@@ -572,19 +598,19 @@ const runPageChecks = async (tab, frame, browser, group) => {
   // shows may reach past the page's sides, and no text past the row that holds it, long unbroken text
   // included. Then the frame gets its size, scroll and focus back. Returns the controls Tab reached
   // in each pass.
-  const ringsWhole = timed("ringsWhole", async (what, { widths = [744, 1024, 1100], height = 900 } = {}) => {
+  const ringsWhole = timed("ringsWhole", async (what: string, { widths = [744, 1024, 1100], height = 900 }: { widths?: number[]; height?: number } = {}) => {
     const passes = [
       ...widths.flatMap((width) => ["light", "dark"].map((theme) => ({ width, theme, rule: "3.13.0" }))),
       { width: widths[0], theme: "light", rule: "main" },
     ];
     const inFrame = tab.frames()[1];
     const webkit = browser.browserType().name() === "webkit";
-    const before = await tab.evaluate(() => document.querySelector("iframe").getAttribute("style"));
+    const before = await tab.evaluate(() => document.querySelector("iframe")!.getAttribute("style"));
     const focusedBefore = await inFrame.evaluateHandle(() => document.activeElement);
     const scrolledBefore = await inFrame.evaluate(() => [scrollX, scrollY]);
     const cuts = [];
     // The controls Tab reached in each pass, for checks of their own.
-    const reaches = new Map();
+    const reaches = new Map<string, string[]>();
     try {
       await inFrame.evaluate((css) => {
         const sheet = document.createElement("style");
@@ -592,7 +618,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
         sheet.textContent = css;
         document.head.append(sheet);
         // Tab starts after one and stops at the other, so the focus never leaves the frame.
-        for (const [id, place] of [["rings-start", "prepend"], ["rings-end", "append"]]) {
+        for (const [id, place] of [["rings-start", "prepend"], ["rings-end", "append"]] as const) {
           const edge = document.createElement("span");
           edge.id = id;
           edge.tabIndex = id === "rings-start" ? -1 : 0;
@@ -601,25 +627,25 @@ const runPageChecks = async (tab, frame, browser, group) => {
       }, wealthfolioCss);
       for (const { width, theme, rule } of passes) {
         await tab.evaluate(({ width, height }) => {
-          Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: `${height}px` });
+          Object.assign(document.querySelector("iframe")!.style, { width: `${width}px`, height: `${height}px` });
         }, { width, height });
         const past = await inFrame.evaluate(async ({ dark, main }) => {
           document.documentElement.classList.toggle("dark", dark);
           document.documentElement.toggleAttribute("data-wealthfolio-main", main);
-          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          await new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           // Wealthfolio's buttons transition everything over 200 ms, their sizes too, from before this
           // CSS or this width: measure where they end.
           for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
-          document.getElementById("rings-start").focus();
+          document.getElementById("rings-start")!.focus();
           // What shows of each box and line of text, after the boxes inside the page that clip it: none
           // of it reaches past the page's sides, which clip it too.
           // The add-on's page: its content's parent.
-          const page = document.querySelector("[data-page-content]").parentElement;
-          const { left: pageLeft, right: pageRight } = page.getBoundingClientRect();
+          const page = document.querySelector("[data-page-content]")!.parentElement!;
+          const { left: pageLeft, right: pageRight } = page!.getBoundingClientRect();
           const shown = new Map([[page, [-Infinity, Infinity]]]);
-          const shownIn = (box) => {
+          const shownIn = (box: HTMLElement): number[] => {
             if (!shown.has(box)) {
-              let [left, right] = shownIn(box.parentElement);
+              let [left, right] = shownIn(box.parentElement!);
               if (getComputedStyle(box).overflowX !== "visible") {
                 const r = box.getBoundingClientRect();
                 left = Math.max(left, r.left + box.clientLeft);
@@ -627,7 +653,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
               }
               shown.set(box, [left, right]);
             }
-            return shown.get(box);
+            return shown.get(box)!;
           };
           const out = [];
           const { overflowX, overflowY } = getComputedStyle(page);
@@ -635,21 +661,21 @@ const runPageChecks = async (tab, frame, browser, group) => {
             out.push(`the page needs overflow: clip (#344), got overflow-x: ${overflowX} and overflow-y: ${overflowY}`);
           }
           const walker = document.createTreeWalker(page, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          for (let node = walker.nextNode() as Element | Text | null; node; node = walker.nextNode() as Element | Text | null) {
             const text = node.nodeType === Node.TEXT_NODE;
-            if (text && !node.nodeValue.trim()) continue;
+            if (text && !node.nodeValue!.trim()) continue;
             const range = text && document.createRange();
-            if (text) range.selectNodeContents(node);
-            const rects = text ? [...range.getClientRects()] : [node.getBoundingClientRect()];
-            const [left, right] = shownIn(node.parentElement);
-            const what = text ? `"${node.nodeValue.trim().slice(0, 60)}"` : `<${node.localName} class="${node.getAttribute("class")}">`;
+            if (text) (range as Range).selectNodeContents(node);
+            const rects = text ? [...(range as Range).getClientRects()] : [(node as Element).getBoundingClientRect()];
+            const [left, right] = shownIn(node.parentElement!);
+            const what = text ? `"${node.nodeValue!.trim().slice(0, 60)}"` : `<${(node as Element).localName} class="${(node as Element).getAttribute("class")}">`;
             // Explicit size utilities still win over the page's zero automatic minima.
-            if (!text && node.classList.contains("min-h-input-height") && !(parseFloat(getComputedStyle(node).minHeight) > 0)) {
+            if (!text && (node as Element).classList.contains("min-h-input-height") && !(parseFloat(getComputedStyle(node as Element).minHeight) > 0)) {
               out.push(`${what} loses its explicit minimum height`);
             }
             // Text mustn't show past the row or box that holds it either, now that one no longer cuts it there.
-            const row = text && node.parentElement.closest(".flex:not([class*=overflow]), .grid:not([class*=overflow])");
-            const held = row && page.contains(row) ? row.getBoundingClientRect() : null;
+            const row = text && node.parentElement!.closest(".flex:not([class*=overflow]), .grid:not([class*=overflow])");
+            const held = row && page!.contains(row) ? row.getBoundingClientRect() : null;
             for (const r of rects) {
               const shownLeft = Math.max(r.left, left);
               const shownRight = Math.min(r.right, right);
@@ -657,7 +683,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
               const reach = Math.max(pageLeft - shownLeft, shownRight - pageRight);
               if (reach > 0.5) out.push(`${what} reaches ${Math.round(reach)} px past the page's side`);
               const spill = held ? Math.max(held.left - shownLeft, shownRight - held.right) : 0;
-              if (spill > 1) out.push(`${what} reaches ${Math.round(spill)} px past <${row.localName} class="${row.getAttribute("class")}">`);
+              if (spill > 1) out.push(`${what} reaches ${Math.round(spill)} px past <${(row as Element).localName} class="${(row as Element).getAttribute("class")}">`);
             }
           }
           return out;
@@ -671,37 +697,38 @@ const runPageChecks = async (tab, frame, browser, group) => {
             // WebKit can scroll to the focused control on a zero-delay timer after Tab returns.
             // This timer is scheduled later, so it runs after that scroll (#358).
             if (webkit) await new Promise((resolve) => setTimeout(resolve));
-            const control = document.activeElement;
-            if (control.id === "rings-end") return null;
+            // Focused HTML controls can expose the optional form-label API.
+            const control = document.activeElement as HTMLElement & Partial<Pick<HTMLInputElement, "labels">>;
+            if (control!.id === "rings-end") return null;
             // Wealthfolio's buttons transition everything over 200 ms, their ring too: measure its end.
             for (const change of document.getAnimations()) if (change instanceof CSSTransition) change.finish();
-            const labelledBy = control.getAttribute("aria-labelledby")?.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
-            const name = (control.getAttribute("aria-label") ?? labelledBy ?? control.labels?.[0]?.textContent ??
-              control.closest("label")?.textContent ?? control.textContent).replace(/\s+/g, " ").trim().slice(0, 80);
+            const labelledBy = control!.getAttribute("aria-labelledby")?.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
+            const name = (control!.getAttribute("aria-label") ?? labelledBy ?? control!.labels?.[0]?.textContent ??
+              control!.closest("label")?.textContent ?? control!.textContent).replace(/\s+/g, " ").trim().slice(0, 80);
             // The ring is the control's, or for a control drawn inside another, such as a file field's
             // button, the nearest box that draws one around it.
-            let ringed = control;
-            while (ringed !== document.body && getComputedStyle(ringed).outlineStyle === "none") ringed = ringed.parentElement;
-            const reached = `${control.localName} "${name}"`;
-            const page = document.querySelector("[data-page-content]").parentElement;
+            let ringed: HTMLElement = control;
+            while (ringed !== document.body && getComputedStyle(ringed).outlineStyle === "none") ringed = ringed.parentElement!;
+            const reached = `${control!.localName} "${name}"`;
+            const page = document.querySelector("[data-page-content]")!.parentElement!;
             if (ringed === document.body) return { reached, cuts: [`${reached} has no focus ring`] };
             const style = getComputedStyle(ringed);
             const reach = Math.max(0, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
-            const r = ringed.getBoundingClientRect();
-            const areas = [["ring", { left: r.left - reach, right: r.right + reach, top: r.top - reach, bottom: r.bottom + reach }, ringed]];
+            const r = ringed!.getBoundingClientRect();
+            const areas: [string, Pick<DOMRect, "left" | "right" | "top" | "bottom">, Element][] = [["ring", { left: r.left - reach, right: r.right + reach, top: r.top - reach, bottom: r.bottom + reach }, ringed]];
             const touch = getComputedStyle(control, "::after");
             if (touch.content !== "none" && touch.position === "absolute") {
-              const c = control.getBoundingClientRect();
-              const left = c.left + control.clientLeft;
-              const top = c.top + control.clientTop;
+              const c = control!.getBoundingClientRect();
+              const left = c.left + control!.clientLeft;
+              const top = c.top + control!.clientTop;
               areas.push(["touch area", {
-                left: left + parseFloat(touch.left), right: left + control.clientWidth - parseFloat(touch.right),
-                top: top + parseFloat(touch.top), bottom: top + control.clientHeight - parseFloat(touch.bottom),
+                left: left + parseFloat(touch.left), right: left + control!.clientWidth - parseFloat(touch.right),
+                top: top + parseFloat(touch.top), bottom: top + control!.clientHeight - parseFloat(touch.bottom),
               }, control]);
             }
             const cuts = areas.flatMap(([area, box, from]) => {
               const out = [];
-              for (let box2 = from.parentElement; box2 !== document.body; box2 = box2.parentElement) {
+              for (let box2 = from.parentElement!; box2 !== document.body; box2 = box2.parentElement!) {
                 const s = getComputedStyle(box2);
                 // The frame already limits touch areas sideways. Check the page's top and bottom.
                 const x = (area === "ring" || box2 !== page) && s.overflowX !== "visible";
@@ -711,22 +738,22 @@ const runPageChecks = async (tab, frame, browser, group) => {
                 const left = b.left + box2.clientLeft;
                 const top = b.top + box2.clientTop;
                 const cut = {
-                  left: x ? left - box.left : 0, right: x ? box.right - (left + box2.clientWidth) : 0,
-                  top: y ? top - box.top : 0, bottom: y ? box.bottom - (top + box2.clientHeight) : 0,
+                  left: x ? left - box!.left : 0, right: x ? box!.right - (left + box2.clientWidth) : 0,
+                  top: y ? top - box!.top : 0, bottom: y ? box!.bottom - (top + box2.clientHeight) : 0,
                 };
                 const sides = Object.entries(cut).filter(([, px]) => px > 0.5).map(([side, px]) => `${side} ${Math.round(px)} px`);
                 if (sides.length) out.push(`${area} cut ${sides.join(", ")} by <${box2.localName} class="${box2.getAttribute("class")}">`);
               }
               // But a ring must fit in the frame.
               const frameWidth = document.documentElement.clientWidth;
-              if (area === "ring" && (box.left < -0.5 || box.right > frameWidth + 0.5)) out.push("ring cut by the frame's side");
+              if (area === "ring" && (box!.left < -0.5 || box!.right > frameWidth + 0.5)) out.push("ring cut by the frame's side");
               return out.map((cut) => `${reached}: ${cut}`);
             });
             return { reached, cuts };
           }, webkit);
           if (found === null) break;
           if (!reaches.has(pass)) reaches.set(pass, []);
-          reaches.get(pass).push(found.reached);
+          reaches.get(pass)!.push(found.reached);
           cuts.push(...found.cuts.map((cut) => `${pass}: ${cut}`));
         }
       }
@@ -737,15 +764,15 @@ const runPageChecks = async (tab, frame, browser, group) => {
         document.documentElement.removeAttribute("data-wealthfolio-main");
       });
       await tab.evaluate((style) => {
-        const frame = document.querySelector("iframe");
+        const frame = document.querySelector("iframe")!;
         if (style === null) frame.removeAttribute("style");
         else frame.setAttribute("style", style);
       }, before);
       await inFrame.evaluate(async ([x, y]) => {
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         scrollTo(x, y);
       }, scrolledBefore);
-      await focusedBefore.evaluate((element) => (element === document.body ? document.activeElement.blur() : element.focus()));
+      await focusedBefore.evaluate((element: HTMLElement) => (element === document.body ? (document.activeElement as HTMLElement).blur() : element.focus()));
     }
     assert.deepEqual(cuts, [], `${what}: the page clips both ways and every focus ring and touch area is whole`);
     return reaches;
@@ -756,11 +783,11 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const frameBox = await tab.locator("iframe").boundingBox();
     // Beside the frame, near the top of the window: the page scrolls when the frame is taller than
     // the window, and a click above the window is lost.
-    await tab.mouse.click(frameBox.x + frameBox.width + 20, 20);
+    await tab.mouse.click(frameBox!.x + frameBox!.width + 20, 20);
     assert.equal(await tab.frames()[1].evaluate(() => document.hasFocus()), false);
   };
-  const stayedOutside = async (what) => {
-    assert.equal(await tab.evaluate(() => document.activeElement.tagName), "BODY", what);
+  const stayedOutside = async (what: string) => {
+    assert.equal(await tab.evaluate(() => document.activeElement!.tagName), "BODY", what);
     assert.equal(await tab.frames()[1].evaluate(() => document.hasFocus()), false, what);
   };
   const amfiBanner = frame.getByRole("alert").filter({ hasText: /^Add Indian mutual fund data \(recommended\)/ });
@@ -781,21 +808,21 @@ const runPageChecks = async (tab, frame, browser, group) => {
   const dSummary = dFooter.locator("[tabindex='-1']");
   const dSaid = frame.locator("[role=status][id$='-status']");
   const importButton = dFooter.getByRole("button", { name: /^Import( \d+ transactions?)?$/ });
-  const literal = (text) => text.replace(/\s+/g, " ").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const literal = (text: string) => text.replace(/\s+/g, " ").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const storage = async () => Object.fromEntries((await host()).storage);
-  const saveChoices = (choices) => hosted((choices) => {
+  const saveChoices = (choices: [string, string][]) => hosted((choices) => {
     for (const [key, id] of choices) window.host.storage.set(key, id);
   }, choices);
-  const restoreChoices = (saved) => hosted((saved) => { window.host.storage = new Map(Object.entries(saved)); }, saved);
+  const restoreChoices = (saved: Record<string, string>) => hosted((saved) => { window.host.storage = new Map(Object.entries(saved)); }, saved);
   // Lets React render what a click or a host change started.
-  const painted = () => hosted(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const painted = () => hosted(() => new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   // The window is taller than the frame, so a select's list opened near the frame's bottom stays in view.
   // Tables become stacked lists on a media query's change event, at the frame's next rendering update:
   // the frame then renders at its new width before anything is measured (#346).
-  const sizeFrame = async (width) => {
+  const sizeFrame = async (width: number) => {
     await tab.setViewportSize({ width: 1280, height: 1000 });
     await tab.evaluate((width) => {
-      Object.assign(document.querySelector("iframe").style, { width: `${width}px`, height: "900px" });
+      Object.assign(document.querySelector("iframe")!.style, { width: `${width}px`, height: "900px" });
     }, width);
     await painted();
   };
@@ -829,28 +856,28 @@ const runPageChecks = async (tab, frame, browser, group) => {
   // The bank account's select, named for its box.
   const bankSelect = (title = `${investor}'s funds`) =>
     frame.getByRole("combobox", { name: new RegExp(`^Bank account for purchases and payouts \\(optional\\)\\s*:\\s*${literal(title)}$`) });
-  const folioSelect = (folio) => frame.getByRole("combobox", { name: new RegExp(`^${literal(folio)}( · \\d+ funds?)?$`) });
-  const folioBankSelect = (folio) => frame.getByRole("combobox", { name: `Bank account for ${folio}`, exact: true });
+  const folioSelect = (folio: string) => frame.getByRole("combobox", { name: new RegExp(`^${literal(folio)}( · \\d+ funds?)?$`) });
+  const folioBankSelect = (folio: string) => frame.getByRole("combobox", { name: `Bank account for ${folio}`, exact: true });
   const partToggle = (title = `${investor}'s funds`) => frame.getByRole("button", { name: `Save part of it to another account: ${title}`, exact: true });
-  const openPart = async (title) => {
+  const openPart = async (title?: string) => {
     const toggle = partToggle(title);
     if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   };
-  const pickOption = async (select, option) => {
+  const pickOption = async (select: Locator, option: string) => {
     await select.click();
     await frame.getByRole("option", { name: option, exact: true }).click();
     await dSettled();
   };
-  const chooseAgain = (account) => `Chosen before: ${account}, so choose again.`;
+  const chooseAgain = (account: string) => `Chosen before: ${account}, so choose again.`;
   const unavailable = chooseAgain;
   const missing = chooseAgain("an account that's no longer available");
   // Questions for you: a card per fund still to confirm, found by the name the statement prints.
-  const fundQuestion = (name) => frame.locator("section section").filter({ hasText: new RegExp(`On your statement: ${literal(name)} ·`) });
+  const fundQuestion = (name: string) => frame.locator("section section").filter({ hasText: new RegExp(`On your statement: ${literal(name)} ·`) });
   const fundQuestions = frame.locator("section section").filter({ has: frame.getByRole("heading", { name: "Which fund is this?", exact: true }) });
-  const statementNameOf = async (card) =>
+  const statementNameOf = async (card: Locator) =>
     (await card.locator("p").first().innerText()).replace(/^On your statement:\s*/, "").replace(/\s+·.*$/s, "");
   // Answers a fund's question with its only result, a result picked by position, or Skip.
-  const useResult = async (name, how = 0) => {
+  const useResult = async (name: string, how: number | "skip" = 0) => {
     const card = fundQuestion(name);
     await card.getByText(/Searching…/).waitFor({ state: "detached" });
     if (how === "skip") {
@@ -866,7 +893,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     }
     await card.waitFor({ state: "detached" });
   };
-  const answerFunds = async (how = () => 0) => {
+  const answerFunds = async (how: (name: string) => number | "skip" = () => 0) => {
     while (await fundQuestions.count()) {
       const name = await statementNameOf(fundQuestions.first());
       await useResult(name, how(name));
@@ -874,18 +901,18 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await dSettled();
   };
   // Ready to import: a row per fund in an account, with Change named for it.
-  const readyFund = (text) => frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) }).filter({ hasText: text });
+  const readyFund = (text: string | RegExp) => frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) }).filter({ hasText: text });
   const readyFunds = frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) });
   // Each cell's text, its lines apart: the harness has no CSS to put them on lines of their own.
-  const cellsOf = (rows) => rows.evaluateAll((all) => all.map((row) => [...row.querySelectorAll("td")].map((td) =>
-    [...td.childNodes].map((node) => node.textContent.trim()).filter(Boolean).join(" "))));
+  const cellsOf = (rows: Locator) => rows.evaluateAll((all) => all.map((row) => [...row.querySelectorAll("td")].map((td) =>
+    [...td.childNodes].map((node) => node.textContent!.trim()).filter(Boolean).join(" "))));
   const transactionsBox = frame.locator("section").filter({ has: frame.getByRole("heading", { name: "Transactions in this statement", exact: true }) });
   const transactionParts = () => transactionsBox.locator("p").nth(1).innerText();
   const notIncluded = frame.locator("section").filter({ has: frame.getByRole("heading", { name: "Not included in this import", exact: true }) });
   // A rare question's card, by its heading.
-  const askCard = (title) => frame.getByRole("region", { name: title, exact: typeof title === "string" });
+  const askCard = (title: string | RegExp) => frame.getByRole("region", { name: title, exact: typeof title === "string" });
   // A card's buttons by text and look: "Skip this fund outline".
-  const answerLooks = (card) => card.getByRole("button").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
+  const answerLooks = (card: Locator) => card.getByRole("button").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
   // Sets each holding the statement no longer lists to zero, by its question.
   const zeroNotListed = async () => {
     const notListed = frame.getByRole("region", { name: /isn't on this statement$/ });
@@ -895,7 +922,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     }
   };
   // An answered question's Change answer, opening Show answers when every question is answered.
-  const changeAnswer = async (name) => {
+  const changeAnswer = async (name: string | RegExp) => {
     const show = frame.getByRole("button", { name: "Show answers", exact: true });
     if (await show.count()) await show.click();
     const button = frame.getByRole("button", { name, exact: true });
@@ -921,19 +948,19 @@ const runPageChecks = async (tab, frame, browser, group) => {
   // The import result's title: how many of the transactions approved went in. `count` alone means
   // all of them; with no count, any title says they all went in.
   const importTitle = frame.locator("[id$='-result-title']");
-  const imported = async (count, total = count) => {
+  const imported = async (count?: number, total = count) => {
     await importTitle.waitFor();
     const title = await importTitle.textContent();
-    if (count === undefined) return assert.match(title, /^\d+ transactions? imported$/);
+    if (count === undefined) return assert.match(title!, /^\d+ transactions? imported$/);
     assert.equal(title, count === total ? `${count} transaction${count === 1 ? "" : "s"} imported` : `${count} of ${total} transactions imported`);
   };
   // The rows of a made-up statement's funds, by ISIN, as the add-on's metadata gives them (#389).
-  const statementRows = (statement, isins) => statement.folios.flatMap((folio) => folio.schemes
+  const statementRows = (statement: CasData, isins: (string | null)[]) => statement.folios.flatMap((folio) => folio.schemes
     .filter((scheme) => isins.includes(scheme.isin))
     .flatMap((scheme) => scheme.transactions.map((row) => ({ day: row.date, folio: folio.folio, casparserType: row.type, description: row.description }))));
   const activityCount = () => hosted(() => window.host.activities.length);
   // The host appends rows during a save. Fixture edits can reuse activity IDs between saves.
-  const leftOut = async (from, rows, what) => {
+  const leftOut = async (from: number, rows: ReturnType<typeof statementRows>, what: string) => {
     const added = await hosted((from) => window.host.activities.slice(from).map((a) => {
       const { folio, casparserType, description } = a.metadata?.addons?.["cas-importer"] ?? {};
       return { id: a.id, type: a.activityType, day: a.date.slice(0, 10), folio, casparserType, description };
@@ -941,7 +968,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.ok(added.every(({ folio, casparserType, description }) =>
       typeof folio === "string" && typeof casparserType === "string" && typeof description === "string"
     ), `${what}: every new activity has the add-on's row metadata`);
-    const same = (a, row) => a.day === row.day && a.folio === row.folio && a.casparserType === row.casparserType && a.description === row.description;
+    const same = (a: (typeof added)[number], row: (typeof rows)[number]) => a.day === row.day && a.folio === row.folio && a.casparserType === row.casparserType && a.description === row.description;
     assert.deepEqual(added.filter((a) => rows.some((row) => same(a, row))), [], `${what}: rows left out added no activities`);
     return added;
   };
@@ -951,12 +978,12 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const { activities, assets, pricingModes, updates, links, spending: { splits, assignments } } = window.host;
     return { activities, assets, pricingModes, updates, links, splits, assignments };
   });
-  const leftAsItWas = async (before, what) => assert.deepEqual(await written(), before, `${what}: Wealthfolio is left as it was`);
+  const leftAsItWas = async (before: Awaited<ReturnType<typeof written>>, what: string) => assert.deepEqual(await written(), before, `${what}: Wealthfolio is left as it was`);
   // Rows the made-up statement's Flexi Cap fund has, which wait for earlier purchases.
   const flexiRows = statementRows(expected, ["INFZ90K01FC8"]);
-  const badges = (locator) => locator.locator("[data-slot=badge]").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
+  const badges = (locator: Locator) => locator.locator("[data-slot=badge]").evaluateAll((all) => all.map((b) => `${b.textContent} ${b.dataset.variant}`));
   const inUsd = "The statement's prices and amounts are in rupees, but this asset is quoted in USD. Check that it's the right listing.";
-  const quotedIn = (locator) => locator.getByText(/^The statement's prices and amounts are in rupees, but /);
+  const quotedIn = (locator: Frame | Locator) => locator.getByText(/^The statement's prices and amounts are in rupees, but /);
   const otherInvestor = "BHAVYA R TESTWALA";
   const oldFunds = chooseAgain("Old funds, which is archived in Wealthfolio");
 
@@ -1125,7 +1152,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await amfiBanner.getByRole("button", { name: "Open Market data settings" }).click();
     // Without AMFI's entry, without its flag, or when the providers can't be read, Wealthfolio doesn't
     // say whether AMFI is on, and there's no banner.
-    for (const mode of ["fail", "no-flag", "no-amfi"]) {
+    for (const mode of ["fail", "no-flag", "no-amfi"] as const) {
       await hosted((mode) => { window.host.providers = mode; }, mode);
       await checkAgain.press("Enter");
       await amfiBanner.waitFor({ state: "detached" });
@@ -1191,8 +1218,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.equal(await wrongPassword.textContent(), "This PDF has a password. Type it and try again.");
     await focused(passwordBox, "Read statement, wrong password");
     assert.equal(await passwordBox.getAttribute("aria-invalid"), "true");
-    assert.ok((await passwordBox.getAttribute("aria-describedby")).split(" ").includes(await wrongPassword.getAttribute("id")));
-    assert.equal(await fileInput.evaluate((input) => input.files[0]?.name), "made-up-cas.pdf");
+    assert.ok((await passwordBox.getAttribute("aria-describedby"))!.split(" ").includes((await wrongPassword.getAttribute("id"))!));
+    assert.equal(await fileInput.evaluate((input: HTMLInputElement) => input.files![0]?.name), "made-up-cas.pdf");
     const passwordStatus = formStatus;
     assert.equal(await passwordStatus.textContent(), "", "the field's description already reads the password error");
     await ringsWhole("The form, after a wrong password");
@@ -1201,14 +1228,14 @@ const runPageChecks = async (tab, frame, browser, group) => {
       const read = File.prototype.arrayBuffer;
       File.prototype.arrayBuffer = async function () {
         File.prototype.arrayBuffer = read;
-        await new Promise((resolve) => { window.releasePasswordRead = resolve; });
+        await new Promise<void>((resolve) => { window.releasePasswordRead = resolve; });
         return read.call(this);
       };
     });
     await readButton.press("Enter");
     await frame.locator("#cas-file:disabled").waitFor();
     await clickOutside();
-    await hosted(() => { window.releasePasswordRead(); delete window.releasePasswordRead; });
+    await hosted(() => { window.releasePasswordRead!(); delete window.releasePasswordRead; });
     await wrongPassword.waitFor({ timeout: 180_000 });
     await stayedOutside("Read statement, wrong password after focus moved");
     assert.equal(await passwordStatus.textContent(), "This PDF has a password. Type it and try again.");
@@ -1275,7 +1302,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // The PAN's box offers only active, unarchived accounts that track transactions, which in
     // Wealthfolio include NOT_SET, a new account, numbered past the Mutual funds Wealthfolio has, or
     // not importing them. With accounts that fit, the new one isn't preselected.
-    assert.match(await fundsSelect().textContent(), /Choose an account/);
+    assert.match((await fundsSelect().textContent())!, /Choose an account/);
     await dFooter.getByText(`6 questions left: ${accountAndFunds} before importing.`, { exact: true }).waitFor();
     await dFooter.getByRole("button", { name: "Go to the next question" }).click();
     await focused(fundsSelect(), "Go to the next question, the account first");
@@ -1285,7 +1312,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await frame.getByRole("option", { name: "Mutual funds (INR)" }).click();
     await dSettled();
     // Its bank account is optional, None at first, and says what it's for.
-    assert.equal((await bankSelect().textContent()).trim(), "None: don't add bank transfers");
+    assert.equal((await bankSelect().textContent())!.trim(), "None: don't add bank transfers");
     const bankHint = await bankSelect().getAttribute("aria-describedby");
     assert.equal(await frame.locator(`[id="${bankHint}"]`).textContent(), "Purchases transfer from this account; sales and cash dividends transfer back to it.");
     await rememberedNote(fundsSelect(), "Used again for your next statement.");
@@ -1304,10 +1331,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
       [detailed.flexi]: "INFZ90K01FC8", [detailed.liquid]: "INFZ90K01LQ6", [detailed.balanced]: "INFZ90K01BA1",
       [detailed.corporate]: "0P0000TBCB", [detailed.overnight]: "0P0000TONF",
     };
-    const useFund = (name) =>
+    const useFund = (name: string) =>
       fundQuestion(name).getByRole("button", { name: `Use this fund: Fund ${fundCodes[name]}, for ${name}`, exact: true }).press("Enter");
-    const headingOf = (name) => fundQuestion(name).getByRole("heading");
-    const reopenFund = async (name) => {
+    const headingOf = (name: string) => fundQuestion(name).getByRole("heading");
+    const reopenFund = async (name: string) => {
       await (await changeAnswer(new RegExp(`^Change answer: ${literal(name)}: `))).press("Enter");
       await focused(headingOf(name), `Change answer: ${name}`);
       await dSettled();
@@ -1442,14 +1469,14 @@ const runPageChecks = async (tab, frame, browser, group) => {
       assert.ok(!folio.PAN || !JSON.stringify(firstChoices).includes(folio.PAN));
     }
     const panKey = await hosted(() => [...window.host.storage.keys()].find((key) => key.startsWith("pan:")));
-    assert.equal(firstChoices[panKey], "account-1");
+    assert.equal(firstChoices[panKey!], "account-1");
     const allImported = await hosted(() => window.host.activities);
 
     part();
     // Read again, everything is in Wealthfolio: nothing is new, and Finish leaves the review.
     await readStatement();
     await rememberedNote(fundsSelect(), "Chosen last time.");
-    assert.match(await fundsSelect().textContent(), /^Mutual funds \(INR\)$/);
+    assert.match((await fundsSelect().textContent())!, /^Mutual funds \(INR\)$/);
     assert.equal(await fundQuestions.count(), 0);
     await frame.getByRole("heading", { name: "Ready to import (0)", exact: true }).waitFor();
     // A line for each fund with nothing new, with Change.
@@ -1463,7 +1490,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // waits on the bar's summary, which says so, as does the status region. Once the question shows, the
     // focus goes to its heading, even after the five seconds a focus move waits for its target, unless
     // it was moved meanwhile (#413).
-    const nothingNewChange = (name) => frame.getByRole("button", { name: `Change: Fund ${fundCodes[name]}, nothing new`, exact: true });
+    const nothingNewChange = (name: string) => frame.getByRole("button", { name: `Change: Fund ${fundCodes[name]}, nothing new`, exact: true });
     await pause("market");
     await nothingNewChange(detailed.liquid).press("Enter");
     await waiting();
@@ -1532,11 +1559,11 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // Activities show an asset's display code: each fund goes by the symbol and exchange on its
     // asset's profile, which must still be the fund's, with its type. Wealthfolio's reads are kept until
     // the page is opened again or Try again.
-    const renameFunds = (prefix) => hosted((prefix) => {
+    const renameFunds = (prefix: string) => hosted((prefix) => {
       for (const a of window.host.activities) if (a.assetId) a.assetSymbol = `${prefix}${a.symbol}`;
     }, prefix);
     // The bar says the plan couldn't be worked out, and why when the add-on knows.
-    const cantWorkOutImport = (why) => {
+    const cantWorkOutImport = (why: string) => {
       const lines = dFooter.locator("[id$='-summary'] p");
       return { waitFor: async () => {
         await lines.filter({ hasText: /^We couldn't work out what will be saved\. Nothing was saved\.$/ }).waitFor();
@@ -1549,7 +1576,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.equal(await transactionParts(), "13 imported before, skipped · 26 waiting for earlier purchases");
     await hosted(() => {
       const a = window.host.activities.find((a) => a.assetId);
-      window.host.assets[a.assetId] = { symbol: a.symbol, exchangeMic: a.exchangeMic, instrumentType: "METAL" };
+      window.host.assets[a!.assetId] = { symbol: a!.symbol!, exchangeMic: a!.exchangeMic!, instrumentType: "METAL" };
     });
     // Each of these failures leaves Wealthfolio as it was.
     const beforeChangedAsset = await written();
@@ -1557,14 +1584,14 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await cantWorkOutImport("The symbol, exchange or type of Fund INFZ90K01LQ6 changed in Wealthfolio. Choose Change beside the fund and confirm it again.").waitFor();
     assert.equal(await importButton.isDisabled(), true);
     await leftAsItWas(beforeChangedAsset, "A fund's asset changed");
-    await hosted(() => { delete window.host.assets[window.host.activities.find((a) => a.assetId).assetId].instrumentType; });
+    await hosted(() => { delete window.host.assets[window.host.activities.find((a) => a.assetId)!.assetId].instrumentType; });
     const beforeUntypedAsset = await written();
     await tryAgain.click();
     await cantWorkOutImport("The type of Fund INFZ90K01LQ6 isn't set in Wealthfolio. Set its type there, then choose Change beside the fund and confirm it again.").waitFor();
     await leftAsItWas(beforeUntypedAsset, "A fund's asset without a type");
-    await hosted(() => { delete window.host.assets[window.host.activities.find((a) => a.assetId).assetId]; });
+    await hosted(() => { delete window.host.assets[window.host.activities.find((a) => a.assetId)!.assetId]; });
     // A profile that can't be read stops the plan instead of offering the trades again.
-    await hosted(() => { window.host.failGetProfileIds = [window.host.activities.find((a) => a.assetId).assetId]; });
+    await hosted(() => { window.host.failGetProfileIds = [window.host.activities.find((a) => a.assetId)!.assetId]; });
     const beforeUnreadAsset = await written();
     await tryAgain.press("Enter");
     await cantWorkOutImport("A fund's asset couldn't be read in Wealthfolio. If it was deleted there, choose Change beside its fund and pick its replacement.").waitFor();
@@ -1602,7 +1629,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // skipping it as the safe answer, and the import waits for the answer.
     await hosted(() => {
       const buy = window.host.activities.find((a) => a.activityType === "BUY" && a.assetSymbol === "INFZ90K01LQ6" && a.date.startsWith("2024-06-20"));
-      delete buy.sourceRecordId;
+      delete buy!.sourceRecordId;
       window.host.activities = window.host.activities.filter((a) => !(a.activityType === "DEPOSIT" && a.date.startsWith("2024-06-20")));
     });
     await readStatement();
@@ -1711,7 +1738,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // With a bank account, purchases transfer from it, and sales and cash dividends back to it. Entries
     // it already has can be those transfers: one check per bank account, a question under the bank
     // choice that set it, with each pair's evidence; only strong evidence starts ticked.
-    const bankEntry = (id, activityType, amount, date, comment) => ({
+    const bankEntry = (id: string, activityType: HostActivity["activityType"], amount: string, date: string, comment: string): HostActivity => ({
       id, accountId: "bank-1", activityType, subtype: null, status: "POSTED", date: `${date}T00:00:00+00:00`, quantity: null,
       unitPrice: null, amount, fee: null, currency: "INR", needsReview: false, comment, assetId: "", assetSymbol: "",
     });
@@ -1725,21 +1752,21 @@ const runPageChecks = async (tab, frame, browser, group) => {
       // Already linked with another transfer, so it can't be used.
       bankEntry("bank-linked", "TRANSFER_IN", "7276.48", "2023-12-28", "IDCW"),
     ];
-    const resetBank = (spending = {}) => hosted(([rows, spending]) => {
+    const resetBank = (spending: Partial<Host["spending"]> = {}) => hosted(([rows, spending]) => {
       window.host.activities = structuredClone(rows);
       window.host.links = [];
       window.host.linked = ["bank-linked"];
       window.host.updates = [];
       Object.assign(window.host.spending, { enabled: false, accountIds: [], splits: {}, assignments: {}, unassigned: [], failUnassign: [], searches: [] }, spending);
-    }, [bankEntries, spending]);
+    }, [bankEntries, spending] satisfies [HostActivity[], Partial<Host["spending"]>]);
     const savingsCheck = fundsBox().locator("section").filter({ has: frame.getByRole("heading", { name: /already in Savings looks? like/ }) });
-    const pairBox = (start) => savingsCheck.getByRole("checkbox", { name: new RegExp(`^${literal(start)}`) });
-    const pairItem = (text) => savingsCheck.locator("li").filter({ hasText: text });
+    const pairBox = (start: string) => savingsCheck.getByRole("checkbox", { name: new RegExp(`^${literal(start)}`) });
+    const pairItem = (text: string | RegExp) => savingsCheck.locator("li").filter({ hasText: text });
     const neftPair = "Fund INFZ90K01LQ6 Purchase · 5 May 2023 · ₹25,000, from Savings Savings: NEFT FICTIVA MF · 4 May 2023 · −₹25,000";
     const savingsLabel = `${investor}'s funds · Savings`;
     const linkSelected = savingsCheck.getByRole("button", { name: new RegExp(`^Link \\d+ selected: ${literal(savingsLabel)}$`) });
     const newTransfers = savingsCheck.getByRole("button", { name: `Create new transfers instead: ${savingsLabel}`, exact: true });
-    const follows = (first, second) => first.evaluate((a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING), second);
+    const follows = (first: Locator, second: ElementHandle) => first.evaluate((a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING), second);
     const allAccounts = await accountList();
     await resetBank();
     await readStatement();
@@ -1763,7 +1790,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       ["Fund 0P0000TBCB Cash dividend · 28 Dec 2023 · ₹7,276.48, to Savings Savings: IDCW · 28 Dec 2023 · +₹7,276.48", false, "Same day, but it doesn't name a fund house: check it"],
       ["Fund 0P0000TBCB Cash dividend · 28 Jun 2024 · ₹6,848.45, to Savings Savings: TESTBRIDGE MF IDCW · 3 Jul 2024 · +₹6,848.45", false, "5 days apart: check it"],
       ["Fund 0P0000TONF Purchase · 14 Aug 2023 · ₹20,000, from Savings Savings: ACH TESTBRIDGE MF · 14 Aug 2023 · −₹20,000", false, "2 entries match: check it"],
-    ]) {
+    ] as const) {
       const box = pairBox(name);
       assert.equal(await box.count(), 1, name);
       assert.equal(await box.getAttribute("aria-checked"), String(ticked), name);
@@ -1824,20 +1851,20 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await dFooter.getByText(`${investor}'s purchases transfer from Savings, and sales and payouts back to it: 1 uses an entry already there, 8 get new transfers.`, { exact: true }).waitFor();
     await seeEvery();
     const linkedCash = everyTable.getByRole("row").filter({ hasText: "2023-05-05" }).filter({ hasText: detailed.liquid }).locator("td").nth(7);
-    assert.equal((await linkedCash.textContent()).trim(), "transfer in 25001.1470564from Savings, using an entry already there");
+    assert.equal((await linkedCash.textContent())!.trim(), "transfer in 25001.1470564from Savings, using an entry already there");
 
     part();
     // A trade Wealthfolio rejects or skips leaves its chosen bank entry and the fund's cash alone.
     const idcwPair = "Fund 0P0000TBCB Cash dividend · 28 Dec 2023 · ₹7,276.48, to Savings";
-    const linkedImport = async (extraPair) => {
+    const linkedImport = async (extraPair?: string) => {
       await readStatement();
       // Remembered once imported.
-      if ((await bankSelect().textContent()).trim() !== "Savings (INR)") await pickOption(bankSelect(), "Savings (INR)");
+      if ((await bankSelect().textContent())!.trim() !== "Savings (INR)") await pickOption(bankSelect(), "Savings (INR)");
       if (extraPair) await pairBox(extraPair).dispatchEvent("click");
       await linkSelected.click();
       await importButton.click();
     };
-    for (const outcome of ["rejectLine", "skipLine"]) {
+    for (const outcome of ["rejectLine", "skipLine"] as const) {
       await resetBank();
       await hosted((outcome) => { window.host[outcome] = 1; }, outcome);
       // The rejected trade's entry never reaches linking, but counts among those chosen.
@@ -1887,7 +1914,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.deepEqual([byId["bank-neft"].activityType, byId["bank-neft"].comment, byId["bank-neft"].amount], ["TRANSFER_OUT", "NEFT FICTIVA MF", "25000.00"]);
     const fundLeg = byId[fundLegId];
     assert.deepEqual([fundLeg.accountId, fundLeg.activityType, fundLeg.amount, fundLeg.date.slice(0, 10)], ["account-1", "TRANSFER_IN", "25001.1470564", "2023-05-05"]);
-    const bankCount = (accountId, type) => banked.activities.filter((a) => a.accountId === accountId && a.activityType === type).length;
+    const bankCount = (accountId: string, type: string) => banked.activities.filter((a) => a.accountId === accountId && a.activityType === type).length;
     assert.deepEqual(
       [bankCount("bank-1", "TRANSFER_OUT"), bankCount("bank-1", "TRANSFER_IN"), bankCount("account-1", "TRANSFER_IN"), bankCount("account-1", "TRANSFER_OUT")],
       [4, 6, 4, 5],
@@ -1906,8 +1933,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
       ["create", "The trade is in Wealthfolio, but the fund account's transfer wasn't added, so the bank entry of 4 May 2023 wasn't linked.", ["create", "update", "link"]],
       ["update", "The trade and the fund account's transfer are in Wealthfolio; the bank entry of 4 May 2023 wasn't changed into a transfer or linked.", ["update", "link"]],
       ["link", "The trade and the fund account's transfer are in Wealthfolio; the bank entry of 4 May 2023 wasn't linked.", ["link"]],
-      ["answer", "The trade and the fund account's transfer are in Wealthfolio; the bank entry of 4 May 2023 wasn't linked.", []],
-    ]) {
+      ["answer", "The trade and the fund account's transfer are in Wealthfolio; the bank entry of 4 May 2023 wasn't linked.", [] as string[]],
+    ] satisfies [Host["failLinkStep"], string, string[]][]) {
       await resetBank({
         enabled: true, accountIds: ["bank-1"],
         assignments: { "bank-neft": [{ taxonomyId: "spending_categories", categoryId: "investing" }] },
@@ -1972,7 +1999,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await hosted(() => {
       window.host.spending.splits["bank-neft"] = [{ taxonomyId: "spending_categories", categoryId: "food" }, { taxonomyId: "spending_categories", categoryId: "rent" }];
       window.host.spending.assignments["bank-neft"] = [{ taxonomyId: "spending_categories", categoryId: "investing" }, { taxonomyId: "savings_categories", categoryId: "sip" }];
-      window.host.activities.find((a) => a.id === "bank-neft").comment = "NEFT FICTIVA MF SIP";
+      window.host.activities.find((a) => a.id === "bank-neft")!.comment = "NEFT FICTIVA MF SIP";
     });
     const rowsBefore = await hosted(() => window.host.activities.length);
     const beforeChangedEntry = await written();
@@ -2005,7 +2032,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       updates: window.host.updates.map((u) => [u.id, u.activityType, u.comment]),
     }));
     assert.deepEqual(
-      [reusedRow.row.activityType, reusedRow.row.comment, reusedRow.row.isUserModified, reusedRow.splits, reusedRow.assignments, reusedRow.unassigned, reusedRow.updates],
+      [reusedRow.row!.activityType, reusedRow.row!.comment, reusedRow.row!.isUserModified, reusedRow.splits, reusedRow.assignments, reusedRow.unassigned, reusedRow.updates],
       ["TRANSFER_OUT", "NEFT FICTIVA MF SIP", true, undefined, [{ taxonomyId: "savings_categories", categoryId: "sip" }], [["bank-neft", "expense"]], [["bank-neft", "TRANSFER_OUT", "NEFT FICTIVA MF SIP"]]],
     );
 
@@ -2047,7 +2074,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await resetBank();
     await hosted((rows) => { window.host.activities = rows; }, allImported);
     await readStatement();
-    assert.equal((await bankSelect().textContent()).trim(), "Savings (INR)");
+    assert.equal((await bankSelect().textContent())!.trim(), "Savings (INR)");
     assert.equal(await transactionParts(), "13 imported before, skipped · 26 waiting for earlier purchases");
     await pickOption(bankSelect(), "None: don't add bank transfers");
     await dFooter.getByRole("button", { name: "Finish", exact: true }).click();
@@ -2062,8 +2089,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await readStatement();
     await openPart();
     const [fictivaKey, testbridgeKey] = await Promise.all([fictivaFolio, testbridgeFolio].map((folio) => folioSelect(folio).getAttribute("id")));
-    assert.match(fictivaKey, /^folio:[0-9a-f]{64}$/);
-    assert.equal((await folioBankSelect(fictivaFolio).textContent()).trim(), "Same as above (None)");
+    assert.match(fictivaKey!, /^folio:[0-9a-f]{64}$/);
+    assert.equal((await folioBankSelect(fictivaFolio).textContent())!.trim(), "Same as above (None)");
     await pickOption(folioBankSelect(testbridgeFolio), "Savings (INR)");
     const payoutCheck = fundsBox().locator("section").filter({ has: frame.getByRole("heading", { name: "1 entry already in Savings looks like this payout", exact: true }) });
     await payoutCheck.waitFor();
@@ -2074,7 +2101,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // Not importing the PAN's funds leaves a folio that's still imported, and its check.
     await pickOption(fundsSelect(), "Don't import them");
     await pickOption(folioSelect(testbridgeFolio), "Not set (INR)");
-    assert.equal((await folioSelect(fictivaFolio).textContent()).trim(), "Same as above (Don't import)");
+    assert.equal((await folioSelect(fictivaFolio).textContent())!.trim(), "Same as above (Don't import)");
     await payoutCheck.waitFor();
     await notIncluded.getByText("Not imported (1)", { exact: true }).waitFor();
     assert.equal(await transactionParts(), "6 to import · 33 in folios not imported");
@@ -2094,7 +2121,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     });
     await readStatement();
     await frame.getByText(`CAMS statement · ${investor} and ${otherInvestor} · made-up-cas.pdf`, { exact: true }).waitFor();
-    assert.match(await fundsSelect(otherInvestor).textContent(), /Choose an account/);
+    assert.match((await fundsSelect(otherInvestor).textContent())!, /Choose an account/);
     // Each box says whether its own account was chosen last time (#364).
     await rememberedNote(fundsSelect(), "Chosen last time.");
     await rememberedNote(fundsSelect(otherInvestor), "Used again for your next statement.");
@@ -2122,8 +2149,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // rows one line number in the add-on's own rows, as a bug in the plan would.
     const choicesBeforeBug = await storage();
     await readStatement();
-    assert.equal((await fundsSelect().textContent()).trim(), "Mutual funds (INR)");
-    if ((await bankSelect().textContent()).trim() !== "Savings (INR)") await pickOption(bankSelect(), "Savings (INR)");
+    assert.equal((await fundsSelect().textContent())!.trim(), "Mutual funds (INR)");
+    if ((await bankSelect().textContent())!.trim() !== "Savings (INR)") await pickOption(bankSelect(), "Savings (INR)");
     await hosted(() => { Object.assign(window.host, { repeatLine: "bank-1", writes: [] }); });
     const writtenBefore = await hosted(() => ({ creates: window.host.creates.length, activities: window.host.activities.length }));
     // The switch drops the fund rows from the check and its cache key. Only Savings' rows are checked.
@@ -2141,7 +2168,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     part();
     // A remembered account that tracks holdings is ignored, and its choice says why; so is a bank
     // account that does. Go to the question goes to each in turn.
-    await saveChoices([[panKey, "holdings-1"], [bankKey, "holdings-1"]]);
+    await saveChoices([[panKey!, "holdings-1"], [bankKey, "holdings-1"]]);
     await readStatement();
     await fundsBox().getByText(chooseAgain("Demat, which tracks holdings. Transactions imported there wouldn't change its holdings"), { exact: true }).waitFor();
     await fundsBox().getByText(chooseAgain("Demat, which tracks holdings. Transfers imported there wouldn't change its cash"), { exact: true }).waitFor();
@@ -2152,8 +2179,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const hintText = "Purchases transfer from this account; sales and cash dividends transfer back to it.";
     assert.deepEqual([bankDescription[0], bankDescription.at(-1)],
       [hintText, chooseAgain("Demat, which tracks holdings. Transfers imported there wouldn't change its cash")]);
-    assert.match(await fundsSelect().textContent(), /Choose an account/);
-    assert.match(await bankSelect().textContent(), /Choose an account/);
+    assert.match((await fundsSelect().textContent())!, /Choose an account/);
+    assert.match((await bankSelect().textContent())!, /Choose an account/);
     await dFooter.getByText("1 question left: the account choice before importing.", { exact: true }).waitFor();
     await dFooter.getByRole("button", { name: "Go to the question", exact: true }).click();
     await focused(fundsSelect(), "Go to the question, a funds account chosen before");
@@ -2188,7 +2215,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // Save part of it to another account, which Go to the question opens. Their choices need making
     // again, even to go with the PAN's.
     const hiddenFunds = chooseAgain("Hidden funds, which is hidden in Wealthfolio");
-    await saveChoices([[fictivaKey, "hidden-1"], [testbridgeKey, "gone-1"], [`bank-${fictivaKey}`, "archived-2"], [`bank-${testbridgeKey}`, "hidden-1"], [bankKey, "bank-1"]]);
+    await saveChoices([[fictivaKey!, "hidden-1"], [testbridgeKey!, "gone-1"], [`bank-${fictivaKey}`, "archived-2"], [`bank-${testbridgeKey}`, "hidden-1"], [bankKey, "bank-1"]]);
     await hosted(() => { window.host.activities = []; });
     await readStatement();
     await dFooter.getByRole("button", { name: "Go to the question", exact: true }).click();
@@ -2200,13 +2227,13 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await fundsBox().getByText(oldFunds, { exact: true }).waitFor();
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 4);
     for (const select of [folioSelect(fictivaFolio), folioSelect(testbridgeFolio), folioBankSelect(fictivaFolio), folioBankSelect(testbridgeFolio)]) {
-      assert.match(await select.textContent(), /Choose an account/);
+      assert.match((await select.textContent())!, /Choose an account/);
     }
-    for (const [select, line] of [[folioSelect(fictivaFolio), hiddenFunds], [folioSelect(testbridgeFolio), missing], [folioBankSelect(fictivaFolio), oldFunds], [folioBankSelect(testbridgeFolio), hiddenFunds]]) {
+    for (const [select, line] of [[folioSelect(fictivaFolio), hiddenFunds], [folioSelect(testbridgeFolio), missing], [folioBankSelect(fictivaFolio), oldFunds], [folioBankSelect(testbridgeFolio), hiddenFunds]] as const) {
       assert.equal((await descriptionOf(select)).at(-1), line);
     }
-    assert.match(await fundsSelect().textContent(), /Mutual funds/);
-    assert.match(await bankSelect().textContent(), /Savings/);
+    assert.match((await fundsSelect().textContent())!, /Mutual funds/);
+    assert.match((await bankSelect().textContent())!, /Savings/);
     await folioSelect(fictivaFolio).click();
     await frame.getByRole("option", { name: "Same as above (Mutual funds)" }).waitFor();
     assert.equal(await frame.getByRole("option", { name: /^(Hidden|Old) (funds|demat)/ }).count(), 0);
@@ -2222,7 +2249,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await importButton.click();
     await imported();
     const routed = await hosted(() => window.host.activities.map((a) => [a.accountId, a.activityType, a.assetSymbol]));
-    const routedCount = (accountId, type) => routed.filter(([id, t]) => id === accountId && (!type || t === type)).length;
+    const routedCount = (accountId: string, type?: string) => routed.filter(([id, t]) => id === accountId && (!type || t === type)).length;
     assert.deepEqual([...new Set(routed.map(([id]) => id))].sort(), ["account-1", "bank-1", "unset-1"]);
     for (const [id, , symbol] of routed.filter(([, , symbol]) => symbol)) {
       assert.equal(id, symbol.startsWith("INFZ90K01") ? "account-1" : "unset-1", symbol);
@@ -2236,7 +2263,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // Remembered as chosen: Same as above and None as the folios' own.
     const routedChoices = await storage();
     assert.deepEqual(
-      [routedChoices[fictivaKey], routedChoices[testbridgeKey], routedChoices[`bank-${fictivaKey}`], routedChoices[`bank-${testbridgeKey}`], routedChoices[bankKey]],
+      [routedChoices[fictivaKey!], routedChoices[testbridgeKey!], routedChoices[`bank-${fictivaKey}`], routedChoices[`bank-${testbridgeKey}`], routedChoices[bankKey]],
       [undefined, "unset-1", "outside", undefined, "bank-1"],
     );
     await restoreChoices(beforeIgnoredDetailed);
@@ -2244,19 +2271,19 @@ const runPageChecks = async (tab, frame, browser, group) => {
     part();
     // So are the PAN's own: an archived account and a missing bank account. A folio that goes with
     // them needs a choice, unless it isn't imported; one with its own choices doesn't.
-    await saveChoices([[panKey, "archived-2"], [bankKey, "gone-1"], [fictivaKey, "account-1"], [`bank-${fictivaKey}`, "outside"]]);
+    await saveChoices([[panKey!, "archived-2"], [bankKey, "gone-1"], [fictivaKey!, "account-1"], [`bank-${fictivaKey}`, "outside"]]);
     await readStatement();
     await fundsBox().getByText(oldFunds, { exact: true }).waitFor();
     await fundsBox().getByText(missing, { exact: true }).waitFor();
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 2);
-    assert.match(await fundsSelect().textContent(), /Choose an account/);
-    assert.match(await bankSelect().textContent(), /Choose an account/);
+    assert.match((await fundsSelect().textContent())!, /Choose an account/);
+    assert.match((await bankSelect().textContent())!, /Choose an account/);
     await openPart();
     for (const select of [folioSelect(testbridgeFolio), folioBankSelect(testbridgeFolio)]) {
-      assert.equal((await select.textContent()).trim(), "Same as above", "nothing is chosen for the PAN");
+      assert.equal((await select.textContent())!.trim(), "Same as above", "nothing is chosen for the PAN");
     }
-    assert.match(await folioSelect(fictivaFolio).textContent(), /^Mutual funds/);
-    assert.equal((await folioBankSelect(fictivaFolio).textContent()).trim(), "None: don't add bank transfers");
+    assert.match((await folioSelect(fictivaFolio).textContent())!, /^Mutual funds/);
+    assert.equal((await folioBankSelect(fictivaFolio).textContent())!.trim(), "None: don't add bank transfers");
     await dFooter.getByText("1 question left: the account choice before importing.", { exact: true }).waitFor();
     await pickOption(folioSelect(testbridgeFolio), "Mutual funds (INR)");
     await dFooter.getByText("1 question left: the account choice before importing.", { exact: true }).waitFor();
@@ -2271,15 +2298,15 @@ const runPageChecks = async (tab, frame, browser, group) => {
     part();
     // A folio printed without a PAN has a box of its own, with the folio's remembered choices.
     await hosted(() => { window.host.noPanFolio = "1040012345"; });
-    await saveChoices([[testbridgeKey, "hidden-1"], [`bank-${testbridgeKey}`, "gone-1"]]);
+    await saveChoices([[testbridgeKey!, "hidden-1"], [`bank-${testbridgeKey}`, "gone-1"]]);
     await readStatement();
     const noPanTitle = `${testbridgeFolio} (no PAN printed)`;
     const noPanBox = frame.getByRole("group", { name: noPanTitle, exact: true });
     const noPanSelect = frame.getByRole("combobox", { name: noPanTitle, exact: true });
     await noPanBox.getByText(hiddenFunds, { exact: true }).waitFor();
     await noPanBox.getByText(missing, { exact: true }).waitFor();
-    assert.match(await noPanSelect.textContent(), /Choose an account/);
-    assert.match(await bankSelect(noPanTitle).textContent(), /Choose an account/);
+    assert.match((await noPanSelect.textContent())!, /Choose an account/);
+    assert.match((await bankSelect(noPanTitle).textContent())!, /Choose an account/);
     assert.equal(await partToggle(noPanTitle).count(), 0);
     await noPanSelect.click();
     await frame.getByRole("option", { name: "Mutual funds (INR)" }).waitFor();
@@ -2297,12 +2324,12 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // Each read loads the accounts again. With none left that tracks transactions, Save to offers a new
     // account, numbered past the hidden Mutual funds; it isn't preselected while a remembered choice
     // asks to choose again. The next read offers the account added meanwhile too.
-    await saveChoices([[panKey, "account-1"], [testbridgeKey, "unset-1"], [bankKey, "bank-1"]]);
+    await saveChoices([[panKey!, "account-1"], [testbridgeKey!, "unset-1"], [bankKey, "bank-1"]]);
     await editAccounts({ "account-1": { isActive: false }, "unset-1": { isArchived: true }, "bank-1": { trackingMode: "HOLDINGS" } });
     await readStatement();
     assert.equal(await frame.getByText(/^No account (can|tracks)/).count(), 0);
     await fundsBox().getByText(chooseAgain("Mutual funds, which is hidden in Wealthfolio"), { exact: true }).waitFor();
-    assert.match(await fundsSelect().textContent(), /Choose an account/);
+    assert.match((await fundsSelect().textContent())!, /Choose an account/);
     await fundsSelect().click();
     await frame.getByRole("option", { name: "New: Mutual funds 2", exact: true }).waitFor();
     assert.deepEqual(await frame.getByRole("option").allTextContents(), ["New: Mutual funds 2", "Don't import them"]);
@@ -2424,7 +2451,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await seeEvery();
     const leaving = everyTable.getByRole("row").filter({ hasText: "fund conversion out" });
     const arriving = everyTable.getByRole("row").filter({ hasText: "fund conversion in" });
-    const cellTexts = async (row) => (await row.locator("td").allTextContents()).map((text) => text.trim());
+    const cellTexts = async (row: Locator) => (await row.locator("td").allTextContents()).map((text) => text.trim());
     assert.deepEqual(await cellTexts(leaving), ["2024-08-01", "Fictiva Old Fund - Direct Plan - Growth", "fund conversion out", "99.995", "", "", "", "", "New"]);
     assert.equal(await leaving.locator("td").last().getAttribute("rowspan"), "2");
     assert.deepEqual(await cellTexts(arriving), ["2024-08-01", "Fictiva New Fund - Direct Plan - Growth", "fund conversion in", "69.996", "", "", "", ""]);
@@ -2435,7 +2462,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const conversions = await hosted(() =>
       window.host.activities.filter((a) => a.activityType === "ADJUSTMENT").map((a) => [a.subtype, a.symbol, a.quantity, a.sourceGroupId]));
     assert.deepEqual(conversions.map((c) => c.slice(0, 3)), [["CONVERSION_OUT", "INFZ90K01OF7", "99.995"], ["CONVERSION_IN", "INFZ90K01NF5", "69.996"]]);
-    assert.match(conversions[0][3], /^cas-importer-merger:[0-9a-f]{64}$/);
+    assert.match(conversions[0][3]!, /^cas-importer-merger:[0-9a-f]{64}$/);
     assert.equal(conversions[1][3], conversions[0][3]);
     // Both funds' units match, the old one's at zero.
     assert.match(await unitsCheck(), matchingUnits);
@@ -2473,7 +2500,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await pickOption(folioSelect("Fictiva Mutual Fund folio 93456789"), "Not set (INR)");
     await seeEvery();
     // Purchases' cash can be a transfer too: go by the Activity column.
-    const activityRow = (fund, activity) => everyTable.getByRole("row").filter({ hasText: fund })
+    const activityRow = (fund: string, activity: string | RegExp) => everyTable.getByRole("row").filter({ hasText: fund })
       .filter({ has: frame.locator("td:nth-child(3)", { hasText: new RegExp(`^${activity}$`) }) });
     const received = activityRow("Fictiva Gifted Fund", "transfer in");
     const given = activityRow("Fictiva Shared Fund", "transfer out");
@@ -2551,7 +2578,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await readStatement();
     await seeEvery();
     assert.equal(await credits.count(), 0);
-    assert.match((await cellTexts(payouts)).at(-1), /^NewA payout from a segregated portfolio: Wealthfolio counts its gain against the cost it has for these units/);
+    assert.match((await cellTexts(payouts)).at(-1)!, /^NewA payout from a segregated portfolio: Wealthfolio counts its gain against the cost it has for these units/);
     await hosted(() => { window.host.segregated = false; });
     await leaveDetailed();
     await restoreChoices(beforeIgnoredDetailed);
@@ -2559,7 +2586,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     part();
     // A fund whose rows don't add up to its closing balance is asked about, even with its opening units
     // in Wealthfolio, with skipping it as the safe answer, and the import waits for the answer.
-    const flexiOpening = {
+    const flexiOpening: HostActivity = {
       id: "flexi-opening", accountId: "account-1", activityType: "BUY", subtype: null, status: "POSTED",
       date: "2023-03-01T00:00:00+00:00", quantity: "1250", unitPrice: "40", amount: "50000", fee: null, currency: "INR",
       needsReview: false, comment: null, assetId: "asset-INFZ90K01FC8", assetSymbol: "INFZ90K01FC8", exchangeMic: "XBOM",
@@ -2628,10 +2655,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await hosted(([rows, opening, key]) => {
       const all = structuredClone(rows);
       const buy = all.find((a) => a.activityType === "BUY" && a.assetSymbol === "INFZ90K01LQ6" && a.date.startsWith("2024-06-20"));
-      delete buy.sourceRecordId;
+      delete buy!.sourceRecordId;
       window.host.activities = [...all.filter((a) => !(a.activityType === "DEPOSIT" && a.date.startsWith("2024-06-20"))), opening];
       window.host.storage.delete(key);
-    }, [allImported, flexiOpening, corporateKey]);
+    }, [allImported, flexiOpening, corporateKey] satisfies [HostActivity[], HostActivity, string]);
     await readStatement("tests/fixtures/made-up-cas-mismatch.pdf");
     await duplicateCard.waitFor();
     assert.ok(await follows(headingOf(detailed.corporate), await gapCard.getByRole("heading").elementHandle()), "the fund's question is above the card");
@@ -2701,13 +2728,13 @@ const runPageChecks = async (tab, frame, browser, group) => {
       [["yahoo", "scheme"], addsAnother],
       [["yahoo", "savedScheme"], "Several results fit the ISIN printed for it."],
       [["yahoo", "switched", "scheme"], addsAnother],
-    ]) {
+    ] as const) {
       await hosted((kinds) => {
         const { listing, scheme } = window.host.make;
         const isin = "INFZ90K01LQ6";
         // As Wealthfolio's search lists a saved asset found by an identifier, here AMFI mapped to
         // the ISIN: with its preferred provider and no provider ticker.
-        const saved = (result, id, providerId) => ({
+        const saved = (result: ReturnType<Host["make"]["listing"]>, id: string, providerId: string): Host["answers"][string][number] & { quoteMode: string } => ({
           ...result, providerId, providerSymbol: undefined, dataSource: providerId,
           isExisting: true, existingAssetId: id, quoteMode: "MARKET", exactMatch: true,
           quoteType: "EQUITY", typeDisplay: "EQUITY", exchange: result.exchangeMic ? result.exchange : "", score: 100,
@@ -2746,7 +2773,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // under General is the fund's too, it's confirmed without a click. Without it, the question stays
     // open, and says which result reuses the saved asset and which adds another.
     const switchedName = "Fictiva Liquid Dir Gr";
-    const switchLiquid = (own) => hosted(([name, own]) => {
+    const switchLiquid = (own: string) => hosted(([name, own]) => {
       const isin = "INFZ90K01LQ6";
       window.host.amfi = true;
       window.host.providers = "";
@@ -2878,7 +2905,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       window.host.assets = {};
       window.host.storage = new Map([[pan, "account-1"]]);
       window.host.answers = { INFZ90K01LQ6: [{ ...window.host.make.listing("0P0000YLQ6"), providerId: "YAHOO", longName: name, shortName: name }] };
-    }, [panKey, yahooName]);
+    }, [panKey!, yahooName]);
     await readStatement();
     await answerFunds();
     const yahooRow = readyFund(yahooName);
@@ -2913,7 +2940,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.equal(await createAndImport.isDisabled(), false);
     await hosted(() => {
       window.host.failGetProfileIds = [];
-      const { priceAssetId, ...choice } = JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6"));
+      const { priceAssetId, ...choice } = JSON.parse(window.host.storage.get("isin:INFZ90K01LQ6")!);
       window.host.storage.set("isin:INFZ90K01LQ6", JSON.stringify(choice));
     });
     await readIntoNew();
@@ -2935,7 +2962,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const workers = () => hosted(() => window.host.workers);
     const couldntFinish = frame.getByRole("alert").filter({ hasText: /^We couldn't finish reading this PDF\. Nothing was saved\./ });
     const readerRetry = couldntFinish.getByRole("button", { name: "Try again", exact: true });
-    const failRead = async (fault, control = readButton) => {
+    const failRead = async (fault: Parameters<Host["breakWorkers"]>[0], control = readButton) => {
       await hosted((fault) => window.host.breakWorkers(fault), fault);
       const before = await workers();
       await control.press("Enter");
@@ -2943,7 +2970,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       assert.equal(await frame.getByText(/The parser/).count(), 0, "the parser's own words go to the log");
       await frame.locator("#cas-file:enabled").waitFor();
       await focused(readerRetry, `A read that failed with ${fault}`);
-      assert.equal(await fileInput.evaluate((input) => input.files[0]?.name), "made-up-cas.pdf");
+      assert.equal(await fileInput.evaluate((input: HTMLInputElement) => input.files![0]?.name), "made-up-cas.pdf");
       assert.equal(await passwordBox.inputValue(), "ABCDE1234F");
       return (await workers()) - before;
     };
@@ -2997,7 +3024,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const staleSaved = frame.getByText("Your saved password didn't open this PDF. Type its password.", { exact: true });
     await staleSaved.waitFor({ timeout: 180_000 });
     await focused(passwordBox, "Read statement, saved password stale");
-    assert.ok((await passwordBox.getAttribute("aria-describedby")).split(" ").includes(await staleSaved.getAttribute("id")));
+    assert.ok((await passwordBox.getAttribute("aria-describedby"))!.split(" ").includes((await staleSaved.getAttribute("id"))!));
     assert.equal(await passwordBox.inputValue(), "");
     assert.deepEqual((await host()).secrets, [["statement-password", "an-old-password"]]);
     await frame.getByRole("checkbox", { name: "Remember this password (replaces the saved one)" }).waitFor({ state: "attached" });
@@ -3009,7 +3036,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // For the next statement, Use your saved password goes back to it, and Use a different password,
     // in its place, takes the focus. made-up-cas-no-password.pdf opens with any password, so the read
     // shows which one it was given.
-    const readWithSaved = async (what) => {
+    const readWithSaved = async (what: string) => {
       await frame.locator("#cas-file").setInputFiles("tests/fixtures/made-up-cas-no-password.pdf");
       await savedPassword.press("Enter");
       await frame.getByText("Using your saved password", { exact: true }).waitFor();
@@ -3032,7 +3059,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await staleSaved.waitFor({ timeout: 180_000 });
     await focused(passwordBox, "Read statement, saved password stale again");
     assert.equal(await passwordBox.inputValue(), "ABCDE1234F");
-    assert.equal(await fileInput.evaluate((input) => input.files[0]?.name), "made-up-cas.pdf");
+    assert.equal(await fileInput.evaluate((input: HTMLInputElement) => input.files![0]?.name), "made-up-cas.pdf");
     await passwordBox.press("Enter");
     await transactionsHeading.waitFor({ timeout: 180_000 });
     assert.equal(await hosted(() => window.host.passwords.at(-1)), "ABCDE1234F");
@@ -3122,13 +3149,13 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const footer = frame.locator("div.sticky.bottom-0");
     // The Review screen's status region, which says what changed.
     const said = frame.locator("[role=status][id$='-status']");
-    const escaped = (text) => text.replace(/\s+/g, " ").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const escaped = (text: string) => text.replace(/\s+/g, " ").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // Each holding still to answer is a card in Questions for you, found by the name the statement prints.
-    const question = (name) => frame.locator("section section").filter({ hasText: new RegExp(`On your statement: ${escaped(name)} ·`) });
+    const question = (name: string) => frame.locator("section section").filter({ hasText: new RegExp(`On your statement: ${escaped(name)} ·`) });
     // The fund questions: a card per holding with no confirmed asset, not the rarer questions beside them.
     const questions = frame.locator("section section").filter({ hasText: /On your statement: / });
     // A holding that will be saved is a row of Ready to save, with Change named for it.
-    const ready = (text) => frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) }).filter({ hasText: text });
+    const ready = (text: string | RegExp) => frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) }).filter({ hasText: text });
     const readyRows = frame.getByRole("row").filter({ has: frame.getByRole("button", { name: /^Change: / }) });
     const lookingUp = frame.getByText(/^Looking up \d+ holdings?…$/);
     const workingOut = footer.getByText("Working out what will be saved…");
@@ -3144,7 +3171,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       }
     };
     // Hold the new plan until the page drops the previous plan's output.
-    const revisitAndClear = async (previous) => {
+    const revisitAndClear = async (previous: Locator) => {
       await pause("holdings");
       await revisit();
       await waiting();
@@ -3153,12 +3180,12 @@ const runPageChecks = async (tab, frame, browser, group) => {
     };
     // A stalled page can leave a bare call log (#246), so check response times first.
     const settleDetails = async () => {
-      const timed = (evaluate) => {
+      const timed = (evaluate: (fn: () => boolean) => Promise<boolean>) => {
         const start = Date.now();
         return within(evaluate(() => true).then(() => `answered in ${Date.now() - start} ms`));
       };
       // Include classes to distinguish screen-reader text; checkVisibility does not check clipping.
-      const describe = (all) => all.map((e) => `${[e, e.parentElement].map((n) => n &&
+      const describe = (all: (HTMLElement | SVGElement)[]) => all.map((e) => `${[e, e.parentElement].map((n) => n &&
         `<${n.tagName.toLowerCase()}${["id", "role", "class"].map((a) => n.getAttribute(a) ? ` ${a}="${n.getAttribute(a)}"` : "").join("")}>`).join(" in ")} ` +
         `${JSON.stringify(e.textContent)} checkVisibility=${e.checkVisibility({ visibilityProperty: true })}`);
       return {
@@ -3199,9 +3226,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
       if ((await partButton.getAttribute("aria-expanded")) !== "true") await partButton.click();
     };
     // The select of a folio, demat account or PRAN, by the start of its title.
-    const sourceSelect = (title) => frame.getByLabel(new RegExp(`^${escaped(title)}`));
+    const sourceSelect = (title: string) => frame.getByLabel(new RegExp(`^${escaped(title)}`));
     const investorSelect = frame.getByLabel("ANANYA R TESTWALA's holdings", { exact: true });
-    const choose = async (label, option) => {
+    const choose = async (label: string, option: string) => {
       const select = label === "investor" ? investorSelect : sourceSelect(label);
       if (label !== "investor") await openParts();
       await select.click();
@@ -3213,7 +3240,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       await settled();
     };
     // Answers a question with its only result, a result picked by position, the statement's price, or Skip.
-    const answer = async (name, how = 0) => {
+    const answer = async (name: string, how: number | "statement" | "skip" = 0) => {
       const card = question(name);
       await card.getByText(/Searching…/).waitFor({ state: "detached" });
       if (how === "statement") {
@@ -3232,9 +3259,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
       await card.waitFor({ state: "detached" });
     };
     // The statement's name in a question card's "On your statement" line.
-    const printedName = async (card) => (await card.locator("p").first().innerText()).replace(/^On your statement:\s*/, "").replace(/\s+·.*$/s, "");
+    const printedName = async (card: Locator) => (await card.locator("p").first().innerText()).replace(/^On your statement:\s*/, "").replace(/\s+·.*$/s, "");
     // Answers every open question: `how` picks the answer from the statement's name.
-    const answerAll = async (how = () => 0) => {
+    const answerAll = async (how: (name: string) => number | "statement" | "skip" = () => 0) => {
       for (let open = await questions.count(); open > 0; open--) {
         await answer(await printedName(questions.first()), how(await printedName(questions.first())));
       }
@@ -3247,10 +3274,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // questions' buttons, and a click dispatched to a disabled button does nothing. Unlike click(),
     // dispatchEvent() doesn't wait for a button to be enabled, so the answers dispatched to this one and
     // the other questions' buttons below match only enabled ones (#346).
-    const sameDay = (account, date = "31 Mar 2025") =>
+    const sameDay = (account: string, date = "31 Mar 2025") =>
       frame.getByRole("button", { name: `Replace them with this statement: holdings in ${account} for ${date}`, exact: true, disabled: false });
     // The read-only snapshot an account gets, under the footer's See … after saving.
-    const snapshotTable = async (account, date = "31 Mar 2025") => {
+    const snapshotTable = async (account: string, date = "31 Mar 2025") => {
       const toggle = frame.getByRole("button", { name: `See the holdings in ${account} on ${date} after saving`, exact: true });
       if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
       const table = frame.getByRole("table", { name: `Holdings in ${account} on ${date} after saving`, exact: true });
@@ -3259,8 +3286,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
       await frame.getByRole("region", { name: `Holdings in ${account} on ${date} after saving`, exact: true }).waitFor();
       return table;
     };
-    const statusOf = async (table, text) => (await table.getByRole("row").filter({ hasText: text }).getByRole("cell").last().textContent()).trim();
-    const setCost = async (row, amount) => {
+    const statusOf = async (table: Locator, text: string | RegExp) => (await table.getByRole("row").filter({ hasText: text }).getByRole("cell").last().textContent())!.trim();
+    const setCost = async (row: Locator, amount: string) => {
       await row.getByRole("button", { name: /^(Add cost|Edit): / }).click();
       const box = frame.getByRole("textbox", { name: /^Total purchase cost of these / });
       await box.fill(amount);
@@ -3318,13 +3345,14 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // An older remembered choice keeps no provider, so where its prices come from is unknown.
     await ready("TESTBRIDGE NIFTY 50 INDEX FUND - DIRECT PLAN - GROWTH").getByText(/^Price source unknown · chosen before ·/).waitFor();
     // Nothing is chosen for the statement yet, so that's a question too, and saving waits for it.
-    assert.match(await investorSelect.textContent(), /Choose an account/);
+    assert.match((await investorSelect.textContent())!, /Choose an account/);
     await rememberedNote(investorSelect, "Used again for your next statement.");
     // Save part of it to another account is under the box, on a line of its own (#364).
     assert.deepEqual(await investorSelect.evaluate((select, button) => {
       const box = select.closest(".rounded-lg.border");
-      const line = box.nextElementSibling;
-      return { inBox: box.contains(button), next: !!line?.contains(button), alone: line?.innerText.trim() === button.innerText.trim() };
+      // The box and the button are both HTML controls in the sandbox.
+      const line = box!.nextElementSibling as HTMLElement | null;
+      return { inBox: box!.contains(button), next: !!line?.contains(button), alone: line?.innerText.trim() === (button as HTMLElement).innerText.trim() };
     }, await partButton.elementHandle()), { inBox: false, next: true, alone: true });
     await footer.getByText("14 questions left: the account choice and 13 other questions before saving.", { exact: true }).waitFor();
     await frame.getByRole("button", { name: "14 questions: the account choice and 13 other questions", exact: true }).waitFor();
@@ -3360,7 +3388,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       ["button", `Use this bond for ${bond}`],
       ["button", `None of these: use the price on the statement for ${bond}`],
       ["button", `Skip this holding: ${bond}`],
-    ]) {
+    ] as const) {
       assert.equal(await bondCard.getByRole(role, { name, exact: true }).count(), 1, `${role} ${name}`);
       assert.equal(await frame.getByRole(role, { name, exact: true }).count(), 1, `${role} ${name}`);
     }
@@ -3391,7 +3419,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await nothingFound.waitFor();
     await focused(bondSearch, "a typed search with no results");
     assert.equal(await bondSearch.getAttribute("aria-invalid"), "true");
-    assert.ok((await bondSearch.getAttribute("aria-describedby")).split(" ").includes(await nothingFound.getAttribute("id")));
+    assert.ok((await bondSearch.getAttribute("aria-describedby"))!.split(" ").includes((await nothingFound.getAttribute("id"))!));
     await said.getByText("Nothing found for “INEZ91A07012”. Check the code.", { exact: true }).waitFor();
     // A search Wealthfolio rejects says so under its box, with Try again, and a line at the top of the
     // Review screen says searching isn't working until a search answers again. Nothing found isn't that.
@@ -3402,7 +3430,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const searchFailed = bondCard.getByText("The search didn't work.", { exact: true });
     await searchFailed.waitFor();
     await focused(bondSearch, "a typed search that failed");
-    assert.ok((await bondSearch.getAttribute("aria-describedby")).split(" ").includes(await searchFailed.getAttribute("id")));
+    assert.ok((await bondSearch.getAttribute("aria-describedby"))!.split(" ").includes((await searchFailed.getAttribute("id"))!));
     await said.getByText("The search didn't work.", { exact: true }).waitFor();
     await searchDown.waitFor();
     assert.equal(await frame.getByText(/Search unavailable/).count(), 0, "Wealthfolio's own error goes to the log");
@@ -3412,7 +3440,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await searchDown.waitFor({ state: "hidden" });
     // Bonds the search can't find use the statement's prices; the one it finds is used as found.
     // Placeholder Pharma is skipped, and the rest use their first result.
-    const howToAnswer = (name) =>
+    const howToAnswer = (name: string) =>
       (name === "PLACEHOLDER PHARMA LIMITED" ? "skip" : /\b(NCD|BD)\b/.test(name) && name !== "DEMOCORP INFRA BONDS LIMITED 7.60 BD 30SP33" ? "statement" : 0);
     await answerAll(howToAnswer);
     assert.equal(await amfiQuestionsNote.count(), 0);
@@ -3492,8 +3520,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await resume();
     await reviewHeading.waitFor();
     await settled();
-    assert.equal((await storage())[statementKey], "holdings-2");
-    assert.match(await investorSelect.textContent(), /Fund folios/);
+    assert.equal((await storage())[statementKey!], "holdings-2");
+    assert.match((await investorSelect.textContent())!, /Fund folios/);
     await rememberedNote(investorSelect, "Chosen last time.");
     // The answers are remembered too, except a skipped share, which is asked again.
     assert.equal(await questions.count(), 1);
@@ -3516,10 +3544,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await footer.getByRole("button", { name: "Finish", exact: true }).click();
     await frame.getByText("Finished: nothing from made-up-nsdl.pdf was saved.", { exact: true }).waitFor();
     await focused(frame.locator("#cas-file"), "Finish");
-    await tab.frames()[1].waitForFunction((key) => window.host.storage.get(key) === "left-out", statementKey);
+    await tab.frames()[1].waitForFunction((key) => window.host.storage.get(key!) === "left-out", statementKey);
     assert.equal(await hosted(() => window.host.saves.length), savesBeforeFinish);
     await readHoldings();
-    assert.match(await investorSelect.textContent(), /Don't save them/);
+    assert.match((await investorSelect.textContent())!, /Don't save them/);
     await choose("investor", "Fund folios (INR)");
     assert.equal(await questions.count(), 1);
 
@@ -3530,7 +3558,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // statement's price, so it's among the rows Show all shows.
     assert.equal(await ready("FICTIVA FINANCE LIMITED SR I 8.10 NCD 15AP31").count(), 0);
     const shownBefore = await readyRows.count();
-    const more = Number((await frame.getByText(/^\(\d+ more, nothing to check\)$/).textContent()).match(/\d+/)[0]);
+    const more = Number((await frame.getByText(/^\(\d+ more, nothing to check\)$/).textContent())!.match(/\d+/)![0]);
     await showAll.click();
     await focused(frame.getByRole("heading", { name: /^Ready to save/ }), "Show all");
     assert.equal(await readyRows.count(), shownBefore + more);
@@ -3553,7 +3581,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.deepEqual((await host()).secrets, secretsBeforeDiscard);
     assert.equal(await frame.locator("#cas-file").inputValue(), "");
     await readHoldings();
-    assert.match(await investorSelect.textContent(), /Don't save them/);
+    assert.match((await investorSelect.textContent())!, /Don't save them/);
     await choose("investor", "Fund folios (INR)");
     await answer("PLACEHOLDER PHARMA LIMITED", "skip");
     await showAllRows();
@@ -3569,10 +3597,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await openParts();
     const [nsdlKey, cdslKey, otherFolioKey, leftOutFolioKey] = await Promise.all(
       [nsdlTitle, cdslTitle, otherFolioTitle, leftOutFolioTitle].map((title) => sourceSelect(title).getAttribute("id")));
-    await saveChoices([[statementKey, "holdings-2"], [leftOutFolioKey, "left-out"]]);
+    await saveChoices([[statementKey!, "holdings-2"], [leftOutFolioKey!, "left-out"]]);
     const beforeIgnored = await storage();
     const notHoldings = ", which doesn't track holdings. A snapshot saved there wouldn't change its holdings, so choose again.";
-    await saveChoices([[nsdlKey, "account-1"], [cdslKey, "unset-1"]]);
+    await saveChoices([[nsdlKey!, "account-1"], [cdslKey!, "unset-1"]]);
     const ignoredChoices = await storage();
     await readHoldings();
     await answer("PLACEHOLDER PHARMA LIMITED", "skip");
@@ -3580,9 +3608,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await frame.getByText(`Chosen before: Mutual funds${notHoldings}`, { exact: true }).waitFor();
     await frame.getByText(`Chosen before: Not set${notHoldings}`, { exact: true }).waitFor();
     assert.equal(await saveHoldings.isDisabled(), true);
-    assert.match(await sourceSelect(nsdlTitle).textContent(), /Choose an account/);
-    assert.match(await sourceSelect(cdslTitle).textContent(), /Choose an account/);
-    assert.match(await sourceSelect(otherFolioTitle).textContent(), /Same as above \(Fund folios\)/);
+    assert.match((await sourceSelect(nsdlTitle).textContent())!, /Choose an account/);
+    assert.match((await sourceSelect(cdslTitle).textContent())!, /Choose an account/);
+    assert.match((await sourceSelect(otherFolioTitle).textContent())!, /Same as above \(Fund folios\)/);
     // Go to the question opens Save part of it to another account and goes to the first select to choose.
     await partButton.click();
     await footer.getByText("1 question left: the account choice before saving.", { exact: true }).waitFor();
@@ -3600,14 +3628,14 @@ const runPageChecks = async (tab, frame, browser, group) => {
     part();
     // So is a remembered account for the whole statement, which isn't needed while each folio and
     // demat account has its own account or is left out.
-    await saveChoices([[nsdlKey, "holdings-1"], [cdslKey, "holdings-1"], [statementKey, "unset-1"]]);
+    await saveChoices([[nsdlKey!, "holdings-1"], [cdslKey!, "holdings-1"], [statementKey!, "unset-1"]]);
     await readHoldings();
     await answer("PLACEHOLDER PHARMA LIMITED", "skip");
     await openParts();
     await frame.getByText(`Chosen before: Not set${notHoldings}`, { exact: true }).waitFor();
-    assert.match(await investorSelect.textContent(), /Choose an account/);
-    assert.match(await sourceSelect(otherFolioTitle).textContent(), /Same as above/);
-    assert.doesNotMatch(await sourceSelect(otherFolioTitle).textContent(), /Fund folios/);
+    assert.match((await investorSelect.textContent())!, /Choose an account/);
+    assert.match((await sourceSelect(otherFolioTitle).textContent())!, /Same as above/);
+    assert.doesNotMatch((await sourceSelect(otherFolioTitle).textContent())!, /Fund folios/);
     assert.equal(await saveHoldings.isDisabled(), true, "the folio goes with the statement, which has no account");
     await choose(otherFolioTitle, "Fund folios (INR)");
     await frame.getByRole("button", { name: /^(Update|Save) holdings$/, disabled: false }).waitFor();
@@ -3628,7 +3656,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       snapshots: window.host.snapshots, saves: window.host.saves, assets: window.host.assets, quotes: window.host.quotes,
       pricingModes: window.host.pricingModes, storage: [...window.host.storage],
     }));
-    await saveChoices([[nsdlKey, "hidden-2"], [cdslKey, "archived-3"], [otherFolioKey, "gone-1"]]);
+    await saveChoices([[nsdlKey!, "hidden-2"], [cdslKey!, "archived-3"], [otherFolioKey!, "gone-1"]]);
     await readHoldings();
     await answer("PLACEHOLDER PHARMA LIMITED", "skip");
     await openParts();
@@ -3637,9 +3665,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
     for (const [title, note] of [[nsdlTitle, hiddenDemat], [cdslTitle, oldDemat], [otherFolioTitle, missing]]) {
       assert.equal((await descriptionOf(sourceSelect(title))).at(-1), note);
     }
-    for (const title of [nsdlTitle, cdslTitle, otherFolioTitle]) assert.match(await sourceSelect(title).textContent(), /Choose an account/);
-    assert.match(await sourceSelect(leftOutFolioTitle).textContent(), /Don't save/);
-    assert.match(await investorSelect.textContent(), /Fund folios/);
+    for (const title of [nsdlTitle, cdslTitle, otherFolioTitle]) assert.match((await sourceSelect(title).textContent())!, /Choose an account/);
+    assert.match((await sourceSelect(leftOutFolioTitle).textContent())!, /Don't save/);
+    assert.match((await investorSelect.textContent())!, /Fund folios/);
     await rememberedNote(investorSelect, "Chosen last time.");
     assert.equal(await saveHoldings.isDisabled(), true);
     await choose(nsdlTitle, "Demat (INR)");
@@ -3648,9 +3676,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await choose(otherFolioTitle, "Don't save");
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 0);
     await frame.getByRole("button", { name: /^(Update|Save) holdings$/, disabled: false }).waitFor();
-    const depository = JSON.parse(await readFile("tests/fixtures/made-up-nsdl.json", "utf8"));
-    const isins = (type) => depository.accounts.find((a) => a.type === type).equities
-      .concat(...["mutual_funds", "bonds"].map((kind) => depository.accounts.find((a) => a.type === type)[kind])).map((h) => h.isin);
+    type DepositoryIsins = { type: string } & Record<"equities" | "mutual_funds" | "bonds", { isin: string }[]>;
+    const depository: { accounts: DepositoryIsins[] } = JSON.parse(await readFile("tests/fixtures/made-up-nsdl.json", "utf8"));
+    const isins = (type: string) => depository.accounts.find((a) => a.type === type)!.equities
+      .concat(...(["mutual_funds", "bonds"] as const).map((kind) => depository.accounts.find((a) => a.type === type)![kind])).map((h) => h.isin);
     const savesBefore = JSON.parse(beforeUnavailableHoldings).saves.length;
     // Fund folios' Gilt fund can't be read, so what will be saved can't be worked out, and saving waits.
     // Opening the page again reads Wealthfolio again.
@@ -3683,7 +3712,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await focused(frame.getByText("Holdings saved", { exact: true }), "Update holdings");
     const savedTo = await hosted(() => ({ saves: window.host.saves, snapshots: window.host.snapshots }));
     assert.deepEqual(savedTo.saves.slice(savesBefore).map((s) => [s.accountId, s.date]).sort(), [["holdings-1", "2025-03-31"], ["holdings-2", "2025-03-31"]]);
-    for (const [accountId, own] of [["holdings-1", isins("NSDL Demat Account")], ["holdings-2", [...isins("CDSL Demat Account"), "GILT"]]]) {
+    for (const [accountId, own] of [["holdings-1", isins("NSDL Demat Account")], ["holdings-2", [...isins("CDSL Demat Account"), "GILT"]]] as const) {
       const symbols = savedTo.snapshots[accountId]["2025-03-31"].holdings.map((h) => h.symbol);
       assert.ok(symbols.length > 1 && symbols.every((symbol) => own.includes(symbol)), `${accountId}: ${symbols}`);
     }
@@ -3691,7 +3720,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // the statement, and the folio left out.
     await tab.frames()[1].waitForFunction(([nsdl, cdsl, folio, statement]) => {
       const s = window.host.storage;
-      return s.get(nsdl) === "holdings-1" && !s.has(cdsl) && s.get(folio) === "left-out" && s.get(statement) === "holdings-2";
+      return s.get(nsdl!) === "holdings-1" && !s.has(cdsl!) && s.get(folio!) === "left-out" && s.get(statement!) === "holdings-2";
     }, [nsdlKey, cdslKey, otherFolioKey, statementKey]);
     await hosted((state) => {
       const { storage, ...saved } = JSON.parse(state);
@@ -3704,17 +3733,17 @@ const runPageChecks = async (tab, frame, browser, group) => {
 
     part();
     // The statement's own ignored account is needed only by the rows that go with it.
-    await saveChoices([[statementKey, "hidden-2"]]);
+    await saveChoices([[statementKey!, "hidden-2"]]);
     await readHoldings();
     await answer("PLACEHOLDER PHARMA LIMITED", "skip");
     await frame.getByText(hiddenDemat, { exact: true }).waitFor();
     assert.deepEqual((await descriptionOf(investorSelect)).slice(-2), [hiddenDemat, "Used again for your next statement."]);
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 1);
-    assert.match(await investorSelect.textContent(), /Choose an account/);
+    assert.match((await investorSelect.textContent())!, /Choose an account/);
     await openParts();
     for (const title of [cdslTitle, otherFolioTitle]) {
-      assert.match(await sourceSelect(title).textContent(), /Same as above/);
-      assert.doesNotMatch(await sourceSelect(title).textContent(), /\(/, "nothing is chosen for the statement");
+      assert.match((await sourceSelect(title).textContent())!, /Same as above/);
+      assert.doesNotMatch((await sourceSelect(title).textContent())!, /\(/, "nothing is chosen for the statement");
     }
     assert.equal(await saveHoldings.isDisabled(), true);
     await choose(cdslTitle, "Demat (INR)");
@@ -3728,7 +3757,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // With no account left that tracks holdings, each select offers a new account, and still says why
     // each choice is ignored, so nothing is preselected. Each read loads the accounts again, so the
     // next one offers the account added meanwhile too.
-    await saveChoices([[nsdlKey, "holdings-1"], [cdslKey, "holdings-1"]]);
+    await saveChoices([[nsdlKey!, "holdings-1"], [cdslKey!, "holdings-1"]]);
     const withDemat = await storage();
     const beforeHidden = await accountList();
     await editAccounts({ "holdings-1": { isActive: false }, "holdings-2": { isActive: false } });
@@ -3741,7 +3770,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       [cdslTitle, unavailable("Demat, which is hidden in Wealthfolio")],
     ]) {
       const select = label === "ANANYA R TESTWALA's holdings" ? investorSelect : sourceSelect(label);
-      assert.match(await select.textContent(), /Choose an account/, label);
+      assert.match((await select.textContent())!, /Choose an account/, label);
       // The note follows its select.
       const next = await select.evaluate((element, note) => {
         const shown = [...document.querySelectorAll("p")].find((p) => p.textContent === note && element.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -3769,7 +3798,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await setAccountList(beforeHidden);
     await readHoldings();
     assert.equal(await frame.getByText(/^Chosen before:/).count(), 0);
-    assert.match(await investorSelect.textContent(), /Fund folios/);
+    assert.match((await investorSelect.textContent())!, /Fund folios/);
     await answer("PLACEHOLDER PHARMA LIMITED", "skip");
     await frame.getByRole("button", { name: /^(Update|Save) holdings$/, disabled: false }).waitFor();
     assert.deepEqual(await storage(), withDemat);
@@ -3808,7 +3837,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const usdTexts = (await usdOptions.allTextContents()).map((t) => t.replace(/\s+/g, " ").trim());
     assert.deepEqual(usdTexts, [`Democorp Bank ADR USD FAKE · DMCB ${inUsd}`, "National Stock Exchange (NSE) Democorp Bank Ltd · FAKE · DEMOCORPBK.NS"]);
     assert.deepEqual(await usdOptions.evaluateAll((labels) => labels.map((label) =>
-      [...label.querySelectorAll("[data-slot=badge]")].map((b) => `${b.textContent} ${b.dataset.variant}`))), [["USD warning-subtle"], []]);
+      [...label.querySelectorAll<HTMLElement>("[data-slot=badge]")].map((b) => `${b.textContent} ${b.dataset.variant}`))), [["USD warning-subtle"], []]);
     assert.equal(await quotedIn(frame).count(), 1);
     // Picked without a pointer: this page has no Wealthfolio CSS, so the label is an inline box broken
     // over several lines, and a pointer click's hit test misses it. With Wealthfolio's CSS it's a block
@@ -3855,10 +3884,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await frame.getByText("Skipped (1)", { exact: true }).waitFor();
     await frame.getByRole("button", { name: "Change: PLACEHOLDER PHARMA LIMITED, skipped", exact: true }).waitFor();
     await frame.getByText("Testbridge Corporate Bond Fund - Regular Plan - IDCW Payout. Their account in “Save to” is set to Don't save.", { exact: false }).waitFor();
-    const nsdl = JSON.parse(await readFile("tests/fixtures/made-up-nsdl.json", "utf8"));
+    const nsdl: DepositoryData = JSON.parse(await readFile("tests/fixtures/made-up-nsdl.json", "utf8"));
     const rendered = await frame.locator("body").innerText();
     for (const number of nsdl.accounts.flatMap((a) => [a.dp_id, a.client_id]).filter(Boolean)) {
-      assert.equal(rendered.includes(number), false, `A depository identifier is visible: ${number}`);
+      assert.equal(rendered.includes(number!), false, `A depository identifier is visible: ${number}`);
     }
     // Shares print no cost: added, or unknown. A bond's cost defaults to its face value.
     const demat = await snapshotTable("Demat");
@@ -3871,9 +3900,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await setCost(ready("FICTIVA FINANCE LIMITED SR I 8.10 NCD 15AP31"), "45,000");
     await ready("FICTIVA FINANCE LIMITED SR I 8.10 NCD 15AP31").getByText(/^Purchase cost ₹45,000, added by you · /).waitFor();
     assert.equal(await ready("DEMOCORP INFRA BONDS LIMITED 7.60 BD 30SP33").getByText(priced, { exact: true }).count(), 0);
-    assert.equal((await ready("FICTIVA POWER AND LIGHT LIMITED").locator("td").first().textContent()).trim(), "150");
+    assert.equal((await ready("FICTIVA POWER AND LIGHT LIMITED").locator("td").first().textContent())!.trim(), "150");
     const shortRow = ready("SAMPLEWORKS TECHNOLOGIES LIMITED");
-    assert.equal((await shortRow.locator("td").first().textContent()).trim(), "520");
+    assert.equal((await shortRow.locator("td").first().textContent())!.trim(), "520");
     await shortRow.getByText("Mutual funds also holds it.", { exact: true }).waitFor();
     // A cost is the whole input, checked: with a letter it stays open, says how to enter it, and
     // never saves part of it. Save or Cancel gives the focus back to the row's cost button, and the
@@ -3936,10 +3965,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await stayedOutside("Update holdings");
     // The funds already tracked elsewhere are named after saving, apart from what was saved.
     await frame.getByText(/^1 fund already tracked in Mutual funds wasn't saved here too[.;]/).waitFor();
-    const snapshot = (id, date) => hosted(([id, date]) => window.host.snapshots[id][date], [id, date]);
+    const snapshot = (id: string, date: string) => hosted(([id, date]) => window.host.snapshots[id][date], [id, date]);
     const first = await snapshot("holdings-1", "2025-03-31");
     for (const isin of ["INEZ90A01017", "INEZ90C01021"]) {
-      assert.equal(first.holdings.find((h) => h.symbol === isin).assetId, undefined);
+      assert.equal(first.holdings.find((h) => h.symbol === isin)!.assetId, undefined);
       const ref = `${isin}@XBOM`;
       const records = Object.entries(await storage()).filter(([key]) => key.startsWith("holdings-imported:"))
         .map(([, value]) => JSON.parse(value).dates["2025-03-31"]).filter((entry) => entry?.refs[ref]);
@@ -3952,7 +3981,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // Two accounts were saved, and only one's history wasn't: the line names it.
     await frame.getByText(/^Holdings saved in (Demat|Fund folios), but the import history couldn't be saved\. The next import may not know which holdings this statement added\.$/).waitFor();
     const indexes = Object.entries(await storage()).filter(([key]) => key.startsWith("holdings-sources:"));
-    assert.ok(indexes.some(([, value]) => Object.values(JSON.parse(value)).some((keys) => keys.includes(unindexedAside))));
+    assert.ok(indexes.some(([, value]) => Object.values<string[]>(JSON.parse(value)).some((keys) => keys.includes(unindexedAside))));
     await hosted((key) => { window.host.storage.delete(key); }, unindexedAside);
     await hosted(() => { window.host.failGetProfileIds = []; });
     assert.deepEqual(first.cash, {});
@@ -3978,7 +4007,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       [["INEZ91A07012", null, "MANUAL"], ["INEZ91B07028", null, "MANUAL"], ["INEZ92A07036", null, "MANUAL"], ["INEZ93A08016", null, null]],
     );
     const fromHost = await hosted(() => ({ quotes: window.host.quotes, assets: window.host.assets, modes: window.host.pricingModes }));
-    const closes = (id) => (fromHost.quotes[id] ?? []).map((q) => [q.timestamp.slice(0, 10), q.close, q.dataSource]);
+    const closes = (id: string) => (fromHost.quotes[id] ?? []).map((q) => [q.timestamp.slice(0, 10), q.close, q.dataSource]);
     // The statement's price, over the average cost the save wrote; NSDL prints value ÷ bonds, CDSL the market price.
     assert.deepEqual(closes("bond-created-001"), [["2025-03-31", 1000, "MANUAL"]]);
     assert.equal(fromHost.quotes["bond-created-001"][0].id, "bond-created-001_2025-03-31_MANUAL");
@@ -3990,10 +4019,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.equal(ncd.name, "FICTIVA FINANCE LIMITED SR I 8.10 NCD 15AP31");
     assert.equal(ncd.notes, "");
     assert.equal(fromHost.modes.INEZ91A07012, "MANUAL");
-    assert.deepEqual(ncd.metadata.bond, { isin: "INEZ91A07012", maturityDate: "2031-04-15", couponRate: 0.081, couponFrequency: "ANNUAL", faceValue: 1000 });
-    assert.equal(ncd.metadata.casStatement.couponFrequency, "Once a year");
-    assert.equal(fromHost.assets["asset-INEZ91B07028"].metadata.casStatement.couponFrequency, "On Maturity");
-    assert.equal(fromHost.assets["asset-INEZ91B07028"].metadata.bond.couponFrequency, undefined);
+    assert.deepEqual(ncd.metadata!.bond, { isin: "INEZ91A07012", maturityDate: "2031-04-15", couponRate: 0.081, couponFrequency: "ANNUAL", faceValue: 1000 });
+    assert.equal(ncd.metadata!.casStatement!.couponFrequency, "Once a year");
+    assert.equal(fromHost.assets["asset-INEZ91B07028"].metadata!.casStatement!.couponFrequency, "On Maturity");
+    assert.equal(fromHost.assets["asset-INEZ91B07028"].metadata!.bond!.couponFrequency, undefined);
     assert.deepEqual(fromHost.assets["asset-INEZ93A08016"].metadata, {
       casStatement: { name: "DEMOCORP INFRA BONDS LIMITED 7.60 BD 30SP33", isin: "INEZ93A08016" }, bond: { isin: "INEZ93A08016" },
     });
@@ -4001,9 +4030,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // The host's local result is EQUITY: resolve the old MUTUALFUND choice before saving its quote.
     assert.equal(JSON.parse((await storage())["isin:INFZ91T01NF4"]).assetId, undefined);
     assert.equal(JSON.parse((await storage())["isin:INFZ91T01NF4"]).instrumentType, "MUTUALFUND");
-    assert.equal(first.holdings.find((h) => h.symbol === "INFZ91T01NF4").assetId, "older-fund-012");
+    assert.equal(first.holdings.find((h) => h.symbol === "INFZ91T01NF4")!.assetId, "older-fund-012");
     assert.deepEqual(fromHost.quotes["older-fund-012"].map((q) => [q.close, q.notes]), [[
-      Number(nsdl.accounts.flatMap((a) => a.mutual_funds).find((h) => h.isin === "INFZ91T01NF4").nav), "Keep the older fund quote note",
+      Number(nsdl.accounts.flatMap((a) => a.mutual_funds).find((h) => h.isin === "INFZ91T01NF4")!.nav), "Keep the older fund quote note",
     ]]);
     assert.deepEqual(Object.entries(fromHost.assets).filter(([, a]) => a.symbol === "INFZ91T01NF4").map(([id]) => id), ["older-fund-012"]);
     assert.equal(fromHost.modes.INFZ91T01NF4, "MANUAL");
@@ -4018,7 +4047,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
         ["INFZ90K01BA1", "3540.293"],
       ],
     );
-    assert.equal(funds.holdings.find((h) => h.symbol === "GILT").averageCost, "100");
+    assert.equal(funds.holdings.find((h) => h.symbol === "GILT")!.averageCost, "100");
     await hosted((renamed) => { for (const id of renamed) window.host.assets[id].displayCode = window.host.assets[id].symbol; }, renamed);
 
     part();
@@ -4029,7 +4058,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       pricingModes: window.host.pricingModes, storage: [...window.host.storage], accounts: window.host.accounts,
     }));
     const longKeptHolding = "HoldingWithALongNameAndNoSpacesInTheKeptStatementDisclosure";
-    const resetKeptDate = async (allInDemat = false, accountName = "Demat", accountFields = {}) => {
+    const resetKeptDate = async (allInDemat = false, accountName = "Demat", accountFields: Record<string, Partial<HostAccount>> = {}) => {
       await leaveReview();
       await hosted(([saved, allInDemat, accountName, keys, longHolding, accountFields]) => {
         const { storage, ...state } = JSON.parse(saved);
@@ -4042,17 +4071,17 @@ const runPageChecks = async (tab, frame, browser, group) => {
         // Keep an unmatched statement holding of a demat account that goes to Demat open, so keeping
         // Demat must remove its question.
         window.host.storage.delete("isin:INEZ90C01021");
-        window.host.accounts.find((a) => a.id === "holdings-1").name = accountName;
-        for (const [id, fields] of Object.entries(accountFields)) Object.assign(window.host.accounts.find((a) => a.id === id), fields);
+        window.host.accounts.find((a) => a.id === "holdings-1")!.name = accountName;
+        for (const [id, fields] of Object.entries(accountFields)) Object.assign(window.host.accounts.find((a) => a.id === id)!, fields);
         if (accountName !== "Demat") {
           const key = "isin:INEZ90A01017";
-          window.host.storage.set(key, JSON.stringify({ ...JSON.parse(window.host.storage.get(key)), name: longHolding }));
+          window.host.storage.set(key, JSON.stringify({ ...JSON.parse(window.host.storage.get(key)!), name: longHolding }));
           window.host.assets["asset-INEZ90A01017"].name = longHolding;
         }
         // Demat still holds the Liquid fund even when its folio is now sent elsewhere.
         const liquid = window.host.snapshots["holdings-2"]["2025-03-31"].holdings.find((h) => h.symbol === "INFZ90K01LQ6");
-        window.host.snapshots["holdings-1"]["2025-03-31"].holdings.push(structuredClone(liquid));
-      }, [beforeKeptDate, allInDemat, accountName, [statementKey, nsdlKey, cdslKey, otherFolioKey, leftOutFolioKey], longKeptHolding, accountFields]);
+        window.host.snapshots["holdings-1"]["2025-03-31"].holdings.push(structuredClone(liquid!));
+      }, [beforeKeptDate, allInDemat, accountName, [statementKey!, nsdlKey!, cdslKey!, otherFolioKey!, leftOutFolioKey!], longKeptHolding, accountFields] satisfies [string, boolean, string, string[], string, Record<string, Partial<HostAccount>>]);
       await readHoldings();
     };
     const keptDateCard = (account = "Demat") => askCard(`${account} already has holdings saved for 31 Mar 2025`);
@@ -4112,7 +4141,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await focused(footer.locator("[tabindex='-1']").first(), "Keep the folio in the kept account, nothing left to save");
     await said.getByText("Nothing will be saved. The holdings in Demat for 31 Mar 2025 are kept.", { exact: true }).waitFor();
     await openParts();
-    assert.match(await sourceSelect(otherFolioTitle).textContent(), /^Demat \(INR\)$/);
+    assert.match((await sourceSelect(otherFolioTitle).textContent())!, /^Demat \(INR\)$/);
     await footer.getByText("Nothing will change: you kept the holdings already saved in Demat for 31 Mar 2025.", { exact: true }).waitFor();
     const beforeKeptFinish = await hosted(() => ({ saves: window.host.saves.length, snapshots: window.host.snapshots }));
     await footer.getByRole("button", { name: "Finish", exact: true }).click();
@@ -4212,7 +4241,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const balancedName = "Fictiva Balanced Advantage Fund - Direct Plan - IDCW Reinvestment";
     const changePanelOf = () => frame.locator("[data-focus-first]");
     // Changes a ready holding to a result its Change panel finds for `query`, or to its only result.
-    const changeTo = async (row, query, result) => {
+    const changeTo = async (row: Locator, query?: string, result?: string | RegExp) => {
       await row.getByRole("button", { name: /^Change: / }).click();
       const panel = changePanelOf();
       await panel.waitFor();
@@ -4240,7 +4269,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       if (await question("PLACEHOLDER PHARMA LIMITED").count()) await answer("PLACEHOLDER PHARMA LIMITED", "skip");
       await settled();
     };
-    const replaceAndSave = async (oldName, newName, oldSymbol) => {
+    const replaceAndSave = async (oldName: string, newName: string, oldSymbol: string) => {
       // Named as the statement prints it; the answers go by the assets' names.
       const card = askCard(`Fictiva Balanced Advantage Fund is now matched to ${newName}`);
       await card.getByText(`Fund folios holds it as ${oldName} (${oldSymbol} · XBOM).`, { exact: true }).waitFor();
@@ -4252,8 +4281,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
       assert.equal(await frame.locator(`[id="${note}"]`).textContent(), `${newName} isn't saved, so its units aren't counted twice.`);
       // Replacing says when to, tied to it: import records hold identifiers, not units.
       const caution = await frame.locator(`[id="${await replace.getAttribute("aria-describedby")}"]`).textContent();
-      assert.ok(caution.startsWith(`Replace ${oldName} only if all its units came from `) &&
-        caution.endsWith(": imports don't record how many units each folio, demat account or PRAN added."), caution);
+      assert.ok(caution!.startsWith(`Replace ${oldName} only if all its units came from `) &&
+        caution!.endsWith(": imports don't record how many units each folio, demat account or PRAN added."), caution!);
       // Until it's answered, neither row is ready or left out, and the old asset is kept.
       assert.equal(await ready(newName).count(), 0);
       assert.equal(await statusOf(await snapshotTable("Fund folios"), oldName), "Kept");
@@ -4307,7 +4336,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await replaceBoth();
     await saveHoldings.click();
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
-    assert.equal((await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "INFZ90K01FC8").quantity, "2892.104");
+    assert.equal((await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "INFZ90K01FC8")!.quantity, "2892.104");
     await reread();
     // Asked as one card: its answers name the holding after their visible text, for screen readers.
     const flexiCard = askCard("Fund INFZ90K01FC8 is already tracked in Mutual funds");
@@ -4363,7 +4392,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await replaceBoth();
     await saveHoldings.click();
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
-    assert.equal((await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "INFZ90K01LQ6").quantity, "8.053");
+    assert.equal((await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "INFZ90K01LQ6")!.quantity, "8.053");
 
     part();
     // Once that fund is no longer listed, the remembered import still asks about it, also after its
@@ -4449,13 +4478,13 @@ const runPageChecks = async (tab, frame, browser, group) => {
       window.host.soldIsins.push("INEZ90A01017", "INEZ90B01015", "INEZ90C01021", "INFZ90K01NE8", "INEZ91A07012", "INEZ91B07028");
       const share = window.host.snapshots["holdings-1"]["2025-03-31"].holdings.find((h) => h.symbol === "INEZ92A01013");
       window.host.pricingModes.INEZ92A01013 = "MANUAL";
-      share.averageCost = "12";
+      share!.averageCost = "12";
       window.host.quotes["asset-INEZ92A01013"] = [
         { id: "share-provider", assetId: "asset-INEZ92A01013", timestamp: "2025-03-31T16:00:00Z", createdAt: "2025-03-31T16:30:00Z", open: 790, high: 810, low: 780, close: 800, adjclose: 795, volume: 420, currency: "INR", dataSource: "YAHOO", notes: "Keep the share's quote note" },
       ];
       const gilt = window.host.snapshots["holdings-2"]["2025-03-31"].holdings.find((h) => h.symbol === "GILT");
       window.host.pricingModes.GILT = "MANUAL";
-      gilt.averageCost = "3";
+      gilt!.averageCost = "3";
       window.host.quotes["asset-gilt"] = [
         { id: "q1", assetId: "asset-gilt", timestamp: "2025-02-28T12:00:00Z", createdAt: "", open: 105, high: 105, low: 105, close: 105, adjclose: 105, volume: 0, currency: "INR", dataSource: "MANUAL" },
         { id: "provider", assetId: "asset-gilt", timestamp: "2025-02-28T16:00:00Z", createdAt: "", open: 115, high: 115, low: 115, close: 115, adjclose: 115, volume: 0, currency: "INR", dataSource: "YAHOO" },
@@ -4479,7 +4508,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await reread();
     await frame.getByText("9 holdings", { exact: true }).waitFor();
     await openParts();
-    assert.match(await sourceSelect(nsdlTitle).textContent(), /Demat/);
+    assert.match((await sourceSelect(nsdlTitle).textContent())!, /Demat/);
     // Each is counted as its asset is: an EQUITY share in shares, a fund in units, a BOND in bonds.
     for (const [name, held] of [
       ["Fund INEZ90A01017", "[\\d,]+ shares"],
@@ -4504,9 +4533,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.deepEqual((await snapshot("holdings-2", "2025-03-31")).holdings.map((h) => h.symbol), ["GILT", "EARLIER", "PROVIDER", "INFZ90K01BA1"]);
     assert.deepEqual((await snapshot("holdings-2", "2025-03-31")).cash, { INR: "1500" });
     const after = await hosted(() => ({ quotes: window.host.quotes, modes: window.host.pricingModes }));
-    const on = (id, day) => after.quotes[id].filter((q) => q.timestamp.startsWith(day) && q.dataSource === "MANUAL").map((q) => q.close);
+    const on = (id: string, day: string) => after.quotes[id].filter((q) => q.timestamp.startsWith(day) && q.dataSource === "MANUAL").map((q) => q.close);
     assert.deepEqual(on("asset-INEZ92A01013", "2025-03-31"), [845.2]);
-    assert.equal(after.quotes["asset-INEZ92A01013"].find((q) => q.dataSource === "MANUAL").notes, "Keep the share's quote note");
+    assert.equal(after.quotes["asset-INEZ92A01013"].find((q) => q.dataSource === "MANUAL")!.notes, "Keep the share's quote note");
     // Both provider rows survive; the kept manual quote retains every original field and its legacy ID.
     assert.deepEqual(after.quotes["asset-INEZ92A01013"].find((q) => q.id === "share-provider"), quotesBeforeSave["asset-INEZ92A01013"][0]);
     for (const original of quotesBeforeSave["asset-gilt"]) assert.deepEqual(after.quotes["asset-gilt"].find((q) => q.id === original.id), original);
@@ -4576,7 +4605,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // their global pricing mode. The next read finds the hidden account archived, tracking transactions.
     await hosted((isins) => {
       window.host.soldIsins = isins.filter((isin) => isin !== "INEZ90A01017");
-      Object.assign(window.host.accounts.find((a) => a.id === "archived-1"), { trackingMode: "TRANSACTIONS", isArchived: true });
+      Object.assign(window.host.accounts.find((a) => a.id === "archived-1")!, { trackingMode: "TRANSACTIONS", isArchived: true });
       window.host.pricingModes.INEZ90A01017 = "MANUAL";
       window.host.snapshots["archived-1"] = {
         "2025-03-31": { holdings: [{ symbol: "INEZ90A01017", quantity: "1", averageCost: "20", currency: "INR" }], cash: {}, source: "CALCULATED" },
@@ -4594,7 +4623,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // scheme. A scheme without units is left out. A PRAN's remembered account that's archived is
     // ignored too, though it doesn't track holdings either.
     const scheme = "NPS TRUST- A/C TEST PENSION FUND LIMITED SCHEME E - TIER I";
-    const pranKey = (pran) => `holdings-source:${createHash("sha256").update(`cas-importer holdings source nps|${pran}`).digest("hex")}`;
+    const pranKey = (pran: string) => `holdings-source:${createHash("sha256").update(`cas-importer holdings source nps|${pran}`).digest("hex")}`;
     await hosted(() => {
       window.host.onlyNps = [
         { scheme: "NPS TRUST- A/C TEST PENSION FUND LIMITED SCHEME E - TIER I", units: "40" },
@@ -4615,7 +4644,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.equal(await frame.getByText(/^AMFI (isn't|may not be) added/).count(), 0);
     await openParts();
     await frame.getByText(oldFunds, { exact: true }).waitFor();
-    assert.match(await sourceSelect("NPS account (PRAN XXXXXXXX9001)").textContent(), /Choose an account/);
+    assert.match((await sourceSelect("NPS account (PRAN XXXXXXXX9001)").textContent())!, /Choose an account/);
     // An NPS scheme's results have no plan or option badges, even when their names give them.
     const npsBox = npsCard.getByRole("textbox", { name: /^Search by name for / });
     await npsBox.fill("Fictiva Flexi Cap");
@@ -4630,7 +4659,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await changePanelOf().getByRole("button", { name: /^(None of these: use|Use) the price on the statement for / }).click();
     await ready(scheme).getByText(/^Prices from the statement · chosen by you/).waitFor();
     // Its investor is the statement's name, not the PAN of the earlier statements, so nothing else is remembered.
-    assert.match(await investorSelect.textContent(), /Choose an account/);
+    assert.match((await investorSelect.textContent())!, /Choose an account/);
     await footer.getByText("1 question left: the account choice before saving.", { exact: true }).waitFor();
     assert.equal(await saveHoldings.isDisabled(), true);
     // A Change open on a holding whose account isn't chosen yet stays open on its row once the account
@@ -4648,7 +4677,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await saveHoldings.click();
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
     const pension = (await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "NPS-TEST-E-TIER-I");
-    assert.deepEqual([pension.quantity, pension.name, pension.instrumentType, pension.dataSource, pension.exchangeMic ?? null], ["40", scheme, "EQUITY", "MANUAL", null]);
+    assert.deepEqual([pension!.quantity, pension!.name, pension!.instrumentType, pension!.dataSource, pension!.exchangeMic ?? null], ["40", scheme, "EQUITY", "MANUAL", null]);
     const npsHost = await hosted(() => ({ quotes: window.host.quotes["pension-created-007"], asset: window.host.assets["pension-created-007"] }));
     assert.deepEqual(npsHost.quotes.map((q) => [q.timestamp, q.close, q.dataSource, q.currency]), [["2025-03-31T12:00:00.000Z", 25.5, "MANUAL", "INR"]]);
     assert.deepEqual(npsHost.asset.metadata, { casStatement: { scheme, fundManager: "TEST PENSION FUND LIMITED", tier: "I", assetClass: "E" } });
@@ -4667,7 +4696,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await saveHoldings.click();
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
     assert.deepEqual(await hosted(() => window.host.quotes["pension-created-007"].map((q) => [q.id, q.timestamp, q.close])), npsHost.quotes.map((q) => [q.id, q.timestamp, q.close]));
-    assert.equal((await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "NPS-TEST-E-TIER-I").assetId, "pension-created-007");
+    assert.equal((await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "NPS-TEST-E-TIER-I")!.assetId, "pension-created-007");
 
     part();
     // Another PRAN shares the scheme's asset; a later statement adds a dated quote and preserves the earlier snapshot.
@@ -4682,8 +4711,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await sameDay("Demat", "30 Apr 2025").dispatchEvent("click");
     await saveHoldings.click();
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
-    assert.equal((await snapshot("holdings-1", "2025-04-30")).holdings.find((h) => h.symbol === "NPS-TEST-E-TIER-I").assetId, "pension-created-007");
-    assert.equal((await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "NPS-TEST-E-TIER-I").quantity, "40");
+    assert.equal((await snapshot("holdings-1", "2025-04-30")).holdings.find((h) => h.symbol === "NPS-TEST-E-TIER-I")!.assetId, "pension-created-007");
+    assert.equal((await snapshot("holdings-2", "2025-03-31")).holdings.find((h) => h.symbol === "NPS-TEST-E-TIER-I")!.quantity, "40");
     assert.deepEqual(await hosted(() => window.host.quotes["pension-created-007"].map((q) => [q.timestamp.slice(0, 10), q.close, q.id])), [
       ["2025-03-31", 25.5, "pension-created-007_2025-03-31_MANUAL"], ["2025-04-30", 25.5, "pension-created-007_2025-04-30_MANUAL"],
     ]);
@@ -4755,8 +4784,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.deepEqual([unheld.asset.name, unheld.asset.displayCode, unheld.asset.notes, unheld.asset.kind, unheld.asset.providerConfig], [
       "My pension", "MY-PENSION", "Keep these notes", "OTHER", { preferred_provider: "CUSTOM", overrides: { CUSTOM: { symbol: "pension" } } },
     ]);
-    assert.deepEqual(unheld.asset.metadata.custom, { keep: true });
-    assert.equal(unheld.asset.metadata.casStatement.scheme, scheme);
+    assert.deepEqual(unheld.asset.metadata!.custom, { keep: true });
+    assert.equal(unheld.asset.metadata!.casStatement!.scheme, scheme);
     assert.equal(await unfinishedLines.count(), 0);
 
     part();
@@ -4874,7 +4903,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
 
     part();
     // ECNQUOTE, like MUTUALFUND above, is an older provider label for a canonical EQUITY asset.
-    const relabel = (type, keepId = true) => hosted(([type, keepId]) => {
+    const relabel = (type: string, keepId = true) => hosted(([type, keepId]) => {
       for (const [key, value] of window.host.storage) {
         if (!key.startsWith("nps:")) continue;
         const choice = JSON.parse(value);
@@ -4955,11 +4984,11 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const partial = await hosted(() => ({ quotes: window.host.quotes, assets: window.host.assets, snapshots: window.host.snapshots }));
     assert.equal(partial.snapshots["holdings-1"]["2025-05-31"], undefined);
     assert.equal(partial.snapshots["holdings-2"]["2025-05-31"].holdings.length, 2);
-    assert.equal(partial.quotes["pension-created-007"].find((q) => q.timestamp.startsWith("2025-05-31")).close, 25.5);
-    assert.equal(partial.quotes["pension-g-009"].find((q) => q.timestamp.startsWith("2025-05-31")).close, 20);
-    assert.equal(partial.quotes["pension-c-010"].find((q) => q.timestamp.startsWith("2025-05-31")).close, 25.5);
+    assert.equal(partial.quotes["pension-created-007"].find((q) => q.timestamp.startsWith("2025-05-31"))!.close, 25.5);
+    assert.equal(partial.quotes["pension-g-009"].find((q) => q.timestamp.startsWith("2025-05-31"))!.close, 20);
+    assert.equal(partial.quotes["pension-c-010"].find((q) => q.timestamp.startsWith("2025-05-31"))!.close, 25.5);
     assert.equal(partial.assets["pension-g-009"].metadata, undefined);
-    assert.equal(partial.assets["pension-c-010"].metadata.casStatement.assetClass, "E");
+    assert.equal(partial.assets["pension-c-010"].metadata!.casStatement!.assetClass, "E");
 
     part();
     // The price is retried on its own, once its asset can be read; the details still aren't saved.
@@ -4968,7 +4997,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     const gPriced = `The price of ${gScheme} on 31 May was saved.`;
     await frame.locator("li").getByText(gPriced, { exact: true }).waitFor();
     await focused(frame.locator("li[tabindex='-1']").filter({ hasText: gPriced }), "Retry saving the price");
-    assert.equal(await hosted(() => window.host.quotes["pension-g-009"].find((q) => q.timestamp.startsWith("2025-05-31")).close), 25.5);
+    assert.equal(await hosted(() => window.host.quotes["pension-g-009"].find((q) => q.timestamp.startsWith("2025-05-31"))!.close), 25.5);
     await gDetails.waitFor();
     // Retrying the details while they still fail says so, and keeps them for another try.
     await frame.getByRole("button", { name: `Retry saving the details: ${gScheme}`, exact: true }).press("Enter");
@@ -4977,7 +5006,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await hosted(() => { window.host.failProfileIds = []; });
     await frame.getByRole("button", { name: `Retry saving the details: ${gScheme}`, exact: true }).press("Enter");
     await frame.locator("li").getByText(`The statement's details for ${gScheme} were saved.`, { exact: true }).waitFor();
-    assert.equal(await hosted(() => window.host.assets["pension-g-009"].metadata.casStatement.assetClass), "E");
+    assert.equal(await hosted(() => window.host.assets["pension-g-009"].metadata!.casStatement!.assetClass), "E");
     // The import history, then Demat's snapshot alone: Fund folios isn't saved again.
     await frame.getByRole("button", { name: "Try again: save the import history", exact: true }).press("Enter");
     await frame.locator("[id$='-result-history']").getByText("The import history was saved.").waitFor();
@@ -4999,9 +5028,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await saveHoldings.click();
     await frame.getByText("Holdings saved", { exact: true }).waitFor();
     assert.equal(await unfinishedLines.count(), 0);
-    assert.equal(await hosted(() => window.host.quotes["failed-bond-008"].find((q) => q.timestamp.startsWith("2025-05-31")).close), 15);
-    assert.equal(await hosted(() => window.host.quotes["pension-g-009"].find((q) => q.timestamp.startsWith("2025-05-31")).close), 25.5);
-    assert.equal(await hosted(() => window.host.assets["pension-g-009"].metadata.casStatement.assetClass), "E");
+    assert.equal(await hosted(() => window.host.quotes["failed-bond-008"].find((q) => q.timestamp.startsWith("2025-05-31"))!.close), 15);
+    assert.equal(await hosted(() => window.host.quotes["pension-g-009"].find((q) => q.timestamp.startsWith("2025-05-31"))!.close), 25.5);
+    assert.equal(await hosted(() => window.host.assets["pension-g-009"].metadata!.casStatement!.assetClass), "E");
     await hosted(() => {
       window.host.soldIsins = [];
       window.host.parseWarnings = [];
@@ -5073,21 +5102,21 @@ const runPageChecks = async (tab, frame, browser, group) => {
       modes: window.host.pricingModes, storage: Object.fromEntries(window.host.storage),
     }));
     const firstFunds = await statementFunds();
-    const fundRow = (symbol) => firstFunds.holdings.find((h) => h.symbol === symbol);
+    const fundRow = (symbol: string) => firstFunds.holdings.find((h) => h.symbol === symbol);
     assert.deepEqual(["INFZ91T01CB6", "MF-KFINTECH-TGLDG"].map((symbol) => {
       const h = fundRow(symbol);
-      return [h.assetId ?? null, h.name, h.quantity, h.exchangeMic ?? null, h.quoteCcy, h.instrumentType, h.dataSource];
+      return [h!.assetId ?? null, h!.name, h!.quantity, h!.exchangeMic ?? null, h!.quoteCcy, h!.instrumentType, h!.dataSource];
     }), [
       [null, corporate, "9511.474", null, "INR", "MUTUALFUND", "MANUAL"],
       [null, gilt, "845.512", null, "INR", "MUTUALFUND", "MANUAL"],
     ]);
-    assert.equal((9511.474 * Number(fundRow("INFZ91T01CB6").averageCost)).toFixed(2), "99995.00");
-    assert.equal((845.512 * Number(fundRow("MF-KFINTECH-TGLDG").averageCost)).toFixed(2), "40000.00");
+    assert.equal((9511.474 * Number(fundRow("INFZ91T01CB6")!.averageCost)).toFixed(2), "99995.00");
+    assert.equal((845.512 * Number(fundRow("MF-KFINTECH-TGLDG")!.averageCost)).toFixed(2), "40000.00");
     for (const [id, symbol, name] of [["fund-priced-014", "INFZ91T01CB6", corporate], ["fund-priced-015", "MF-KFINTECH-TGLDG", gilt]]) {
       const a = firstFunds.assets[id];
       assert.deepEqual([a.symbol, a.name, a.instrumentType, a.quoteCcy, firstFunds.modes[symbol]], [symbol, name, "EQUITY", "INR", "MANUAL"]);
     }
-    const fundCloses = (funds, id) => (funds.quotes[id] ?? []).map((q) => [q.id, q.timestamp.slice(0, 10), q.close, q.dataSource]);
+    const fundCloses = (funds: Pick<Awaited<ReturnType<typeof statementFunds>>, "quotes">, id: string) => (funds.quotes[id] ?? []).map((q) => [q.id, q.timestamp.slice(0, 10), q.close, q.dataSource] as const);
     // The printed price replaces the average cost the save wrote; the Gilt fund's failed write leaves its average cost.
     assert.deepEqual(fundCloses(firstFunds, "fund-priced-014"), [["fund-priced-014_2025-03-31_MANUAL", "2025-03-31", 10.7432, "MANUAL"]]);
     assert.deepEqual(fundCloses(firstFunds, "fund-priced-015").map(([, day, close]) => [day, close.toFixed(4)]), [["2025-03-31", (40000 / 845.512).toFixed(4)]]);
@@ -5096,7 +5125,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.deepEqual(firstFunds.assets["fund-priced-015"].metadata, { casStatement: { name: gilt, registrar: "KFINTECH", schemeCode: "TGLDG" } });
     assert.equal(firstFunds.holdings.length, 6);
     for (const h of firstFunds.holdings.filter((h) => h.dataSource !== "MANUAL")) {
-      const a = firstFunds.assets[h.assetId] ?? Object.values(firstFunds.assets).find((a) => a.symbol === h.symbol && a.exchangeMic === (h.exchangeMic ?? null));
+      const a = firstFunds.assets[h.assetId!] ?? Object.values(firstFunds.assets).find((a) => a.symbol === h.symbol && a.exchangeMic === (h.exchangeMic ?? null));
       assert.equal(a.metadata?.casStatement, undefined, h.symbol);
     }
     // Remembered for the next holdings import: by ISIN, or by registrar and scheme code. The fund
@@ -5125,7 +5154,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await saveFolios();
     assert.equal(await unfinishedLines.count(), 0);
     const againFunds = await statementFunds();
-    assert.deepEqual(["INFZ91T01CB6", "MF-KFINTECH-TGLDG"].map((symbol) => againFunds.holdings.find((h) => h.symbol === symbol).assetId), ["fund-priced-014", "fund-priced-015"]);
+    assert.deepEqual(["INFZ91T01CB6", "MF-KFINTECH-TGLDG"].map((symbol) => againFunds.holdings.find((h) => h.symbol === symbol)!.assetId), ["fund-priced-014", "fund-priced-015"]);
     assert.equal(Object.values(againFunds.assets).filter((a) => ["INFZ91T01CB6", "MF-KFINTECH-TGLDG"].includes(a.symbol)).length, 2);
     assert.deepEqual(fundCloses(againFunds, "fund-priced-014"), fundCloses(firstFunds, "fund-priced-014"));
     assert.deepEqual(fundCloses(againFunds, "fund-priced-015"), [["fund-priced-015_2025-03-31_MANUAL", "2025-03-31", 54.0912, "MANUAL"]]);
@@ -5219,9 +5248,9 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await readHoldings("tests/fixtures/made-up-nsdl.pdf");
     await frame.getByText("Holdings on 30 Apr 2025", { exact: true }).waitFor();
     await frame.getByText("2 holdings", { exact: true }).waitFor();
-    const resultBadgesOf = (card) => card.getByRole("radiogroup").locator("label").evaluateAll((labels) =>
-      labels.map((label) => [...label.querySelectorAll("[data-slot=badge]")].map((b) => `${b.textContent} ${b.dataset.variant}`)));
-    const searchIn = async (card, text) => {
+    const resultBadgesOf = (card: Locator) => card.getByRole("radiogroup").locator("label").evaluateAll((labels) =>
+      labels.map((label) => [...label.querySelectorAll<HTMLElement>("[data-slot=badge]")].map((b) => `${b.textContent} ${b.dataset.variant}`)));
+    const searchIn = async (card: Locator, text: string) => {
       const box = card.getByRole("textbox", { name: /^Search by / });
       await box.fill(text);
       await box.press("Enter");
@@ -5239,7 +5268,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     assert.deepEqual(await badges(optionRow.getByRole("rowheader")), ["Regular secondary", "IDCW warning-subtle"]);
     await optionRow.getByText("Statement: Growth. Chosen: Regular · IDCW. Different option.", { exact: true }).waitFor();
     // Back to the plan-only statement for the checks that follow; nothing was remembered.
-    await hosted((smallCap) => { window.host.depositoryAccounts[0].mutual_funds[0].name = smallCap; }, smallCap);
+    await hosted((smallCap) => { window.host.depositoryAccounts![0].mutual_funds[0].name = smallCap; }, smallCap);
     await readHoldings();
     const textilesCard = question(textiles);
     await textilesCard.getByRole("button", { name: /^Use this listing: Fund INEZ94A01017, for / }).waitFor();
@@ -5308,7 +5337,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await question("FICTIVA BALANCED ADVANTAGE FUND-DIRECT PLAN-GROWTH")
       .getByText(/^On your statement: FICTIVA BALANCED ADVANTAGE FUND-DIRECT PLAN-GROWTH · Direct plan · Growth · /).waitFor();
     await question("TESTBRIDGE GILT FUND").waitFor();
-    const cdslNames = await questions.evaluateAll((cards) => cards.map((card) => card.querySelector("p").textContent));
+    const cdslNames = await questions.evaluateAll((cards) => cards.map((card) => card.querySelector("p")!.textContent));
     assert.ok(cdslNames.some((n) => n.includes("TESTBRIDGE GILT FUND")) && cdslNames.every((n) => !/[\x00-\x1f\x7f#]/.test(n)), cdslNames.join(" | ")); // eslint-disable-line no-control-regex -- The PDF can contain literal controls.
     const cutName = "FICTIVA TESTBRIDGE GLOBAL PLACEHOLDERS SAMPLES FUND - DIRECT GROW";
     const cutCard = question(cutName);
@@ -5398,7 +5427,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await editAccounts({ "holdings-1": { isActive: false }, "holdings-2": { isActive: false }, "unset-1": { isActive: false } });
     await hosted(() => {
       // Activities show an asset's display code; the Balanced Advantage fund's was changed.
-      const posted = (accountId, activityType, date, symbol, quantity, displayCode = symbol) => ({
+      const posted = (accountId: string, activityType: HostActivity["activityType"], date: string, symbol: string, quantity: string, displayCode = symbol): HostActivity => ({
         id: `checked-${date}-${accountId}-${symbol}`, accountId, activityType, subtype: null, status: "POSTED", date: `${date}T00:00:00+00:00`,
         quantity, unitPrice: "10", amount: null, fee: null, currency: "INR", assetId: `asset-${symbol}`, assetSymbol: displayCode, exchangeMic: "XBOM",
       });
@@ -5418,7 +5447,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     });
     await readHoldings("tests/fixtures/made-up-summary-cams.pdf");
     // The account chosen last time is hidden, so it's chosen again; a new account isn't preselected.
-    assert.match(await investorSelect.textContent(), /Choose an account/);
+    assert.match((await investorSelect.textContent())!, /Choose an account/);
     await frame.getByText(unavailable("Fund folios, which is hidden in Wealthfolio"), { exact: true }).waitFor();
     await answerAll();
     const accountData = () => hosted(() => JSON.stringify({
@@ -5426,7 +5455,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       quotes: window.host.quotes, assets: window.host.assets, modes: window.host.pricingModes, links: window.host.links,
     }));
     const beforeComparing = await accountData();
-    const trackedIn = (accounts) => frame.locator("div.rounded-lg").filter({ hasText: new RegExp(`^Already tracked in ${escaped(accounts)} \\(`) });
+    const trackedIn = (accounts: string) => frame.locator("div.rounded-lg").filter({ hasText: new RegExp(`^Already tracked in ${escaped(accounts)} \\(`) });
     // The Flexi Cap fund's units match; the Balanced Advantage fund's are summed over both accounts, and differ.
     await trackedIn("Mutual funds").getByText("✓ It matches this statement.", { exact: true }).waitFor();
     const balancedGroup = trackedIn("Mutual funds, Not set");
@@ -5494,11 +5523,11 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await frame.getByText("6 funds found automatically on AMFI. Change any that look wrong.", { exact: true }).waitFor();
     assert.equal(await questions.count(), 0);
     await showAllRows();
-    const schemeCodes = await readyRows.evaluateAll((all) => all.map((row) => row.textContent.match(/Scheme (\d{6})/)[1]));
+    const schemeCodes = await readyRows.evaluateAll((all) => all.map((row) => row.textContent.match(/Scheme (\d{6})/)![1]));
     assert.equal(schemeCodes.length, 6);
     assert.equal(new Set(schemeCodes).size, schemeCodes.length, "different funds have different AMFI scheme codes");
     // Skips every fund but the Liquid fund, and `also` when given, from their rows.
-    const skipOthersThanLiquid = async (also) => {
+    const skipOthersThanLiquid = async (also?: string) => {
       const kept = also ? new RegExp(`${escaped(liquidName)}|${escaped(also)}`) : liquidName;
       await showAllRows();
       while (await readyRows.filter({ hasNotText: kept }).count()) {
@@ -5664,7 +5693,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
       assets: window.host.assets, quotes: window.host.quotes, modes: window.host.pricingModes, saves: window.host.saves,
       rejectLine: window.host.rejectLine, skipLine: window.host.skipLine,
     }));
-    const freshProfile = (accounts = []) => hosted((accounts) => {
+    const freshProfile = (accounts: HostAccount[] = []) => hosted((accounts) => {
       Object.assign(window.host, {
         accounts, snapshots: {}, activities: [], assets: {}, quotes: {}, pricingModes: {}, creates: [], failCreate: [], rejectLine: undefined, skipLine: undefined,
       });
@@ -5677,12 +5706,12 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // A depository statement's account is named after the depository.
     for (const [file, name] of [["tests/fixtures/made-up-cdsl.pdf", "CDSL Demat"], ["tests/fixtures/made-up-nsdl.pdf", "NSDL Demat"]]) {
       await readHoldings(file);
-      assert.equal((await investorSelect.textContent()).trim(), `New: ${name}`, file);
+      assert.equal((await investorSelect.textContent())!.trim(), `New: ${name}`, file);
       await newLine.first().waitFor();
       assert.equal(await frame.getByText(/^No account (can|tracks)/).count(), 0);
     }
     await readHoldings("tests/fixtures/made-up-summary-cams.pdf");
-    assert.equal((await investorSelect.textContent()).trim(), "New: Mutual funds");
+    assert.equal((await investorSelect.textContent())!.trim(), "New: Mutual funds");
     await investorSelect.click();
     await frame.getByRole("option", { name: "Don't save them", exact: true }).waitFor();
     assert.deepEqual(await frame.getByRole("option").allTextContents(), ["New: Mutual funds", "Don't save them"]);
@@ -5721,7 +5750,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     await frame.getByRole("button", { name: "Save name: ANANYA R TESTWALA's holdings", exact: true }).click();
     await said.getByText("The new account will be called Family funds.", { exact: true }).waitFor();
     await focused(frame.getByRole("button", { name: "Rename the new account Family funds: ANANYA R TESTWALA's holdings", exact: true }), "Saved name");
-    assert.equal((await investorSelect.textContent()).trim(), "New: Family funds");
+    assert.equal((await investorSelect.textContent())!.trim(), "New: Family funds");
     assert.equal(await saveHoldings.isDisabled(), false);
 
     part();
@@ -5758,10 +5787,10 @@ const runPageChecks = async (tab, frame, browser, group) => {
     ]);
     // The next statement preselects them.
     await readHoldings();
-    assert.equal((await investorSelect.textContent()).trim(), "Family funds (INR)");
+    assert.equal((await investorSelect.textContent())!.trim(), "Family funds (INR)");
     await rememberedNote(investorSelect, "Chosen last time.");
     await openParts();
-    assert.equal((await sourceSelect(liquidFolio).textContent()).trim(), `${folioAccount} (INR)`);
+    assert.equal((await sourceSelect(liquidFolio).textContent())!.trim(), `${folioAccount} (INR)`);
     assert.equal(await newLine.count(), 0);
 
     part();
@@ -5769,7 +5798,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // save is a question, and the new account stays offered.
     await hosted(() => window.host.storage.clear());
     await readHoldings();
-    assert.match(await investorSelect.textContent(), /Choose an account/);
+    assert.match((await investorSelect.textContent())!, /Choose an account/);
     await frame.getByRole("button", { name: /^\d+ questions?: the account choice( and \d+ (fund|other) questions?)?$/ }).waitFor();
     assert.equal(await saveHoldings.isDisabled(), true);
     await investorSelect.click();
@@ -5780,7 +5809,7 @@ const runPageChecks = async (tab, frame, browser, group) => {
     // A name an existing account has, here an archived one, gets a number.
     await freshProfile([{ id: "old-mf", name: "mutual FUNDS", currency: "INR", isActive: true, isArchived: true, trackingMode: "HOLDINGS" }]);
     await readHoldings();
-    assert.equal((await investorSelect.textContent()).trim(), "New: Mutual funds 2");
+    assert.equal((await investorSelect.textContent())!.trim(), "New: Mutual funds 2");
     // When the only new account isn't created, nothing is saved or remembered and the review stays.
     await hosted(() => { window.host.failCreate = ["Mutual funds 2"]; });
     await saveHoldings.click();
@@ -5813,8 +5842,8 @@ const runPageChecks = async (tab, frame, browser, group) => {
     });
     await readStatement();
     await answerFunds();
-    assert.equal((await fundsSelect().textContent()).trim(), "New: Mutual funds");
-    assert.equal((await fundsSelect(otherInvestor).textContent()).trim(), "New: Mutual funds (BHAVYA R TESTWALA)");
+    assert.equal((await fundsSelect().textContent())!.trim(), "New: Mutual funds");
+    assert.equal((await fundsSelect(otherInvestor).textContent())!.trim(), "New: Mutual funds (BHAVYA R TESTWALA)");
     // A bank account is one Wealthfolio has: none here.
     await bankSelect().click();
     await frame.getByRole("option", { name: "None: don't add bank transfers", exact: true }).waitFor();
@@ -5856,12 +5885,12 @@ const runPageChecks = async (tab, frame, browser, group) => {
   }
 };
 
-const runBrowser = async (browser, engine, group) => {
+const runBrowser = async (browser: Browser, engine: string, group: string) => {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(30_000);
   await tab.addInitScript(watchInput);
-  const violations = [];
-  const errors = [];
+  const violations: string[] = [];
+  const errors: string[] = [];
   tab.on("console", (message) => {
     if (/Content.Security.Policy|Refused/i.test(message.text())) violations.push(message.text());
     if (message.type() === "error") errors.push(message.text());
@@ -5871,7 +5900,7 @@ const runBrowser = async (browser, engine, group) => {
     part("The parser's first checks");
     await tab.goto(sandboxUrl);
     await tab.waitForFunction(() => window.result, null, { timeout: 180_000 });
-    const { data, ...result } = await tab.evaluate(() => window.result);
+    const { data, ...result } = await tab.evaluate(() => window.result!);
     console.log(engine, result);
     assert.equal(result.wrongPassword, "password");
     assert.deepEqual(data, expected);
@@ -5880,12 +5909,14 @@ const runBrowser = async (browser, engine, group) => {
     // Chromium and 60 ms in Firefox, against under 2 ms from the frame itself (#346).
     const frame = tab.frames()[1];
     // Sent ahead of the part's own calls to the frame, so a write lands after its part is named.
-    namePart = (name) => void frame?.evaluate((name) => { window.host.scenario = name; }, name).catch(() => {});
-    namePart(parts.at(-1)[0]);
+    namePart = (name) => {
+      frame?.evaluate((name) => { window.host.scenario = name; }, name).catch(() => {});
+    };
+    namePart(parts.at(-1)![0]);
     await runPageChecks(tab, frame, browser, group);
   } catch (error) {
     failed = true;
-    console.log(`  FAILED: ${engine} ${error.stack}`);
+    console.log(`  FAILED: ${engine} ${error instanceof Error ? error.stack : undefined}`);
     await reportState(tab, sandboxUrl, errors);
   }
   namePart = undefined;
@@ -5908,12 +5939,12 @@ const runBrowser = async (browser, engine, group) => {
   try {
     await tab.goto(noCspUrl);
     await tab.waitForFunction(() => window.result, null, { timeout: 180_000 });
-    const { data, error } = await tab.evaluate(() => window.result);
+    const { data, error } = await tab.evaluate(() => window.result!);
     assert.equal(error, undefined);
     assert.deepEqual(data, expected);
   } catch (error) {
     failed = true;
-    console.log(`  FAILED without the CSP: ${error.stack}`);
+    console.log(`  FAILED without the CSP: ${error instanceof Error ? error.stack : undefined}`);
     await reportState(tab, noCspUrl, errors);
   }
   // Playwright passes on no CSP messages from a Chromium Worker; the run without the CSP covers it.
@@ -5927,7 +5958,7 @@ for (const { name, groups, checks } of browsers) {
   parts = [];
   checkTimes = new Map();
   part("Launching the browser");
-  let browser;
+  let browser: Browser | undefined;
   let engine = name;
   try {
     browser = await engines[name === "sequences" || name === "fuzz" ? "chromium" : name].launch();
@@ -5937,25 +5968,25 @@ for (const { name, groups, checks } of browsers) {
       await runBrowser(browser, `${engine} (${group})`, group);
     }
     const open = async () => {
-      const tab = await browser.newPage();
+      const tab = await browser!.newPage();
       await routeSandbox(tab);
       return tab;
     };
     if (checks.includes("sequences")) {
       part("Import sequences (#388)");
-      const { checkImportSequences, sequenceStatements } = await import("./import-sequences.mjs");
+      const { checkImportSequences, sequenceStatements } = await import("./import-sequences.ts");
       pages.sequences ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), sequenceStatements);
       if (!(await checkImportSequences({ open, url: `${sandboxUrl}sequences` }))) failed = true;
     }
     if (checks.includes("fuzz")) {
       part("Parser fuzz (#402)");
-      const { checkParserFuzz } = await import("./parser-fuzz.mjs");
+      const { checkParserFuzz } = await import("./parser-fuzz.ts");
       pages.fuzz ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), null, true);
       if (!(await checkParserFuzz({ open, url: `${sandboxUrl}fuzz` }))) failed = true;
     }
     if (checks.includes("a11y")) {
       part("Accessibility (#459)");
-      const { accessibilityStatements, checkAccessibility } = await import("./accessibility.mjs");
+      const { accessibilityStatements, checkAccessibility } = await import("./accessibility.ts");
       pages.accessibility ??= page(srcdoc(`<meta http-equiv="Content-Security-Policy" content="${csp(hash)}">`), accessibilityStatements);
       if (!(await checkAccessibility({ open, url: `${sandboxUrl}accessibility`, css: wealthfolioCss }))) failed = true;
     }
