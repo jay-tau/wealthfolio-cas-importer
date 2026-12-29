@@ -70,7 +70,7 @@ const assignment = (activityId: string, taxonomyId: string, categoryId = "catego
   ({ id: `assignment-${++id}`, activityId, taxonomyId, categoryId, weight: 1, source: "manual", createdAt: "", updatedAt: "" });
 
 const CASH: ActivityType[] = ["DEPOSIT", "WITHDRAWAL", "TRANSFER_IN", "TRANSFER_OUT", "FEE", "TAX", "INTEREST", "CREDIT"];
-type SpendingOptions = { enabled?: boolean; accountIds?: string[]; rows?: ActivityDetails[]; splits?: ActivitySplit[]; assignments?: ActivityTaxonomyAssignment[]; pageSize?: number; fail?: { context?: boolean; search?: boolean; unassign?: string[] } };
+type SpendingOptions = { enabled?: boolean; accountIds?: string[]; rows?: Entry[]; splits?: ActivitySplit[]; assignments?: ActivityTaxonomyAssignment[]; pageSize?: number; fail?: { context?: boolean; search?: boolean; unassign?: string[] } };
 type Call = ["getContext"] | ["search", CashActivitySearchRequest] | ["unassign", string, SpendCategoryKind];
 type Spending = Pick<AddonContext["api"]["spending"], "getContext" | "searchCashActivities" | "unassignCategory"> & { calls: Call[] };
 
@@ -355,10 +355,10 @@ describe("linking a ticked entry", () => {
 
 describe("right before importing", () => {
   const recheck = async ({ shownRows, nowRows, spendingThen = {}, spendingNow = spendingThen, linked = [], list = accounts, listThen = list, timeZone = "UTC" }: {
-    shownRows: ActivityDetails[]; nowRows: ActivityDetails[]; spendingThen?: SpendingOptions; spendingNow?: SpendingOptions;
+    shownRows: Entry[]; nowRows: Entry[]; spendingThen?: SpendingOptions; spendingNow?: SpendingOptions;
     linked?: string[]; list?: AccountFixture[]; listThen?: AccountFixture[]; timeZone?: string;
   }) => {
-    const shown = await readEntryFacts(reads(spendingApi({ rows: shownRows, ...spendingThen }), listThen), shownRows);
+    const shown = await readEntryFacts(reads(spendingApi({ rows: shownRows, ...spendingThen }), listThen), shownRows as ActivityDetails[]);
     const fetched: string[] = [];
     // The fake pair is truthy; this check never reads its fields.
     const activities = {
@@ -367,7 +367,7 @@ describe("right before importing", () => {
     };
     const result = await recheckEntries(
       { activities: activities as unknown as Pick<AddonContext["api"]["activities"], "getAll" | "getTransferPair">, ...reads(spendingApi({ rows: nowRows, ...spendingNow }), list) },
-      shownRows.map((row, i) => [[purchase, sale][i], row] satisfies [PlannedTransaction, ActivityDetails]),
+      shownRows.map((row, i) => [[purchase, sale][i], row] satisfies [PlannedTransaction, Entry]) as [PlannedTransaction, ActivityDetails][],
       shown,
       (id) => list.find((a) => a.id === id)!.name,
       timeZone,
@@ -389,7 +389,7 @@ describe("right before importing", () => {
   test("an entry gone, no longer matching, linked elsewhere, or with another type, amount or day stops the import", async () => {
     const withdrawal = entry("WITHDRAWAL", "5000.00", "2023-04-08");
     const transfer = entry("TRANSFER_OUT", "5000.00", "2023-04-08");
-    const reason = async (shown: ActivityDetails, now?: ActivityDetails, linked?: string[]) => {
+    const reason = async (shown: Entry, now?: Entry, linked?: string[]) => {
       const { current, stale } = await recheck({ shownRows: [shown], nowRows: now ? [now] : [], linked });
       assert.equal(stale.length, 1);
       assert.equal(stale[0].after, now);
@@ -410,7 +410,7 @@ describe("right before importing", () => {
   test("an entry's day is its day in Wealthfolio's timezone, and a change to it stops the import", async () => {
     // Made at 02:00 on 9 Apr in India, for the SIP of 10 Apr.
     const made = entry("WITHDRAWAL", "5000.00", "2023-04-08", { date: "2023-04-08T20:30:00+00:00", sourceSystem: "MANUAL" });
-    const stale = async (now: ActivityDetails, shown = made) => (await recheck({ shownRows: [shown], nowRows: [now], timeZone: "Asia/Kolkata" })).stale
+    const stale = async (now: Entry, shown: Entry = made) => (await recheck({ shownRows: [shown], nowRows: [now], timeZone: "Asia/Kolkata" })).stale
       .map((s) => [s.reason, s.beforeDay, s.afterDay]);
     // Moved to 06:00 the same day: another day in UTC, the same in India.
     assert.deepEqual(await stale({ ...made, date: "2023-04-09T00:30:00+00:00" }), []);
@@ -435,11 +435,11 @@ describe("right before importing", () => {
       ["2023-04-11T01:00:00Z", "2023-04-11T01:00:00+00:00"],
     ]) {
       // Both SDK versions' date shapes are deliberately exercised.
-      const before = { ...made, date: beforeDate as ActivityDetails["date"] };
-      assert.deepEqual((await recheck({ shownRows: [before], nowRows: [{ ...before, date: date as ActivityDetails["date"] }], timeZone: "America/Toronto" })).stale, []);
+      const before = { ...made, date: beforeDate };
+      assert.deepEqual((await recheck({ shownRows: [before], nowRows: [{ ...before, date }], timeZone: "America/Toronto" })).stale, []);
     }
     for (const date of ["2023-04-11", "2023-04-11T00:00:00Z", new Date(imported.date)]) {
-      assert.deepEqual((await recheck({ shownRows: [imported], nowRows: [{ ...edited, date: date as ActivityDetails["date"] }], timeZone: "America/Toronto" })).stale, []);
+      assert.deepEqual((await recheck({ shownRows: [imported], nowRows: [{ ...edited, date }], timeZone: "America/Toronto" })).stale, []);
     }
   });
 
@@ -477,10 +477,10 @@ describe("right before importing", () => {
 describe("before retrying a bank link", () => {
   type Pair = { transferOut: Pick<ActivityDetails, "id">; transferIn: Pick<ActivityDetails, "id"> };
   const recheck = async ({ before, now = before, from = {}, fund, pair, fundPair, spendingThen = {}, spendingNow = spendingThen, fail = "", timeZone = "UTC" }: {
-    before: ActivityDetails; now?: ActivityDetails | null; from?: LinkProgress; fund?: ActivityDetails | null; pair?: Pair | null; fundPair?: Pair | null;
+    before: Entry; now?: Entry | null; from?: LinkProgress; fund?: Entry | null; pair?: Pair | null; fundPair?: Pair | null;
     spendingThen?: SpendingOptions; spendingNow?: SpendingOptions; fail?: string; timeZone?: string;
   }) => {
-    const shown = (await readEntryFacts(reads(spendingApi({ rows: [before], ...spendingThen }), accounts), [before])).get(before.id)!;
+    const shown = (await readEntryFacts(reads(spendingApi({ rows: [before], ...spendingThen }), accounts), [before as ActivityDetails])).get(before.id)!;
     const fetched: string[] = [];
     const paired: string[] = [];
     const api = {
@@ -499,7 +499,7 @@ describe("before retrying a bank link", () => {
       },
     };
     // The fake pairs deliberately contain only IDs when their other fields aren't read.
-    return { ...(await recheckLink(api as unknown as Parameters<typeof recheckLink>[0], purchase, before, shown, timeZone, from)), fetched, paired };
+    return { ...(await recheckLink(api as unknown as Parameters<typeof recheckLink>[0], purchase, before as ActivityDetails, shown, timeZone, from)), fetched, paired };
   };
   const fundRow = () => entry("TRANSFER_IN", String(purchase.transaction.cash!.amount), "2023-04-10", { id: "fund-leg", accountId: ACCOUNT });
 
@@ -526,7 +526,7 @@ describe("before retrying a bank link", () => {
     for (const changed of [
       null, { amount: "4000.00" }, { amount: "5000.02" }, { activityType: "TRANSFER_OUT" },
       { accountId: ACCOUNT }, { date: "2023-04-09T00:00:00+00:00" }, { currency: "USD" }, { status: "PENDING" },
-    ] satisfies (Partial<ActivityDetails> | null)[]) {
+    ] satisfies (Partial<Entry> | null)[]) {
       await assert.rejects(recheck({ before, now: changed && { ...before, ...changed } }), /The bank entry changed since the import/);
     }
     await assert.rejects(recheck({ before, from: { fundId: "fund-leg", converted: true }, fund: fundRow() }), /The bank entry changed since the import/);
@@ -556,11 +556,11 @@ describe("before retrying a bank link", () => {
       ["2023-04-18T00:00:00Z", "2023-04-18"],
       ["2023-04-11T01:00:00Z", "2023-04-11T01:00:00+00:00"],
     ]) {
-      const before = { ...made, date: beforeDate as ActivityDetails["date"] };
-      assert.equal((await recheck({ before, now: { ...before, date: date as ActivityDetails["date"] }, timeZone })).linked, false);
+      const before = { ...made, date: beforeDate };
+      assert.equal((await recheck({ before, now: { ...before, date }, timeZone })).linked, false);
     }
     for (const date of ["2023-04-11", "2023-04-11T00:00:00Z", new Date(imported.date)]) {
-      assert.equal((await recheck({ before: imported, now: { ...converted, date: date as ActivityDetails["date"] }, fund, from: { fundId: fund.id, converted: true }, timeZone })).linked, false);
+      assert.equal((await recheck({ before: imported, now: { ...converted, date }, fund, from: { fundId: fund.id, converted: true }, timeZone })).linked, false);
     }
   });
 
@@ -570,7 +570,7 @@ describe("before retrying a bank link", () => {
     for (const changed of [
       null, { amount: "4000.00" }, { accountId: BANK }, { date: "2023-04-09T00:00:00+00:00" },
       { activityType: "DEPOSIT" }, { currency: "USD" }, { assetSymbol: "A" }, { status: "PENDING" },
-    ] satisfies (Partial<ActivityDetails> | null)[]) {
+    ] satisfies (Partial<Entry> | null)[]) {
       await assert.rejects(recheck({ before, from, fund: changed && { ...fundRow(), ...changed } }), /The fund account's transfer changed since the import/);
     }
     await assert.rejects(recheck({ before, from, fund: fundRow(), fundPair: { transferOut: { id: "elsewhere" }, transferIn: { id: from.fundId } } }), /already linked with another transfer/);
