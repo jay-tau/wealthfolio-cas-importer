@@ -23,7 +23,7 @@ export default {
       "tests/amfi.test.mjs",
       "tests/asks.test.mjs",
       "tests/bank-entries.test.mjs",
-      "tests/check-private.test.mjs",
+      "tests/check-private.test.ts",
       "tests/choices.test.mjs",
       "tests/fund-label.test.mjs",
       "tests/fund-name.test.mjs",

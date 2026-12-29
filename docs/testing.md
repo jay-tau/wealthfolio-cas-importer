@@ -116,7 +116,7 @@ how well everything is tested: the report leaves out the pages and Python code, 
   through Vite's server. This setup leaves the execution of those modules unattributed to the
   original files in `src/`. For example, only the stripped type lines in
   `src/components/review/search.ts` count as covered.
-- `tests/parser.test.mjs` runs a Vite bundle of `src/cas/parser.ts` and the contents of
+- `tests/parser.test.ts` runs a Vite bundle of `src/cas/parser.ts` and the contents of
   `src/cas/worker.js` as strings in `node:vm`, without file URLs. Node cannot attribute those
   runs to the source files. `worker.js` shows 0% line coverage.
 - Pyodide runs casparser and `src/cas/*.py` as Python, outside Node's coverage report.
@@ -154,7 +154,7 @@ The selected tests run code in `src/cas` or `src/lib` with Node alone, without V
 - `tests/amfi.test.mjs`
 - `tests/asks.test.mjs`
 - `tests/bank-entries.test.mjs`
-- `tests/check-private.test.mjs`
+- `tests/check-private.test.ts`
 - `tests/choices.test.mjs`
 - `tests/fund-label.test.mjs`
 - `tests/fund-name.test.mjs`

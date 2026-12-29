@@ -12,11 +12,11 @@ const fixture = "tests/fixtures/made-up-cas.pdf";
 const unknown = ["LMNOP", "2468", "Q"].join("");
 const hash64 = "7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383";
 const pdf = Buffer.concat([Buffer.from("made-up\n"), Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]), Buffer.from("1.7\n")]);
-const dirs = [];
+const dirs: string[] = [];
 const emptyCounts = "PDF: 0\nPAN: 0\nsymlink: 0\nunreadable: 0\n";
-const digest = (data) => createHash("sha256").update(data).digest("hex");
-const pdfReport = (path, data) => `${path}: PDF (SHA-256: ${digest(data)})\n`;
-const utf32 = (value, little = true) => {
+const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+const pdfReport = (path: string, data: string | Buffer) => `${path}: PDF (SHA-256: ${digest(data)})\n`;
+const utf32 = (value: string, little = true) => {
   const data = Buffer.alloc(value.length * 4);
   for (let i = 0; i < value.length; i++) data[little ? "writeUInt32LE" : "writeUInt32BE"](value.charCodeAt(i), i * 4);
   return data;
@@ -29,7 +29,7 @@ function cleanEnv() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
 }
 
-function command(cwd, args, input) {
+function command(cwd: string, args: string[], input?: string | Buffer) {
   const result = spawnSync("git", args, { cwd, input, env: cleanEnv() });
   assert.equal(result.status, 0, result.stderr?.toString());
   return result.stdout.toString().trim();
@@ -49,21 +49,21 @@ async function checkout() {
   return { dir, root };
 }
 
-async function put(root, name, data) {
+async function put(root: string, name: string, data: string | Buffer) {
   const path = join(root, name);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, data);
 }
 
-function stage(root, name) {
+function stage(root: string, name: string) {
   command(root, ["add", "--", name]);
 }
 
-function unstage(root, name) {
+function unstage(root: string, name: string) {
   command(root, ["rm", "--cached", "-q", "-f", "--", name]);
 }
 
-function check(root, args = [], env = {}, timeout) {
+function check(root: string, args: string[] = [], env: NodeJS.ProcessEnv = {}, timeout?: number) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd: root,
     encoding: "utf8",
@@ -184,7 +184,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     ["utf32be.txt", utf32(`first\n${unknown}`, false)],
     ["utf32-bom.txt", Buffer.concat([Buffer.from([0xff, 0xfe, 0, 0]), utf32(`first\n${unknown}`)])],
     ["utf32be-bom.txt", Buffer.concat([Buffer.from([0, 0, 0xfe, 0xff]), utf32(`first\n${unknown}`, false)])],
-  ]) {
+  ] satisfies [string, Buffer][]) {
     await put(root, name, data);
     stage(root, name);
     assert.deepEqual(check(root), [1, `${name}:2: PAN\n`]);
@@ -197,7 +197,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
     ["utf16be-codepoint.txt", Buffer.from(codepoint, "utf16le").swap16()],
     ["utf32-codepoint.txt", utf32(codepoint)],
     ["utf32be-codepoint.txt", utf32(codepoint, false)],
-  ]) {
+  ] satisfies [string, Buffer][]) {
     await put(root, name, data);
     stage(root, name);
     assert.deepEqual(check(root), [1, `${name}:1: PAN\n`]);
@@ -209,7 +209,7 @@ test("finds unlisted PANs in paths and contents, redacts paths and never prints 
 test("only exact listed hashes suppress PANs in contents, not paths or changed tokens", async () => {
   const { root } = await checkout();
   const pan = ["ABCDF", "5678", "A"].join("");
-  const unlisted = [];
+  const unlisted: string[] = [];
   for (const length of [40, 64, 128]) {
     for (const value of [pan, pan.toLowerCase()]) {
       unlisted.push(value.padEnd(length, "0"), value.padStart(length, "0"));

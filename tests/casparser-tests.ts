@@ -1,7 +1,7 @@
 // Runs casparser's own tests under Pyodide in Node, on the add-on's runtime and stub.
 // casparser's sdist has no tests, so they come from its git tag for the bundled version.
 // Its end-to-end tests need casparser's encrypted statements and skip themselves.
-// Usage: pnpm runtime && node tests/casparser-tests.mjs [pytest arguments]
+// Usage: pnpm runtime && node tests/casparser-tests.ts [pytest arguments]
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -26,11 +26,11 @@ const DESELECT = {
   "tests/test_schema_docs.py::test_schema_files_match_models": "pydantic 2.14's schemas: Pyodide's pydantic 2.12.5 adds a pattern to each decimal",
 };
 
-const version = runtime.wheels.find((wheel) => wheel.startsWith("casparser-")).split("-")[1];
+const version = runtime.wheels.find((wheel) => wheel.startsWith("casparser-"))!.split("-")[1];
 const source = `.cache/casparser-${version}`;
 if (!existsSync(source)) {
   // Leave out the casparser/ package, so the tests import the bundled wheel.
-  const git = (...args) => execFileSync("git", args, { stdio: "inherit" });
+  const git = (...args: string[]) => execFileSync("git", args, { stdio: "inherit" });
   git("clone", "--quiet", "--depth=1", "--sparse", `--branch=v${version}`, "https://github.com/codereverser/casparser", source);
   git("-C", source, "sparse-checkout", "set", "--no-cone", "/*", "!/casparser/");
 }

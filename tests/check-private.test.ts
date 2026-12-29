@@ -4,11 +4,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { ACTIVITY_TYPES } from "@wealthfolio/addon-sdk";
+import type { ActivityImport } from "@wealthfolio/addon-sdk";
+import type { CasData, CasScheme } from "../src/cas/types.ts";
+import type { Mapping } from "../src/cas/mapping.ts";
 import { COUNT_KEYS, SLOT_ERRORS, validateResult } from "../scripts/check-private.ts";
 import { countJson, ruleCounts } from "../scripts/check-private-worker.ts";
-import { EXPECTED } from "./check-private-counts.mjs";
+import { EXPECTED } from "./check-private-counts.ts";
 
-const fixture = (name) => readFile(`tests/fixtures/${name}.json`, "utf8");
+const fixture = (name: string) => readFile(`tests/fixtures/${name}.json`, "utf8");
 
 test("counts import rows by each of the SDK's activity types", () => {
   assert.deepEqual(
@@ -26,11 +29,11 @@ test("counts the made-up statements", async () => {
 });
 
 test("counts a gift left out for another the import could link it with as a left-out row, not an import row (#435)", async () => {
-  const data = JSON.parse(await fixture("made-up-cas"));
+  const data: CasData = JSON.parse(await fixture("made-up-cas"));
   const [folio] = data.folios;
   const [scheme] = folio.schemes;
   // A gift of 10 units out of one made-up folio and an unrelated one into another, on one day.
-  const gift = (number, type, nav, open, close) => ({
+  const gift = (number: string, type: "GIFT_OUT" | "GIFT_IN", nav: string, open: string, close: string) => ({
     ...folio,
     folio: number,
     schemes: [{
@@ -38,10 +41,10 @@ test("counts a gift left out for another the import could link it with as a left
       transactions: [{ date: "2024-06-03", description: "Gifting of units", amount: null, units: type === "GIFT_OUT" ? "-10.000" : "10.000", nav, nav_derived: false, balance: close, type, dividend_rate: null, gift_folio: "99999999" }],
     }],
   });
-  const base = countJson(JSON.stringify(data)).counts;
-  const changed = (nav) => {
+  const base = countJson(JSON.stringify(data)).counts!;
+  const changed = (nav: string) => {
     const { counts } = countJson(JSON.stringify({ ...data, folios: [...data.folios, gift("55555555", "GIFT_OUT", "50.0000", "10.000", "0.000"), gift("66666666", "GIFT_IN", nav, "0.000", "10.000")] }));
-    return Object.fromEntries(COUNT_KEYS.filter((key) => counts[key] !== base[key]).map((key) => [key, counts[key] - base[key]]));
+    return Object.fromEntries(COUNT_KEYS.filter((key) => counts![key] !== base[key]).map((key) => [key, counts![key] - base[key]]));
   };
   const added = { folios: 2, schemes: 2, transactionRows: 2, schemesWithinTolerance: 2 };
   assert.deepEqual(changed("50.0000"), { ...added, "leftOut.row": 2 });
@@ -50,7 +53,7 @@ test("counts a gift left out for another the import could link it with as a left
 });
 
 test("counts a summary ambiguity separately and counts its holding as left out", async () => {
-  const data = JSON.parse(await fixture("made-up-summary-cams"));
+  const data: CasData = JSON.parse(await fixture("made-up-summary-cams"));
   const [folio] = data.folios;
   const scheme = folio.schemes[1];
   scheme.valuation.cost = "1100000.00";
@@ -84,7 +87,7 @@ test("refuses what the add-on doesn't read, with a fixed code", async () => {
 
 // Made-up mapping and rows for the rule counts: only the fields they read, and equal-looking rows.
 const NO_BREACH = { "rules.unheldUnbalancedSchemes": 0, "rules.duplicateRowIds": 0, "rules.heldTransactionsOffered": 0 };
-const row = (lineNumber, accountId = "A", sourceRecordId = `id-${lineNumber}`) => ({
+const row = (lineNumber: number, accountId = "A", sourceRecordId: string | undefined = `id-${lineNumber}`) => ({
   accountId,
   sourceRecordId,
   lineNumber,
@@ -94,10 +97,11 @@ const row = (lineNumber, accountId = "A", sourceRecordId = `id-${lineNumber}`) =
   quantity: "10",
   unitPrice: "12.5",
   currency: "INR",
-});
+} as ActivityImport);
 /** A scheme section whose rows miss its closing balance by more than casparser's tolerance, or not. */
-const section = (unbalanced) => ({ open: "0", close: "10.000", close_calculated: unbalanced ? "9.000" : "10.005" });
+const section = (unbalanced: boolean) => ({ open: "0", close: "10.000", close_calculated: unbalanced ? "9.000" : "10.005" } as CasScheme);
 const held = [{ folio: {}, scheme: section(true) }];
+type RuleMapping = Pick<Mapping, "transactions" | "outcomes">;
 
 test("counts once each unbalanced scheme section with a transaction that isn't held", () => {
   const flagged = section(true);
@@ -115,7 +119,7 @@ test("counts once each unbalanced scheme section with a transaction that isn't h
     { scheme: flagged, transaction: second },
     { scheme: flagged, transaction: withheld },
   ];
-  assert.deepEqual(ruleCounts({ transactions, outcomes: flaggedOutcomes }, rows), {
+  assert.deepEqual(ruleCounts({ transactions, outcomes: flaggedOutcomes } as RuleMapping, rows), {
     ...NO_BREACH,
     "rules.unheldUnbalancedSchemes": 1,
   });
@@ -126,7 +130,7 @@ test("counts once each unbalanced scheme section with a transaction that isn't h
     { scheme: section(true), leftOut: { kind: "row", reason: "" } },
     { scheme: section(false), transaction: balanced },
   ];
-  assert.deepEqual(ruleCounts({ transactions, outcomes }, rows), { ...NO_BREACH, "rules.unheldUnbalancedSchemes": 2 });
+  assert.deepEqual(ruleCounts({ transactions, outcomes } as RuleMapping, rows), { ...NO_BREACH, "rules.unheldUnbalancedSchemes": 2 });
 });
 
 test("counts each import row with an earlier row's account and source record ID", () => {
@@ -149,18 +153,19 @@ test("counts once each held transaction with a row among the import rows", () =>
   const primary = { activity: row(16), held };
   const transactions = [paired, banked, merger, gift, whole, kept, open, primary];
   // Give the copies different source IDs to test matching by line number alone.
-  const rows = [
+  const rows: ActivityImport[] = [
     paired.cash, banked.bank, merger.arriving.activity, gift.receiving.activity,
     whole.activity, whole.cash, open.activity, primary.activity,
   ].map((leg) => ({ ...leg, sourceRecordId: `offered-${leg.lineNumber}` }));
   rows.push(row(17, "A", kept.activity.sourceRecordId));
-  assert.deepEqual(ruleCounts({ transactions, outcomes: [] }, rows), { ...NO_BREACH, "rules.heldTransactionsOffered": 6 });
+  // The held fixtures intentionally omit fields that ruleCounts doesn't read.
+  assert.deepEqual(ruleCounts({ transactions, outcomes: [] } as unknown as RuleMapping, rows), { ...NO_BREACH, "rules.heldTransactionsOffered": 6 });
 });
 
 const SLOTS = ["S1", "S2"];
 const COUNTS = Object.fromEntries(COUNT_KEYS.map((key, i) => [key, i]));
-const line = (value) => `${JSON.stringify(value)}\n`;
-const result = (...results) => line({ results });
+const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+const result = (...results: unknown[]) => line({ results });
 
 test("accepts one line with a record for each slot, in the manifest's order", () => {
   assert.deepEqual(validateResult(result({ slot: "S2", error: "ParseError" }, { slot: "S1", counts: COUNTS }), SLOTS), [
@@ -172,14 +177,14 @@ test("accepts one line with a record for each slot, in the manifest's order", ()
   }
   // Keys in any order come back in COUNT_KEYS's.
   const reversed = Object.fromEntries(Object.entries(COUNTS).reverse());
-  assert.deepEqual(Object.keys(validateResult(result({ slot: "S1", counts: reversed }), ["S1"])[0].counts), COUNT_KEYS);
+  assert.deepEqual(Object.keys(validateResult(result({ slot: "S1", counts: reversed }), ["S1"])![0].counts!), COUNT_KEYS);
 });
 
 test("rejects a malformed, incomplete or extra worker result whole", () => {
   const ok = { slot: "S1", counts: COUNTS };
   const second = { slot: "S2", counts: COUNTS };
-  const withCount = (key, value) => ({ slot: "S2", counts: { ...COUNTS, [key]: value } });
-  const without = (key) => ({ slot: "S2", counts: Object.fromEntries(Object.entries(COUNTS).filter(([k]) => k !== key)) });
+  const withCount = (key: string, value: unknown) => ({ slot: "S2", counts: { ...COUNTS, [key]: value } });
+  const without = (key: string) => ({ slot: "S2", counts: Object.fromEntries(Object.entries(COUNTS).filter(([k]) => k !== key)) });
   const cases = [
     ["nothing", ""],
     ["no newline", JSON.stringify({ results: [ok, second] })],

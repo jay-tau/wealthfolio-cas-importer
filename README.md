@@ -1394,7 +1394,7 @@ A name suffix can still escape the warning if it joins the cost without reading 
 or if it is drawn in the same piece of text as the cost with no space
 ([#426](https://github.com/jay-tau/wealthfolio-cas-importer/issues/426)).
 
-`tests/runtime.test.mjs` checks both patches and the casparser helpers they call. Check each patch
+`tests/runtime.test.ts` checks both patches and the casparser helpers they call. Check each patch
 when updating casparser. The parse tests on `made-up-cdsl-unresolved` and `made-up-summary-wide`
 cover the conflicting CDSL matches and ambiguous summary amounts.
 

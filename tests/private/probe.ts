@@ -3,19 +3,28 @@
 // files, and the process's environment, limits and namespaces. Writes one line of JSON.
 import { appendFileSync, existsSync, readFileSync, readlinkSync, readdirSync } from "node:fs";
 import { connect } from "node:net";
+import type { NetConnectOpts } from "node:net";
 import { networkInterfaces } from "node:os";
 
-const job = JSON.parse(readFileSync(0, "utf8"));
-const outcome = (run) => {
+type Job = { tcp: NetConnectOpts[]; sockets: string[]; paths: string[]; read: string[]; write: string[]; namespaces: string[] };
+export type ProbeReport = {
+  tcp: string[]; sockets: string[]; paths: boolean[]; read: string[]; write: string[]; env: string[];
+  interfaces: string[]; namespaces: string[]; root: string[]; pid: number; session: number; terminal: number;
+  core: boolean; capabilities: boolean;
+};
+
+const job: Job = JSON.parse(readFileSync(0, "utf8"));
+const outcome = (run: () => void) => {
   try {
     run();
     return "ok";
   } catch (error) {
-    return error.code ?? "error";
+    // The writes deliberately target read-only paths; Node reports errno codes.
+    return (error as NodeJS.ErrnoException).code ?? "error";
   }
 };
-const reach = (options) =>
-  new Promise((resolve) => {
+const reach = (options: NetConnectOpts) =>
+  new Promise<string>((resolve) => {
     const socket = connect(options);
     socket.setTimeout(5000);
     socket.on("connect", () => {
@@ -26,11 +35,11 @@ const reach = (options) =>
       socket.destroy();
       resolve("timeout");
     });
-    socket.on("error", (error) => resolve(error.code ?? "error"));
+    socket.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? "error"));
   });
 const status = readFileSync("/proc/self/status", "utf8");
 const stat = readFileSync("/proc/self/stat", "utf8").split(") ")[1].split(" ");
-const report = {
+const report: ProbeReport = {
   tcp: await Promise.all(job.tcp.map((target) => reach(target))),
   sockets: await Promise.all(job.sockets.map((path) => reach({ path }))),
   paths: job.paths.map(existsSync),

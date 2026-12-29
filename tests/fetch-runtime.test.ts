@@ -13,7 +13,7 @@ const source = stripTypeScriptTypes(await readFile("scripts/fetch-runtime.ts", "
 const platform = "pyemscripten_2026_0_wasm32";
 const pure = "demo-1.0-py3-none-any.whl";
 const native = `demo-1.0-py3-none-${platform}.whl`;
-const digest = (file) => createHash("sha256").update(file).digest("hex");
+const digest = (file: string) => createHash("sha256").update(file).digest("hex");
 const urls = [pure, native].map((filename) => ({
   filename, url: `https://files.test/${filename}`, digests: { sha256: digest(filename) },
 }));
@@ -22,7 +22,7 @@ const locked = "lockdemo-1.0-py3-none-any.whl";
 const cdn = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/";
 
 function fixture() {
-  const files = new Map([
+  const files = new Map<string, string | Buffer>([
     ["runtime.json", JSON.stringify({ pyodidePackages: [] })],
     ["runtime-requirements.txt", `demo==1.0 \\\n    --hash=sha256:${digest(pure)} \\\n    --hash=sha256:${digest(native)}\n`],
     ["/pyodide/package.json", JSON.stringify({ version: "314.0.7" })],
@@ -31,37 +31,37 @@ function fixture() {
       packages: { lockdemo: { file_name: locked, sha256: digest(locked) } },
     })],
     ...["pyodide.mjs", "pyodide.asm.mjs", "python_stdlib.zip", "pyodide.asm.wasm"]
-      .map((name) => [`/pyodide/${name}`, Buffer.from(name)]),
+      .map((name): [string, Buffer] => [`/pyodide/${name}`, Buffer.from(name)]),
   ]);
   return files;
 }
 
 // Each wheel's bytes are its file name, unless `served` maps its URL to others.
-async function run(files, online = true, release = urls, served = new Map()) {
-  const network = new Map([...release.map(({ url, filename }) => [url, filename]), [cdn + locked, locked], ...served]);
+async function run(files: Map<string, string | Buffer>, online = true, release = urls, served = new Map<string, string>()): Promise<string[]> {
+  const network = new Map<string, string>([...release.map(({ url, filename }): [string, string] => [url, filename]), [cdn + locked, locked], ...served]);
   await vm.runInNewContext(`(async () => { ${source} })()`, {
     Buffer, createHash, dirname, join,
     console: { log() {} },
     createRequire: () => ({ resolve: () => "/pyodide/package.json" }),
-    existsSync: (path) => files.has(path),
+    existsSync: (path: string) => files.has(path),
     mkdir: async () => {},
-    rm: async (path) => {
+    rm: async (path: string) => {
       for (const name of files.keys()) if (name.startsWith(`${path}/`)) files.delete(name);
     },
-    readFile: async (path, encoding) => {
+    readFile: async (path: string, encoding?: BufferEncoding) => {
       assert.ok(files.has(path), `missing fixture file: ${path}`);
-      const bytes = Buffer.from(files.get(path));
+      const bytes = Buffer.from(files.get(path)!);
       return encoding ? bytes.toString(encoding) : bytes;
     },
-    writeFile: async (path, bytes) => files.set(path, bytes),
-    fetch: async (url) => {
+    writeFile: async (path: string, bytes: string | Buffer) => files.set(path, bytes),
+    fetch: async (url: string) => {
       assert.ok(online, `unexpected offline request: ${url}`);
       if (url === "https://pypi.org/pypi/demo/1.0/json") return { ok: true, json: async () => ({ urls: release }) };
       assert.ok(network.has(url), `unexpected request: ${url}`);
-      return { ok: true, arrayBuffer: async () => Buffer.from(network.get(url)) };
+      return { ok: true, arrayBuffer: async () => Buffer.from(network.get(url)!) };
     },
   });
-  return JSON.parse(files.get("assets/runtime/files.json")).wheels;
+  return JSON.parse(String(files.get("assets/runtime/files.json"))).wheels;
 }
 
 // A fixture whose runtime.json names Pyodide's lockdemo package.
@@ -75,7 +75,7 @@ test("runtime downloads runtime.json's Pyodide packages by pyodide-lock.json, an
   const files = withLocked();
   assert.deepEqual(await run(files), [locked, native]);
   assert.deepEqual(await run(files, false), [locked, native]);
-  assert.ok(files.get(`assets/runtime/${locked}`).equals(Buffer.from(locked)));
+  assert.deepEqual(files.get(`assets/runtime/${locked}`), Buffer.from(locked));
 
   files.set("runtime.json", JSON.stringify({ pyodidePackages: ["missing"] }));
   await assert.rejects(run(files), /missing is not in Pyodide 314\.0\.7's pyodide-lock\.json/);
@@ -97,7 +97,7 @@ test("runtime downloads a cached wheel again when its bytes don't match", async 
   assert.deepEqual(await run(files), [locked, native]);
   for (const file of [locked, native]) {
     for (const dir of [".cache/runtime", "assets/runtime"]) {
-      assert.ok(files.get(`${dir}/${file}`).equals(Buffer.from(file)), `${dir}/${file}`);
+      assert.deepEqual(files.get(`${dir}/${file}`), Buffer.from(file), `${dir}/${file}`);
     }
   }
 });
@@ -149,7 +149,7 @@ test("runtime accepts compatible Python and Pyodide tags, and rejects incompatib
     [`cp313-cp314-${platform}`, false],
     ["cp314-abi3-any", false],
     ["py3-none-pyodide_2025_0_wasm32", false],
-  ]) {
+  ] satisfies [string, boolean][]) {
     const filename = `demo-1.0-${tag}.whl`;
     const wheel = { filename, url: `https://files.test/${filename}`, digests: { sha256: digest(filename) } };
     const files = fixture();

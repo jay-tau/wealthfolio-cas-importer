@@ -17,10 +17,7 @@ export default defineConfig([
     linterOptions: { reportUnusedDisableDirectives: "error" },
     // ponytail: these Promise rules need types; don't type-check every .mjs for them.
     rules: {
-      "@typescript-eslint/no-floating-promises": ["error", {
-        ignoreVoid: false,
-        allowForKnownSafeCalls: [{ from: "package", name: ["test", "describe"], package: "node:test" }],
-      }],
+      "@typescript-eslint/no-floating-promises": ["error", { ignoreVoid: false }],
       "@typescript-eslint/no-misused-promises": "error",
       "@typescript-eslint/await-thenable": "error",
     },
@@ -29,6 +26,19 @@ export default defineConfig([
     files: ["scripts/**/*.ts", "tests/**/*.{ts,tsx}"],
     extends: [js.configs.recommended, tseslint.configs.recommended],
     rules: { "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", ignoreRestSiblings: true }] },
+  },
+  {
+    files: ["tests/**/*.{ts,tsx}"],
+    rules: {
+      "@typescript-eslint/no-floating-promises": ["error", {
+        ignoreVoid: false,
+        allowForKnownSafeCalls: [{ from: "package", name: ["test", "describe"], package: "node:test" }],
+      }],
+      "no-restricted-syntax": ["error", {
+        selector: "ExpressionStatement > CallExpression[callee.type='MemberExpression'][callee.property.name='test'][arguments.length>1]",
+        message: "Await or return t.test() so the parent observes its Promise.",
+      }],
+    },
   },
   {
     files: ["scripts/**/*.{js,mjs,cjs}", "tests/**/*.{js,mjs,cjs}", "src/cas/worker.js"],

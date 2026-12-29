@@ -6,44 +6,51 @@ import { readFile } from "node:fs/promises";
 import { before, test } from "node:test";
 import { abs, cmp, dec, mul, sub } from "../src/cas/decimal.ts";
 import { readHoldings } from "../src/cas/holdings.ts";
+import type { CasData, DepositoryData, Statement } from "../src/cas/types.ts";
 import { readWarning } from "../src/lib/parse-warnings.ts";
 import { loadRuntime } from "./runtime.ts";
 
 const PASSWORD = "ABCDE1234F";
-let parse;
+let parse: (pdf: Uint8Array, password: string) => string;
 
 before(async () => {
   parse = (await loadRuntime()).pyimport("cas_parse").parse;
 });
 
-const fixture = async (name) => ({
+type DetailedFixture = "made-up-cas" | "made-up-cas-mismatch" | "made-up-cas-no-price" | "made-up-cas-segregated" | "made-up-summary-cams" | "made-up-summary-kfintech";
+type DepositoryFixture = "made-up-nsdl" | "made-up-cdsl" | "made-up-cdsl-dropped" | "made-up-cdsl-unresolved";
+const fixture: {
+  (name: DetailedFixture): Promise<{ pdf: Uint8Array; expected: CasData }>;
+  (name: DepositoryFixture): Promise<{ pdf: Uint8Array; expected: DepositoryData }>;
+  (name: string): Promise<{ pdf: Uint8Array; expected: Statement }>;
+} = async (name: string) => ({
   pdf: new Uint8Array(await readFile(`tests/fixtures/${name}.pdf`)),
   expected: JSON.parse(await readFile(`tests/fixtures/${name}.json`, "utf8")),
 });
 
 test("parses every row of the made-up statement", async () => {
   const { pdf, expected } = await fixture("made-up-cas");
-  const data = JSON.parse(parse(pdf, PASSWORD));
+  const data: CasData = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
 });
 
 test("reports a missing row as a balance mismatch", async () => {
   const { pdf, expected } = await fixture("made-up-cas-mismatch");
-  const data = JSON.parse(parse(pdf, PASSWORD));
+  const data: CasData = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.equal(data.parse_warnings.length, 1);
 });
 
 test("marks each trade's amount ÷ units as a derived NAV when the statement has no Price column", async () => {
   const { pdf, expected } = await fixture("made-up-cas-no-price");
-  const data = JSON.parse(parse(pdf, PASSWORD));
+  const data: CasData = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
   // Without a Price column, trades can have different NAVs (#90). casparser marks each
   // derived NAV with nav_derived (#96).
   const printed = (await fixture("made-up-cas")).expected;
-  const rows = (statement) => statement.folios.flatMap((f) => f.schemes.flatMap((s) => s.transactions));
+  const rows = (statement: CasData) => statement.folios.flatMap((f) => f.schemes.flatMap((s) => s.transactions));
   const restored = structuredClone(data);
   const printedRows = rows(printed);
   assert.ok(printedRows.every((row) => row.nav_derived === false));
@@ -54,8 +61,8 @@ test("marks each trade's amount ÷ units as a derived NAV when the statement has
     assert.equal(row.nav_derived, printedRows[i].nav !== null, row.description);
     if (printedRows[i].nav === null) return;
     // The 4-place NAV nearest amount ÷ units.
-    assert.equal(dec(nav).scale, 4, nav);
-    assert.ok(cmp(abs(sub(mul(dec(nav), dec(units)), dec(amount))), mul(abs(dec(units)), dec("0.00005"))) <= 0, nav);
+    assert.equal(dec(nav!).scale, 4, nav!);
+    assert.ok(cmp(abs(sub(mul(dec(nav!), dec(units!)), dec(amount!))), mul(abs(dec(units!)), dec("0.00005"))) <= 0, nav!);
     trades++;
     if (nav !== printedRows[i].nav) differ++;
     row.nav = printedRows[i].nav;
@@ -67,7 +74,7 @@ test("marks each trade's amount ÷ units as a derived NAV when the statement has
 
 test("reads a segregated portfolio's own scheme and its units credited without an amount or NAV", async () => {
   const { pdf, expected } = await fixture("made-up-cas-segregated");
-  const data = JSON.parse(parse(pdf, PASSWORD));
+  const data: CasData = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, []);
   const [main, segregated] = data.folios[0].schemes;
@@ -82,14 +89,14 @@ test("reads a segregated portfolio's own scheme and its units credited without a
     ],
   );
   // One segregated unit for each unit the main portfolio held that day.
-  const held = main.transactions.filter((row) => row.date < "2024-02-16" && row.balance !== null).at(-1).balance;
+  const held = main.transactions.filter((row) => row.date < "2024-02-16" && row.balance !== null).at(-1)!.balance;
   assert.equal(held, segregated.transactions[1].balance);
 });
 
 for (const name of ["made-up-summary-cams", "made-up-summary-kfintech", "made-up-nsdl", "made-up-cdsl"]) {
   test(`parses every holding of ${name}`, async () => {
     const { pdf, expected } = await fixture(name);
-    const data = JSON.parse(parse(pdf, PASSWORD));
+    const data: Statement = JSON.parse(parse(pdf, PASSWORD));
     assert.deepEqual(data, expected);
     assert.deepEqual(data.parse_warnings, []);
   });
@@ -97,7 +104,7 @@ for (const name of ["made-up-summary-cams", "made-up-summary-kfintech", "made-up
 
 test("summary costs exclude nearby scheme-name digits and retain wide amounts split across operations", async () => {
   const pdf = new Uint8Array(await readFile("tests/fixtures/made-up-summary-wide.pdf"));
-  const data = JSON.parse(parse(pdf, PASSWORD));
+  const data: CasData = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data.folios[0].schemes.map(({ scheme, valuation: { cost, value } }) => [scheme, cost, value]), [
     ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 12", "1000000.00", "1000000.00"],
     ["Fictiva Fixed Maturity Plan - Three Year Series - Direct Plan Growth Option 13", "1000000.00", "1000000.00"],
@@ -135,14 +142,14 @@ test("summary costs exclude nearby scheme-name digits and retain wide amounts sp
 // of the account-total warning (#338) take them out of this output.
 test("reads a CDSL fund whose ISIN wraps at U+0002, and one printed without an ISIN", async () => {
   const { pdf, expected } = await fixture("made-up-cdsl-dropped");
-  const data = JSON.parse(parse(pdf, PASSWORD));
+  const data: DepositoryData = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
   assert.deepEqual(data.parse_warnings, [
     "CDSL MF holding with scheme code TSTDG printed no ISIN; inferred INFZ91T01SD8 from the scheme code and name",
   ]);
   assert.equal(readWarning(data.parse_warnings[0]).kind, "isin");
   // The units table's six funds: made-up-cdsl's four and the two, which the summary's value counts.
-  const folios = (statement) => statement.accounts.find((a) => a.type === "Mutual Fund Folios");
+  const folios = (statement: DepositoryData) => statement.accounts.find((a) => a.type === "Mutual Fund Folios")!;
   const control = (await fixture("made-up-cdsl")).expected;
   const added = folios(data).mutual_funds.filter((f) => !folios(control).mutual_funds.some((c) => c.isin === f.isin));
   assert.deepEqual(folios(data).mutual_funds.filter((f) => !added.includes(f)), folios(control).mutual_funds);
@@ -153,9 +160,9 @@ test("reads a CDSL fund whose ISIN wraps at U+0002, and one printed without an I
 // The blank-ISIN rows each share a scheme code with a populated entry, but differ in name or folio.
 test("leaves out CDSL fund lines without ISINs when the folio details conflict with their name or folio", async () => {
   const { pdf, expected } = await fixture("made-up-cdsl-unresolved");
-  const data = JSON.parse(parse(pdf, PASSWORD));
+  const data: DepositoryData = JSON.parse(parse(pdf, PASSWORD));
   assert.deepEqual(data, expected);
-  const folios = (statement) => statement.accounts.find((a) => a.type === "Mutual Fund Folios");
+  const folios = (statement: DepositoryData) => statement.accounts.find((a) => a.type === "Mutual Fund Folios")!;
   const control = (await fixture("made-up-cdsl")).expected;
   assert.deepEqual(folios(data).mutual_funds, folios(control).mutual_funds);
   // The summary includes the two missing lines' ₹2,000 and ₹3,000.
