@@ -5,6 +5,7 @@ import type { ActivityImport, ActivityType } from "@wealthfolio/addon-sdk";
 import { type AccountPlan, type ChosenAsset, type Choices, type ExistingSnapshot, type PlanInput, planSnapshots, snapshotOf, type StatementHolding } from "../src/cas/holdings.ts";
 import type { MappedTransaction } from "../src/cas/mapping.ts";
 import { fundRef, type PlannedTransaction, type Status } from "../src/cas/plan.ts";
+import type { CasFolio, CasScheme } from "../src/cas/types.ts";
 import {
   type Approved,
   checkBankEntries,
@@ -29,17 +30,17 @@ test("the screen's words for a failed check", () => {
 test("an account created for a proposal needs a real ID that no account the review knows has", () => {
   const known = ["funds-1", "bank-1", "created-1"];
   assert.equal(createdId({ id: "created-2" }, known), "created-2");
-  // @ts-expect-error The host can return a non-string ID.
-  for (const id of [undefined, null, "", "  ", 7, proposedId("pan:x")]) fails(() => createdId({ id }, known), /no real ID/);
+  // The host can return a non-string ID.
+  for (const id of [undefined, null, "", "  ", 7, proposedId("pan:x")]) fails(() => createdId({ id: id as string }, known), /no real ID/);
   fails(() => createdId(undefined, known), /no real ID/);
   // An existing account's, or the one created for another proposal.
   for (const id of ["funds-1", "created-1"]) fails(() => createdId({ id }, known), /an account the review already has/);
 });
 
 // The fake import rows omit flags these checks don't read.
-const row = (line: number | undefined, accountId: string, activityType: ActivityType, more: Partial<ActivityImport> = {}): ActivityImport => ({
+const row = (line: number | undefined, accountId: string, activityType: ActivityType, more: Partial<ActivityImport> = {}): ActivityImport => (({
   lineNumber: line, accountId, activityType, date: "2025-04-01", symbol: "", amount: "1000", currency: "INR", ...more,
-} as unknown as ActivityImport);
+} satisfies Partial<ActivityImport>) as unknown as ActivityImport);
 /** A planned purchase in `fund`, at `line` on, paid from `bank` or with a deposit. */
 function purchase(line: number, { fund = "funds-1", bank, status = "new", id = `statement-row-${line}`, more = {} }: {
   fund?: string; bank?: string; status?: Status; id?: string; more?: Partial<MappedTransaction>;
@@ -105,8 +106,8 @@ test("an import sends exactly the transactions approved, each with the rows revi
   fails(() => checkParts(parts, approved, expected, new Set([equal])), /line 7 was saved already, or found in Wealthfolio/);
 
   // Held back, not new, or a merger forced in.
-  // @ts-expect-error Only the presence of held fields matters here.
-  const held = purchase(1, { more: { held: [{ folio: {}, scheme: {} }] } });
+  // Only the presence of held fields matters here.
+  const held = purchase(1, { more: { held: [{ folio: {} as CasFolio, scheme: {} as CasScheme }] } });
   fails(() => checkParts([{ t: held, rows: sends(held) }], new Map([[held, { importAnyway: false }]]), [held]), /line 1 is held back/);
   for (const [status, importAnyway] of [["existing", false], ["invalid", false], ["duplicate", false], ["new", true], ["existing", true]] satisfies [Status, boolean][]) {
     const t = purchase(1, { status });

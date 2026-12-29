@@ -3,7 +3,7 @@
 // Made-up funds and numbers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CasData, CasScheme, CasTransaction } from "../src/cas/types.ts";
+import type { CasData, CasFolio, CasScheme, CasTransaction } from "../src/cas/types.ts";
 import { fundKey } from "../src/lib/choices.ts";
 import { type ParseWarning, readWarning, type WarningContext, type WarningLine, warningLines } from "../src/lib/parse-warnings.ts";
 
@@ -22,12 +22,14 @@ const FLEXI = "'Fictiva Flexi Cap Fund - Direct Plan - Growth' [FFCDG]";
 const flexiGap = balance(FLEXI, "2023-10-10", "TransactionType.PURCHASE_SIP", "1831.591", "1925.629", "-94.038");
 
 // The fake schemes and statements omit fields the warnings never read.
-const scheme = (name: string, code: string, isin: string, close: string, calculated = close): CasScheme => ({
+type StatementFixture = { folios: (Pick<CasFolio, "schemes"> & Partial<Pick<CasFolio, "folio">>)[] };
+type ContextFixture = Omit<Partial<WarningContext>, "statement"> & { statement: StatementFixture };
+const scheme = (name: string, code: string, isin: string, close: string, calculated = close): CasScheme => (({
   scheme: name, rta_code: code, rta: "CAMS", isin, open: "0", close, close_calculated: calculated, transactions: [],
-} as unknown as CasScheme);
+} satisfies Partial<CasScheme>) as unknown as CasScheme);
 const flexi = scheme("Fictiva Flexi Cap Fund - Direct Plan - Growth", "FFCDG", "INFZ90K01FC8", "2892.104", "2798.066");
 const liquid = scheme("Fictiva Liquid Fund - Direct Plan - Growth", "FLQDG", "INFZ90K01LQ6", "8.053");
-const statement = { folios: [{ folio: "91234567 / 12", schemes: [flexi, liquid] }] } as unknown as CasData;
+const statement = ({ folios: [{ folio: "91234567 / 12", schemes: [flexi, liquid] }] } satisfies StatementFixture) as unknown as CasData;
 /** The Review screen's names, as a detailed one shortens them, for the funds it lists. */
 const listed = new Map([[fundKey(flexi), "Fictiva Flexi Cap Fund"], [fundKey(liquid), "Fictiva Liquid Fund"]]);
 const nameOf = (key: string) => listed.get(key);
@@ -180,7 +182,7 @@ test("a fund a warning names is called what the Review screen calls it, and noth
   assert.match(warningLines([flexiGap], { statement, nameOf: () => "Fictiva Flexi Cap Dir Gr" })[0].text, /^Fictiva Flexi Cap Dir Gr: after the SIP purchase /);
   // Its name with control characters, as a CDSL statement prints some, matches the statement's.
   const escaped = flexiGap.replace("'Fictiva Flexi Cap", String.raw`'Fictiva\x02 Flexi Cap`);
-  const withControl = { folios: [{ folio: "1", schemes: [{ ...flexi, scheme: "Fictiva\u0002 Flexi Cap Fund - Direct Plan - Growth" }] }] } as unknown as CasData;
+  const withControl = ({ folios: [{ folio: "1", schemes: [{ ...flexi, scheme: "Fictiva\u0002 Flexi Cap Fund - Direct Plan - Growth" }] }] } satisfies StatementFixture) as unknown as CasData;
   assert.match(warningLines([escaped], { statement: withControl, nameOf })[0].text, /^Fictiva Flexi Cap Fund: after/);
   // A scheme the screen doesn't list, such as a closed one, by its printed name, shortened as the
   // screen shortens fund names; without a readable name, by its scheme code; without either, "A fund".
@@ -250,7 +252,7 @@ test("a closing balance warning isn't repeated beside the question about its fun
   // A screen that doesn't ask keeps it.
   assert.equal(lines([flexiClosing]).length, 1);
   // Two folios holding the scheme: left out only when every one is asked about.
-  const twice = (other: CasScheme) => ({ folios: [{ folio: "1", schemes: [flexi] }, { folio: "2", schemes: [other] }] } as unknown as CasData);
+  const twice = (other: CasScheme) => (({ folios: [{ folio: "1", schemes: [flexi] }, { folio: "2", schemes: [other] }] } satisfies StatementFixture) as unknown as CasData);
   assert.equal(warningLines([flexiClosing], { statement: twice(flexi), nameOf, asksUnbalanced: true }).length, 0);
   assert.equal(warningLines([flexiClosing], { statement: twice({ ...flexi, close_calculated: flexi.close }), nameOf, asksUnbalanced: true }).length, 1);
   // A warning repeated word for word, or naming a fund in two ways that read the same, shows once.
@@ -270,21 +272,21 @@ test("a fund whose rows don't add up that the screen doesn't ask about has its c
   assert.equal(lines([flexiClosing], unasked).length, 1);
   // In two folios, keep a warning about the other printed balance, not a second warning about this one.
   const balanced = { ...flexi, close: "2701", close_calculated: "2701" };
-  const inTwoFolios = (scheme: CasScheme, other = balanced): Partial<WarningContext> => ({
+  const inTwoFolios = (scheme: CasScheme, other = balanced): Partial<WarningContext> => (({
     asksUnbalanced: true, unasked: [scheme], statement: { folios: [{ schemes: [scheme] }, { schemes: [other] }] },
-  } as unknown as Partial<WarningContext>);
+  } satisfies ContextFixture) as unknown as Partial<WarningContext>);
   const otherFolio = closing(FLEXI, "2700", "2701", "-1");
   const reset = closing(FLEXI, "2800", "2892.104", "-92.104");
-  const resynced = { ...flexi, transactions: [{ units: flexi.close_calculated, balance: "2800" } as CasTransaction] };
+  const resynced = { ...flexi, transactions: [({ units: flexi.close_calculated, balance: "2800" } satisfies Partial<CasTransaction>) as CasTransaction] };
   assert.deepEqual(lines([reset, otherFolio], inTwoFolios(resynced)), [lines([otherFolio])[0], said]);
-  const samePrinted = { ...flexi, close_calculated: flexi.close, transactions: [{ units: flexi.close, balance: flexi.close } as CasTransaction] };
+  const samePrinted = { ...flexi, close_calculated: flexi.close, transactions: [({ units: flexi.close, balance: flexi.close } satisfies Partial<CasTransaction>) as CasTransaction] };
   assert.deepEqual(lines([reset], inTwoFolios(resynced, samePrinted)), [said]);
   // Two folios could have produced the warning. Drop it only when both have their own closing line.
-  const another = { ...flexi, close_calculated: "2799.066", transactions: [{ units: "2799.066", balance: "2800" } as CasTransaction] };
-  const threeFolios = {
+  const another = { ...flexi, close_calculated: "2799.066", transactions: [({ units: "2799.066", balance: "2800" } satisfies Partial<CasTransaction>) as CasTransaction] };
+  const threeFolios = ({
     asksUnbalanced: true, unasked: [{ ...resynced }, { ...another }],
     statement: { folios: [{ schemes: [resynced] }, { schemes: [another] }, { schemes: [balanced] }] },
-  } as unknown as Partial<WarningContext>;
+  } satisfies ContextFixture) as unknown as Partial<WarningContext>;
   assert.deepEqual(lines([reset], threeFolios), [said, said.replace("2,798.066", "2,799.066")]);
   assert.deepEqual(lines([reset], { ...threeFolios, unasked: [{ ...resynced }] }), [lines([reset])[0], said]);
   const tiny = { ...flexi, close_calculated: "0.0000001" };
@@ -297,10 +299,10 @@ test("a fund whose rows don't add up that the screen doesn't ask about has its c
 });
 
 test("a parser closing warning with the same figures as a settled fund can come from another fund (#348)", () => {
-  const own = { ...flexi, scheme: "", close: "20", close_calculated: "11", transactions: [{ units: "11", balance: "20" } as CasTransaction] };
-  const other = { ...liquid, scheme: "", rta_code: own.rta_code, rta: "KFINTECH", close: "20", close_calculated: "20", transactions: [{ units: "20", balance: "11" } as CasTransaction] };
+  const own = { ...flexi, scheme: "", close: "20", close_calculated: "11", transactions: [({ units: "11", balance: "20" } satisfies Partial<CasTransaction>) as CasTransaction] };
+  const other = { ...liquid, scheme: "", rta_code: own.rta_code, rta: "KFINTECH", close: "20", close_calculated: "20", transactions: [({ units: "20", balance: "11" } satisfies Partial<CasTransaction>) as CasTransaction] };
   const parsed = closing("'' [FFCDG]", "11", "20", "-9");
-  const context = { asksUnbalanced: true, unasked: [own], statement: { folios: [{ schemes: [other] }, { schemes: [own] }] } } as unknown as Partial<WarningContext>;
+  const context = ({ asksUnbalanced: true, unasked: [own], statement: { folios: [{ schemes: [other] }, { schemes: [own] }] } } satisfies ContextFixture) as unknown as Partial<WarningContext>;
   assert.deepEqual(lines([parsed], context).map((line) => (line as string).split(":")[0]).sort(), ["Fictiva Flexi Cap Fund", "Fictiva Liquid Fund"]);
 });
 

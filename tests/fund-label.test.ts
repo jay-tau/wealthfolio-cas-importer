@@ -2,6 +2,7 @@
 // when its provider didn't name it, where its prices come from, and the codes behind it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { ChosenFund } from "../src/lib/choices.ts";
 import { codes, listingName, priceSource, ticker, unnamed } from "../src/lib/fund-label.ts";
 
 // Made-up results the way Wealthfolio 3.13.0 lists them for an ISIN: AMFI's scheme, with its code as
@@ -63,8 +64,7 @@ test("each result says where its prices come from", () => {
     assert.equal(priceSource({ providerId }), providerId);
   }
   // A choice to use the statement's prices has no provider. It's priced by hand too, but says from what.
-  // @ts-expect-error A full statement-priced choice includes fields priceSource ignores.
-  assert.equal(priceSource({ symbol: "INEZ91A07012", instrumentType: "BOND", quoteCcy: "INR", name: "Democorp 8.10% NCD", manual: true, statementPrices: true }), "Statement prices");
+  assert.equal(priceSource(({ symbol: "INEZ91A07012", instrumentType: "BOND", quoteCcy: "INR", name: "Democorp 8.10% NCD", manual: true, statementPrices: true } satisfies ChosenFund) as ChosenFund), "Statement prices");
   assert.equal(priceSource({ providerId: undefined, statementPrices: true }), "Statement prices");
   // A saved asset priced by hand, even one with AMFI or Yahoo preferred for automatic updates.
   assert.equal(priceSource({ ...amfi, manual: true }), "Priced by hand");

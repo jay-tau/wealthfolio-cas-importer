@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerNames, bothRealWords, holdingAskWords, MISSING_WHY, placeWords, sameDateChanges, sameDateWords } from "../src/lib/asks.ts";
-import { type AccountPlan, type Choices, type ExistingPosition, type HoldingKind, type Line, planSnapshots, type PlannedPosition, snapshotOf, type Source, type StatementHolding } from "../src/cas/holdings.ts";
+import { type AccountPlan, type Choices, type ExistingPosition, type HoldingKind, type Line, type OtherAccount, planSnapshots, type PlannedPosition, snapshotOf, type Source, type StatementHolding } from "../src/cas/holdings.ts";
 
 const folio: Source = { id: "folio|7712045", kind: "folio", label: "Folio 7712045", title: "Mutual fund folio 7712045", holdings: [] };
 const other: Source = { id: "folio|91234567", kind: "folio", label: "Folio 91234567", title: "Fictiva Mutual Fund account (folio 91234567)", holdings: [] };
@@ -15,7 +15,7 @@ const position = (key: string, more?: Partial<PlannedPosition>): PlannedPosition
   ...more,
 });
 // The fake plan only includes fields the words read.
-const planOf = (...positions: PlannedPosition[]) => ({ accountId: "cdsl", date: "2026-07-31", existing: { date: "2026-07-31", positions: [], cash: {}, later: [] }, positions } as unknown as AccountPlan);
+const planOf = (...positions: PlannedPosition[]) => (({ accountId: "cdsl", date: "2026-07-31", existing: { date: "2026-07-31", positions: [], cash: {}, later: [] }, positions } satisfies Pick<AccountPlan, "accountId" | "date" | "existing" | "positions">) as unknown as AccountPlan);
 const name = (p: PlannedPosition) => p.name;
 const choices = (more: Partial<Choices> = {}): Choices => ({ flipped: new Set<string>(), costs: new Map<string, string>(), ...more });
 
@@ -214,8 +214,7 @@ test("replacing holdings saved for the date says what changes, from what would b
   const changed = position("MID@XBOM", { name: "Fictiva Midcap Fund", existing: existing("Fictiva Midcap Fund", "3471.427"), lines: [line(folio, "Fictiva Midcap Fund", "3532.777")], units: "3532.777" });
   const missing = position("LIQUID@XBOM", { name: "Fictiva Liquid Fund", existing: existing("Fictiva Liquid Fund", "512.3"), removable: [folio], ask: { kind: "missing" } });
   // Left out for an overlap, and kept by hand: neither changes.
-  // @ts-expect-error This fixture only needs the account name.
-  const excluded = position("FLEXI@XBOM", { name: "Flexi", existing: existing("Flexi", "5"), lines: [line(folio, "Flexi", "6")], units: "6", include: false, heldBy: [{ name: "MF" }] });
+  const excluded = position("FLEXI@XBOM", { name: "Flexi", existing: existing("Flexi", "5"), lines: [line(folio, "Flexi", "6")], units: "6", include: false, heldBy: [{ name: "MF" } as OtherAccount] });
   const byHand = position("GOLD@XBOM", { name: "Gold", existing: existing("Gold", "2") });
   const plan = planOf(added, same(1), same(2), changed, missing, excluded, byHand);
   assert.deepEqual(sameDateChanges(plan, choices(), name), [
@@ -253,7 +252,7 @@ test("replacing holdings saved for the date says what changes, from what would b
 
 test("the same-date comparison counts the actual saved asset once when overlap splits its contributions", () => {
   // The fixture omits registrar fields these holdings don't use.
-  const holding = { kind: "fund", isin: "INFTEST", name: "Example Fund", units: "60", price: "1", value: "60", cost: null } as StatementHolding;
+  const holding = ({ kind: "fund", isin: "INFTEST", name: "Example Fund", units: "60", price: "1", value: "60", cost: null } satisfies Partial<StatementHolding>) as StatementHolding;
   const holdings = { date: "2026-07-31", investor: "TEST", leftOut: [], sources: [
     { ...demat, holdings: [holding] },
     { ...folio, holdings: [{ ...holding, units: "40", value: "40" }] },

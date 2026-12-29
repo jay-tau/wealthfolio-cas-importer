@@ -130,7 +130,7 @@ function nodes(node: Tree): Node[] {
 type Controller = ReturnType<typeof controller>;
 type StatementProps = Parameters<typeof import("../src/components/statement-form.tsx").StatementForm>[0];
 type DetailedProps = Parameters<typeof import("../src/pages/detailed-import.tsx").DetailedImport>[0];
-type FindResult<K> = K extends "StatementForm" ? StatementProps : DetailedProps | undefined;
+type FindResult<K> = (K extends "StatementForm" ? StatementProps : DetailedProps) | undefined;
 // The fake tree's component names select their real props.
 const find = <K extends "StatementForm" | "DetailedImport">(run: Controller, name: K): FindResult<K> =>
   nodes(run.tree).find((node) => node.type?.name === name)?.props as unknown as FindResult<K>;
@@ -141,7 +141,7 @@ const ACCOUNTS = [account("mf", "Mutual funds"), account("kids", "Kid's funds"),
 /** The page with `stored` choices, and the made-up statement whose first folio's fund house is printed as `amc`. */
 async function page(stored: Record<string, string>, amc: string) {
   // Fake browser: only event registration is used.
-  globalThis.window = { addEventListener() {}, removeEventListener() {} } as unknown as Window & typeof globalThis;
+  globalThis.window = ({ addEventListener() {}, removeEventListener() {} } satisfies Pick<Window, "addEventListener" | "removeEventListener">) as unknown as Window & typeof globalThis;
   const data = new Map<string, string>(Object.entries(stored));
   const errors: string[] = [];
   const api: PageApi = {
@@ -156,7 +156,7 @@ async function page(stored: Record<string, string>, amc: string) {
   const statement = structuredClone(fixture);
   statement.folios[0].amc = amc;
   const read = async () => {
-    await find(run, "StatementForm").onRead(structuredClone(statement), "made-up.pdf");
+    await find(run, "StatementForm")!.onRead(structuredClone(statement), "made-up.pdf");
     await run.flush();
     return find(run, "DetailedImport")!;
   };

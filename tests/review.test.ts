@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import type { ActivityDetails, ActivityImport, ActivityType } from "@wealthfolio/addon-sdk";
 import type { EntryFacts } from "../src/cas/bank-entries.ts";
 import { format } from "../src/cas/decimal.ts";
-import type { FundAsset } from "../src/cas/mapping.ts";
+import type { FundAsset, MappingInput } from "../src/cas/mapping.ts";
 import { mapStatement } from "../src/cas/mapping.ts";
 import { bankMatches, fundRef, fundRefs, importRows, indexActivities, planImport, type PlannedTransaction, RECORD_PREFIX, rowsOf } from "../src/cas/plan.ts";
 import { type BankPair, bankMovements, bankPairs, blockedRowWarnings, breakdown, describes, distinctNotes, type DuplicateState, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
@@ -36,24 +36,27 @@ const BANK = "bank-1";
 const check = (rows: ActivityImport[]) => rows.map((row) => ({ ...row }));
 const profiles = new Map<string, string>();
 let id = 0;
+type Entry = Omit<ActivityDetails, "date"> & { date: Date | string };
+type StoredEntry = Omit<Partial<Entry>, "quantity" | "unitPrice" | "amount" | "tax" | "comment" | "exchangeMic" | "sourceRecordId"> &
+  Pick<ActivityImport, "quantity" | "unitPrice" | "amount" | "tax"> &
+  { comment?: string | null; exchangeMic?: string | null; sourceRecordId?: string | null; sourceGroupId?: string | null };
 /** How Wealthfolio returns an imported row, with the add-on's row ID unless `byHand`. */
 // Fake host rows omit fields the tests don't read; their date also varies across SDK versions.
 const stored = (row: ActivityImport, byHand = false): ActivityDetails => {
   if (row.symbol) profiles.set(`uuid-${row.symbol}`, fundRef(row.symbol, row.exchangeMic));
-  return {
+  return ({
     id: `activity-${++id}`, accountId: row.accountId, activityType: row.activityType, subtype: row.subtype ?? null, status: "POSTED",
     date: `${row.date}T00:00:00+00:00`, quantity: row.quantity ?? null, unitPrice: row.unitPrice ?? null, amount: row.amount ?? null,
     fee: null, tax: row.tax ?? null, currency: row.currency, needsReview: false, comment: null,
     assetId: row.symbol ? `uuid-${row.symbol}` : "", assetSymbol: row.symbol ? row.symbol.toUpperCase() : "", exchangeMic: row.exchangeMic ?? null,
     sourceGroupId: row.sourceGroupId ?? null, sourceRecordId: byHand ? null : `${RECORD_PREFIX}${row.sourceRecordId}`,
-  } as unknown as ActivityDetails;
+  } satisfies StoredEntry) as unknown as ActivityDetails;
 };
 /** A bank entry, as a bank statement's import records one. */
-type Entry = Omit<ActivityDetails, "date"> & { date: Date | string };
-const entry = (entryId: string, activityType: ActivityType, amount: string, date: string, comment?: string, extra: Partial<Entry> = {}): ActivityDetails => ({
+const entry = (entryId: string, activityType: ActivityType, amount: string, date: string, comment?: string, extra: Partial<Entry> = {}): ActivityDetails => (({
   id: entryId, accountId: BANK, activityType, subtype: null, status: "POSTED", date: `${date}T00:00:00+00:00`, quantity: null, unitPrice: null,
   amount, fee: null, currency: "INR", needsReview: false, comment, assetId: "", assetSymbol: "", ...extra,
-} as unknown as ActivityDetails);
+} satisfies Partial<Entry>) as unknown as ActivityDetails);
 
 /** The plan for `data`, with every scheme confirmed and in `ACCOUNT` unless `skip` says otherwise. */
 function planFor(data: CasData, { existing = [], bank, skip = () => false, covered = () => true, unbalanced = () => false }: {
@@ -172,7 +175,7 @@ describe("funds", () => {
     assert.deepEqual(
       ([{ activityType: "BUY" }, { activityType: "SELL" }, { activityType: "TRANSFER_IN" }, { activityType: "TRANSFER_OUT" },
         { activityType: "DIVIDEND", subtype: "DRIP" }, { activityType: "DIVIDEND" }, { activityType: "ADJUSTMENT", subtype: "CONVERSION_IN" },
-        { activityType: "ADJUSTMENT", subtype: "conversion-out" }, { activityType: "DEPOSIT", symbol: "" }] as unknown as ActivityImport[]).map(units),
+        { activityType: "ADJUSTMENT", subtype: "conversion-out" }, { activityType: "DEPOSIT", symbol: "" }] satisfies (Partial<ActivityImport> & Pick<ActivityImport, "activityType">)[] as ActivityImport[]).map(units),
       ["2.5", "-2.5", "2.5", "-2.5", "2.5", undefined, "2.5", "-2.5", undefined],
     );
   });
@@ -209,8 +212,8 @@ describe("funds", () => {
       const receiving = folio("22222", [scheme("A", [tx("2024-06-03", "GIFT_IN", "500", "10", "50", { gift_folio: "11111" })], { close: "10", close_calculated: "10" })]);
       const data = statement(...(receiverFirst ? [receiving, giving] : [giving, receiving]));
       const target = (f: CasFolio, s: CasScheme) => ({ accountId: f.folio, asset: asset(s), openingCovered: true });
-      // @ts-expect-error Gift mapping doesn't call alreadyImported.
-      const mapping = mapStatement(data, { target });
+      // Gift mapping doesn't call alreadyImported.
+      const mapping = mapStatement(data, ({ target } satisfies Pick<MappingInput, "target">) as MappingInput);
       assert.equal(mapping.transactions.length, 1);
       const existing = [stored({ ...mapping.transactions[0].activity, activityType: "BUY", date: "2023-01-01" }, true)];
       const funds = fundRefs([asset(giving.schemes[0])], profiles);

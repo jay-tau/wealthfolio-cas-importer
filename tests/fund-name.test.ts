@@ -240,8 +240,8 @@ test("reads a name with each control character as a space, repeated spaces as on
   // Every C0 control character and U+007F, tabs and line breaks included.
   const controls = [...Array(32).keys(), 0x7f].map((code) => String.fromCharCode(code));
   assert.equal(readableName(`Fictiva${controls.join("")}Fund`), "Fictiva Fund");
-  // @ts-expect-error The control's numeric code is intentionally used as the assertion message.
-  for (const c of controls) assert.equal(readableName(`${c} Fictiva ${c}${c}Fund ${c}`), "Fictiva Fund", c.charCodeAt(0));
+  // The control's numeric code is intentionally used as the assertion message.
+  for (const c of controls) assert.equal(readableName(`${c} Fictiva ${c}${c}Fund ${c}`), "Fictiva Fund", c.charCodeAt(0) as unknown as string);
   assert.equal(readableName("  Fictiva   Flexi  Cap Fund - Direct Plan  "), "Fictiva Flexi Cap Fund - Direct Plan");
   // Nothing else: an empty name.
   assert.equal(readableName("\u0002 \u0002\t"), "");

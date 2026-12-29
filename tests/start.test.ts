@@ -8,7 +8,7 @@ import { invalidateQueries, start } from "../src/lib/start.ts";
 const logger = () => {
   const logged: string[] = [];
   // Fake host: only the error method is used.
-  return { logged, error: (message: string) => logged.push(message) } as unknown as AddonContext["api"]["logger"] & { logged: string[] };
+  return ({ logged, error: (message: string) => logged.push(message) } satisfies Pick<AddonContext["api"]["logger"], "error"> & { logged: string[] }) as unknown as AddonContext["api"]["logger"] & { logged: string[] };
 };
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -30,7 +30,7 @@ test("query invalidation handles both the iframe promise and a void return", asy
   const log = logger();
   const calls: string[][] = [];
   // Fake host: only the logger and query invalidation are used.
-  const api = {
+  const api = ({
     logger: log,
     query: {
       invalidateQueries: (keys: string[]): void | Promise<never> => {
@@ -38,7 +38,7 @@ test("query invalidation handles both the iframe promise and a void return", asy
         if (keys[0] === "holdings") return Promise.reject(new Error("refresh"));
       },
     },
-  } as unknown as AddonContext["api"];
+  } satisfies { logger: AddonContext["api"]["logger"]; query: { invalidateQueries(keys: string[]): void | Promise<never> } }) as unknown as AddonContext["api"];
   invalidateQueries(api, "holdings");
   invalidateQueries(api, "activities");
   assert.deepEqual(calls, [["holdings"], ["activities"]]);

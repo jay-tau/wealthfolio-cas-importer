@@ -92,8 +92,8 @@ const config = ts.getParsedCommandLineOfConfigFile(resolve(ROOT, "tsconfig.json"
 })!;
 const rel = (file: string) => relative(ROOT, file).replaceAll("\\", "/");
 const SRC = config.fileNames.filter((file) => rel(file).startsWith("src/"));
-// @ts-expect-error TypeScript exports normalizePath at runtime but omits it from its public types.
-const FIXTURE = ts.normalizePath(resolve(ROOT, "tests/permissions-fixture.tsx"));
+// TypeScript exports normalizePath at runtime but omits it from its public types.
+const FIXTURE = (ts as typeof ts & { normalizePath(path: string): string }).normalizePath(resolve(ROOT, "tests/permissions-fixture.tsx"));
 const host = ts.createCompilerHost(config.options);
 const readSource = host.getSourceFile;
 host.getSourceFile = (file, ...rest) => file === FIXTURE

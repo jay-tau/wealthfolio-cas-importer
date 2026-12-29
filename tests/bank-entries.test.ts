@@ -59,20 +59,21 @@ let id = 0;
 /** A bank entry as Wealthfolio's `activities.getAll` returns it. */
 type Entry = Omit<ActivityDetails, "date"> & { date: Date | string };
 // Fake host entries omit fields the tests don't read; their date deliberately varies across SDK versions.
-const entry = (activityType: ActivityType, amount: string, date: string, extra: Partial<Entry> = {}): ActivityDetails => ({
+const entry = (activityType: ActivityType, amount: string, date: string, extra: Partial<Entry> = {}): ActivityDetails => (({
   id: `entry-${++id}`, accountId: BANK, activityType, subtype: null, status: "POSTED", date: `${date}T00:00:00+00:00`,
   quantity: null, unitPrice: null, amount, fee: null, currency: "INR", needsReview: false, comment: "ACH D- FUND HOUSE",
   assetId: "", assetSymbol: "", isUserModified: false, ...extra,
-} as unknown as ActivityDetails);
+} satisfies Partial<Entry>) as unknown as ActivityDetails);
 const split = (activityId: string, categoryId: string, taxonomyId = "spending_categories"): ActivitySplit =>
   ({ id: `split-${++id}`, activityId, taxonomyId, categoryId, amount: "1", sortOrder: 0, createdAt: "", updatedAt: "" });
 const assignment = (activityId: string, taxonomyId: string, categoryId = "category"): ActivityTaxonomyAssignment =>
   ({ id: `assignment-${++id}`, activityId, taxonomyId, categoryId, weight: 1, source: "manual", createdAt: "", updatedAt: "" });
 
 const CASH: ActivityType[] = ["DEPOSIT", "WITHDRAWAL", "TRANSFER_IN", "TRANSFER_OUT", "FEE", "TAX", "INTEREST", "CREDIT"];
-type SpendingOptions = { enabled?: boolean; accountIds?: string[]; rows?: Entry[]; splits?: ActivitySplit[]; assignments?: ActivityTaxonomyAssignment[]; pageSize?: number; fail?: { context?: boolean; search?: boolean; unassign?: string[] } };
+type SpendingOptions = { enabled?: boolean; accountIds?: string[]; rows?: Entry[]; splits?: ActivitySplit[]; assignments?: ActivityTaxonomyAssignment[]; pageSize?: number; fail?: { context?: boolean; search?: boolean; unassign?: SpendCategoryKind[] } };
 type Call = ["getContext"] | ["search", CashActivitySearchRequest] | ["unassign", string, SpendCategoryKind];
 type Spending = Pick<AddonContext["api"]["spending"], "getContext" | "searchCashActivities" | "unassignCategory"> & { calls: Call[] };
+type SpendingFixture = Pick<Spending, "getContext" | "unassignCategory"> & { calls: Call[]; searchCashActivities(request: CashActivitySearchRequest): Promise<unknown> };
 
 /**
  * Wealthfolio 3.13.0's Spending: a search returns nothing outside `accountIds`, or with Spending off,
@@ -116,7 +117,7 @@ function spendingApi({ enabled = true, accountIds = [BANK], rows = [], splits = 
     },
   };
   // Cash activities use a different SDK shape; this fake only supplies the fields Spending reads.
-  return api as unknown as Spending;
+  return (api satisfies SpendingFixture) as unknown as Spending;
 }
 
 type AccountFixture = Pick<Account, "id" | "name" | "provider" | "providerAccountId">;
@@ -226,6 +227,7 @@ describe("before an entry is offered", () => {
 describe("linking a ticked entry", () => {
   /** The add-on's activities calls, recorded. */
   type Activities = Pick<AddonContext["api"]["activities"], "create" | "update" | "linkTransfer"> & { calls: [string, ...unknown[]][] };
+  type ActivitiesFixture = Record<"create" | "update" | "linkTransfer", (...args: unknown[]) => Promise<unknown>> & { calls: [string, ...unknown[]][] };
   const activitiesApi = (fail = "") => {
     const calls: [string, ...unknown[]][] = [];
     const step = (name: string, result?: unknown) => async (...args: unknown[]) => {
@@ -234,7 +236,7 @@ describe("linking a ticked entry", () => {
       return result;
     };
     // The fake activities return only what the link reads.
-    return { calls, create: step("create", { id: "fund-leg" }), update: step("update"), linkTransfer: step("linkTransfer", []) } as unknown as Activities;
+    return ({ calls, create: step("create", { id: "fund-leg" }), update: step("update"), linkTransfer: step("linkTransfer", []) } satisfies ActivitiesFixture) as unknown as Activities;
   };
   const reuse = async ({ row, t = purchase, spending: options = {}, list = accounts, fail = "" }: {
     row: ActivityDetails; t?: PlannedTransaction; spending?: SpendingOptions; list?: AccountFixture[]; fail?: string;
@@ -489,7 +491,7 @@ describe("before retrying a bank link", () => {
         getAll: async (accountId: string) => {
           fetched.push(accountId);
           if (fail === "rows") throw new Error("made-up row read failure");
-          return [now, fund].filter((r): r is ActivityDetails => r?.accountId === accountId);
+          return [now, fund].filter((r): r is Entry => r?.accountId === accountId);
         },
         getTransferPair: async (id: string) => {
           paired.push(id);

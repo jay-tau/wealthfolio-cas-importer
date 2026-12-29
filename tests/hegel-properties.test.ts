@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import type { ActivityImport } from "@wealthfolio/addon-sdk";
+import type { ActivityImport, ActivityType } from "@wealthfolio/addon-sdk";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { abs, add, cmp, dec, type Dec, div, format, step, sub } from "../src/cas/decimal.ts";
@@ -396,7 +396,7 @@ function assertIds(rows: ActivityImport[]) {
   assert.equal(new Set(ids).size, ids.length, "Two rows have the same ID");
 }
 
-const TRADES = new Set<string>(["BUY", "SELL"]);
+const TRADES = new Set<ActivityType>(["BUY", "SELL"]);
 
 /**
  * Exactly one BUY and DEPOSIT for each purchase and one SELL and WITHDRAWAL for each redemption, in
