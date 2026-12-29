@@ -111,7 +111,7 @@ how well everything is tested: the report leaves out the pages and Python code, 
 
 ### Gaps in this suite's coverage report
 
-- `tests/counts.test.mjs`, `tests/detailed-review.test.mjs`,
+- `tests/counts.test.mjs`, `tests/detailed-review.test.ts`,
   `tests/holdings-review.test.mjs` and `tests/import-page.test.ts` load the pages and components
   through Vite's server. This setup leaves the execution of those modules unattributed to the
   original files in `src/`. For example, only the stripped type lines in
