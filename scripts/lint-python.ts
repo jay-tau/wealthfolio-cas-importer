@@ -26,7 +26,7 @@ function run(command: string, args: string[]) {
 }
 
 function install(ruff: string) {
-  const temp = mkdtempSync(`${legacy}-tmp-`);
+  const temp = mkdtempSync(`${legacy}-tmp-${process.pid}-`);
   try {
     const created = run(windows ? "python" : "python3", ["-m", "venv", temp]);
     if (created !== 0) return created;
@@ -52,11 +52,17 @@ function install(ruff: string) {
 
 mkdirSync(cache, { recursive: true });
 for (const name of readdirSync(cache)) {
-  if (!/^ruff-[a-f0-9]{12}-tmp-[A-Za-z0-9]{6}$/.test(name)) continue;
+  const owner = /^ruff-[a-f0-9]{12}-tmp-([1-9][0-9]*)-[A-Za-z0-9]{6}$/.exec(name);
+  if (!owner) continue;
   const path = join(cache, name);
   try {
     const entry = lstatSync(path, { throwIfNoEntry: false });
-    if (entry?.isDirectory() && Date.now() - entry.mtimeMs > 24 * 60 * 60 * 1000) removeTemp(path);
+    if (!entry?.isDirectory() || Date.now() - entry.mtimeMs <= 24 * 60 * 60 * 1000) continue;
+    try {
+      process.kill(Number(owner[1]), 0);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ESRCH") removeTemp(path);
+    }
   } catch {
     // An inaccessible temporary folder can be checked on the next run.
   }
