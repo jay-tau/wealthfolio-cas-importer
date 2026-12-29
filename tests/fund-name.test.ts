@@ -3,10 +3,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { differs, fundName, fundQuery, mayBeCut, planAndOption, readableName } from "../src/lib/fund-name.ts";
+import type { CasData, DepositoryData } from "../src/cas/types.ts";
+import { differs, type FundOption, fundName, fundQuery, mayBeCut, type Plan, type PlanAndOption, planAndOption, readableName } from "../src/lib/fund-name.ts";
 
 test("detailed CAMS and KFintech schemes keep their search names", async () => {
-  const data = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
+  const data: CasData = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
   const schemes = data.folios.flatMap((f) => f.schemes);
   assert.deepEqual([...new Set(schemes.map((s) => s.rta))], ["CAMS", "KFINTECH"]);
   assert.deepEqual(schemes.map((s) => fundName(s.scheme)), [
@@ -46,7 +47,7 @@ test("keeps a name with no plan, and dashes inside words", () => {
 });
 
 test("keeps a segregated portfolio's name and number, so the search doesn't find its main fund", async () => {
-  const data = JSON.parse(await readFile("tests/fixtures/made-up-cas-segregated.json", "utf8"));
+  const data: CasData = JSON.parse(await readFile("tests/fixtures/made-up-cas-segregated.json", "utf8"));
   assert.deepEqual(data.folios[0].schemes.map((s) => fundName(s.scheme)), [
     "Fictiva Credit Risk Fund", "Fictiva Credit Risk Fund Segregated Portfolio 1",
   ]);
@@ -163,7 +164,7 @@ test("removes an option's plan word before a trailing plan without changing the 
 });
 
 test("searches a segregated portfolio with its marker and number after the shorter name", async () => {
-  const data = JSON.parse(await readFile("tests/fixtures/made-up-cas-segregated.json", "utf8"));
+  const data: CasData = JSON.parse(await readFile("tests/fixtures/made-up-cas-segregated.json", "utf8"));
   assert.deepEqual(data.folios[0].schemes.map((s) => fundQuery(s.scheme)), [
     "Fictiva Credit Risk", "Fictiva Credit Risk Segregated Portfolio 1",
   ]);
@@ -192,7 +193,7 @@ test("searches a main fund whose name counts its segregated portfolios as a main
     ["Fictiva Credit Risk Fund (Existing Number of Segregated Portfolio - 1) - Regular Plan - Growth", "Fictiva Credit Risk Fund", "Fictiva Credit Risk"],
     ["FICTIVA ULTRA SHORT BOND FUND (NO. OF SEGREGATED PORTFOLIO-1) DIRECT PLAN GROWTH", "FICTIVA ULTRA SHORT BOND FUND DIRECT PLAN GROWTH", "FICTIVA ULTRA SHORT BOND"],
   ]) {
-    for (const form of [(text) => text, (text) => text.toUpperCase(), (text) => text.toLowerCase()]) {
+    for (const form of [(text: string) => text, (text: string) => text.toUpperCase(), (text: string) => text.toLowerCase()]) {
       assert.equal(fundName(form(name)), form(search), form(name));
       assert.equal(fundQuery(form(name)), form(query), form(name));
     }
@@ -216,7 +217,7 @@ test("searches a segregated portfolio named with a dated note, as AMFI names UTI
     ["Fictiva Credit Risk Fund (Segregated - 15-03-2020)", "Fictiva Credit Risk Fund Segregated - 15-03-2020", "Fictiva Credit Risk Segregated - 15-03-2020"],
     ["FICTIVA CREDIT RISK FUND (SEGREGATED - 15032020) DIRECT PLAN GROWTH", "FICTIVA CREDIT RISK FUND DIRECT PLAN GROWTH SEGREGATED - 15032020", "FICTIVA CREDIT RISK SEGREGATED - 15032020"],
   ]) {
-    for (const form of [(text) => text, (text) => text.toUpperCase(), (text) => text.toLowerCase()]) {
+    for (const form of [(text: string) => text, (text: string) => text.toUpperCase(), (text: string) => text.toLowerCase()]) {
       assert.equal(fundName(form(name)), form(search), form(name));
       assert.equal(fundQuery(form(name)), form(query), form(name));
     }
@@ -239,6 +240,7 @@ test("reads a name with each control character as a space, repeated spaces as on
   // Every C0 control character and U+007F, tabs and line breaks included.
   const controls = [...Array(32).keys(), 0x7f].map((code) => String.fromCharCode(code));
   assert.equal(readableName(`Fictiva${controls.join("")}Fund`), "Fictiva Fund");
+  // @ts-expect-error The control's numeric code is intentionally used as the assertion message.
   for (const c of controls) assert.equal(readableName(`${c} Fictiva ${c}${c}Fund ${c}`), "Fictiva Fund", c.charCodeAt(0));
   assert.equal(readableName("  Fictiva   Flexi  Cap Fund - Direct Plan  "), "Fictiva Flexi Cap Fund - Direct Plan");
   // Nothing else: an empty name.
@@ -253,14 +255,14 @@ test("reads a name with each control character as a space, repeated spaces as on
 
 test("reads the plan and option of every made-up statement's funds", async () => {
   // As the add-on reads them: control characters as spaces.
-  const names = [];
+  const names: string[] = [];
   for (const file of ["made-up-cas", "made-up-cas-mismatch", "made-up-cas-no-price", "made-up-cas-segregated", "made-up-summary-cams", "made-up-summary-kfintech"]) {
-    const data = JSON.parse(await readFile(`tests/fixtures/${file}.json`, "utf8"));
+    const data: CasData = JSON.parse(await readFile(`tests/fixtures/${file}.json`, "utf8"));
     names.push(...data.folios.flatMap((f) => f.schemes.map((s) => s.scheme)));
   }
   for (const file of ["made-up-cdsl", "made-up-nsdl"]) {
-    const data = JSON.parse(await readFile(`tests/fixtures/${file}.json`, "utf8"));
-    names.push(...data.accounts.flatMap((a) => a.mutual_funds.map((f) => readableName(f.name))));
+    const data: DepositoryData = JSON.parse(await readFile(`tests/fixtures/${file}.json`, "utf8"));
+    names.push(...data.accounts.flatMap((a) => a.mutual_funds.map((f) => readableName(f.name!))));
   }
   const read = Object.fromEntries([...new Set(names)].map((name) => [name, planAndOption(name)]));
   assert.deepEqual(read, {
@@ -291,7 +293,7 @@ test("reads the plan and option of every made-up statement's funds", async () =>
 });
 
 test("reads the plan and option however they're spelled", () => {
-  const both = (plan, option) => ({ plan, option });
+  const both = (plan: Plan, option: FundOption) => ({ plan, option });
   for (const [name, expected] of [
     ["FICTIVA FLEXI CAP FUND DIRECT PLAN GROWTH", both("Direct", "Growth")],
     ["Fictiva Flexi Cap Fund Dir Gr", both("Direct", "Growth")],
@@ -334,11 +336,11 @@ test("reads the plan and option however they're spelled", () => {
     ["Fictiva Flexi Cap Fund - Direct Plan - Growth (Non-Demat)", both("Direct", "Growth")],
     ["Fictiva Liquid Sup Inst Dir Gr", both("Direct", "Growth")],
     ["Fictiva Liquid Unclmd Div Reg Gr", both("Regular", "Growth")],
-  ]) assert.deepEqual(planAndOption(name), expected, name);
+  ] satisfies [string, PlanAndOption][]) assert.deepEqual(planAndOption(name), expected, name);
 });
 
 test("reads Yahoo's abbreviations between or after the plan and option", () => {
-  const both = (plan, option) => ({ plan, option });
+  const both = (plan: Plan, option: FundOption) => ({ plan, option });
   for (const [name, expected] of [
     // Daily, weekly, fortnightly, monthly, quarterly, half-yearly, annual and periodic IDCW.
     ["Fictiva Liquid Dir Dl IDCW-R", both("Direct", "IDCW")],
@@ -396,7 +398,7 @@ test("reads Yahoo's abbreviations between or after the plan and option", () => {
     ["Fictiva Children's Fund - Direct Plan - Lock-in - Growth", both("Direct", "Growth")],
     ["Fictiva Children's Fund - Direct Plan - No Lock-in - Growth", both("Direct", "Growth")],
     ["Fictiva Liquid Fund (Dir Mn IDCW-P)", both("Direct", "IDCW")],
-  ]) assert.deepEqual(planAndOption(name), expected, name);
+  ] satisfies [string, PlanAndOption][]) assert.deepEqual(planAndOption(name), expected, name);
   // Bonus is neither displayed option, but the plan before it counts.
   for (const name of ["Fictiva Ultra Short Dir Bns", "Fictiva Ultra Short Dir Bns Princ", "Fictiva Liquid Fund - Direct Plan - Bonus Option - Principal Units"]) {
     assert.deepEqual(planAndOption(name), { plan: "Direct" }, name);
@@ -404,7 +406,7 @@ test("reads Yahoo's abbreviations between or after the plan and option", () => {
 });
 
 test("reads the plan past AMFI's other option words, and Cumulative as Growth", () => {
-  const both = (plan, option) => ({ plan, option });
+  const both = (plan: Plan, option: FundOption) => ({ plan, option });
   for (const [name, expected] of [
     ["Fictiva Short Term Fund - Direct Plan - Discontinued Flexi IDCW", both("Direct", "IDCW")],
     ["Fictiva Short Term Fund - Regular Plan - Discontinued Growth", both("Regular", "Growth")],
@@ -432,13 +434,13 @@ test("reads the plan past AMFI's other option words, and Cumulative as Growth", 
     ["Fictiva Arbitrage Fund - Regular Plan - IDCW - Payout & Re-investment of Income Distribution cum capital withdrawal option", both("Regular", "IDCW")],
     ["Fictiva Gilt Fund - Direct Plan - Quarterly IDCW Payout and Re-Investment", both("Direct", "IDCW")],
     ["Fictiva Liquid Fund - Regular Plan - Weekly - Reinvestment & Payout of Income Distribution cum Capital Withdrawal Option", both("Regular", "IDCW")],
-  ]) assert.deepEqual(planAndOption(name), expected, name);
+  ] satisfies [string, PlanAndOption][]) assert.deepEqual(planAndOption(name), expected, name);
   // Neither Payout nor Reinvest names the option.
   assert.deepEqual(planAndOption("Fictiva Small Cap Fund - Direct Plan - Payout and Reinvest"), { plan: "Direct" });
 });
 
 test("reads a Yahoo name whose words lost their spaces", () => {
-  const both = (plan, option) => ({ plan, option });
+  const both = (plan: Plan, option: FundOption) => ({ plan, option });
   for (const [name, expected] of [
     ["Fictiva ELSS Tax Saver DirGr", both("Direct", "Growth")],
     ["Fictiva Banking and PSU Debt Reg MthIDCW-P", both("Regular", "IDCW")],
@@ -450,7 +452,7 @@ test("reads a Yahoo name whose words lost their spaces", () => {
     ["Fictiva Nifty500 Multicap Idx RegIDCW-R", both("Regular", "IDCW")],
     ["Fictiva Children's Dir No Loc inIDCW-R", both("Direct", "IDCW")],
     ["Fictiva Liquid RegMnIDCW-P(Discon)", both("Regular", "IDCW")],
-  ]) assert.deepEqual(planAndOption(name), expected, name);
+  ] satisfies [string, PlanAndOption][]) assert.deepEqual(planAndOption(name), expected, name);
 });
 
 test("leaves out a plan or option the name doesn't give", () => {
@@ -479,7 +481,7 @@ test("leaves out a plan or option the name doesn't give", () => {
     ["Fictiva Overnight Dir Unc Red Stb Sch", {}],
     ["Fictiva Gilt Dir PFAutoYrIDCW-R", { option: "IDCW" }],
     ["Fictiva Fund (Old Name Dir Mn IDCW-P)", {}],
-  ]) assert.deepEqual(planAndOption(name), expected, name);
+  ] satisfies [string, PlanAndOption][]) assert.deepEqual(planAndOption(name), expected, name);
 });
 
 test("doesn't read the plan or option from the fund's own name", () => {
@@ -512,11 +514,11 @@ test("doesn't read the plan or option from the fund's own name", () => {
     ["Fictiva Annual Interval Instl Gr", { option: "Growth" }],
     ["Fictiva FoF Gr", { option: "Growth" }],
     ["Fictiva DirectEdge Fund", {}],
-  ]) assert.deepEqual(planAndOption(name), expected, name);
+  ] satisfies [string, PlanAndOption][]) assert.deepEqual(planAndOption(name), expected, name);
 });
 
 test("reads a bare plan word between a named plan and the option as part of the option", () => {
-  const both = (plan, option) => ({ plan, option });
+  const both = (plan: Plan, option: FundOption) => ({ plan, option });
   for (const [name, expected] of [
     // Axis calls an IDCW option "Regular IDCW" in both plans.
     ["Fictiva Gilt Fund - Direct Plan - Regular IDCW Option", both("Direct", "IDCW")],
@@ -537,11 +539,11 @@ test("reads a bare plan word between a named plan and the option as part of the 
     ["Fictiva Liquid Fund - Regular Plan - Regular IDCW", both("Regular", "IDCW")],
     ["Fictiva Liquid Fund - Direct Plan - Direct IDCW", both("Direct", "IDCW")],
     ["Fictiva Focused Fund - Direct Plan - Direct - IDCW", both("Direct", "IDCW")],
-  ]) assert.deepEqual(planAndOption(name), expected, name);
+  ] satisfies [string, PlanAndOption][]) assert.deepEqual(planAndOption(name), expected, name);
 });
 
 test("still reads a bare plan word as the plan without a named plan before it", () => {
-  const both = (plan, option) => ({ plan, option });
+  const both = (plan: Plan, option: FundOption) => ({ plan, option });
   for (const [name, expected] of [
     ["Fictiva Aggressive Hybrid Fund Reg IDCW-P", both("Regular", "IDCW")],
     ["Fictiva Focused Reg IDCW-P", both("Regular", "IDCW")],
@@ -560,21 +562,21 @@ test("still reads a bare plan word as the plan without a named plan before it", 
     ["Fictiva Regular Plan (Growth - Direct) - IDCW", both("Direct", "IDCW")],
     ["Fictiva Regular Plan (Growth Dir IDCW)", both("Direct", "IDCW")],
     ["Fictiva Regular Plan (G - Direct) - IDCW", both("Direct", "IDCW")],
-  ]) assert.deepEqual(planAndOption(name), expected, name);
+  ] satisfies [string, PlanAndOption][]) assert.deepEqual(planAndOption(name), expected, name);
 });
 
 // A made-up CDSL demat fund's name `length` characters long that ends in `end`: the fund house's
 // company name, "#" and the scheme name, which is cut to fit.
-const printed = (length, end) => {
+const printed = (length: number, end: string) => {
   const scheme = "FICTIVA ASSET MANAGEMENT PVT LTD # FICTIVA TESTBRIDGE GLOBAL PLACEHOLDERS SAMPLES OPPORTUNITIES MULTI ASSET ALLOCATION";
   const name = `${scheme.slice(0, length - end.length).replace(/ $/, "S")}${end}`;
   assert.equal(name.length, length, name);
   return name;
 };
-const both = (plan, option) => ({ plan, option });
+const both = (plan: Plan, option: FundOption) => ({ plan, option });
 
 test("takes a name of 100 to 105 characters as one CDSL may have cut short", () => {
-  for (const [length, cut] of [[99, false], [100, true], [101, true], [105, true], [106, false]]) {
+  for (const [length, cut] of [[99, false], [100, true], [101, true], [105, true], [106, false]] satisfies [number, boolean][]) {
     assert.equal(mayBeCut(printed(length, " FUND - DIRECT GROW")), cut, String(length));
   }
   // Counted with each run of spaces as one, as casparser joins a name's lines.
@@ -621,7 +623,7 @@ test("reads a plan or option word cut short at the end of a name CDSL may have c
       // A dash before it is enough on its own.
       [" FUND - GROW", { option: "Growth" }],
       [" FUND - DIREC", { plan: "Direct" }],
-    ]) {
+    ] satisfies [string, PlanAndOption][]) {
       const name = printed(length, end);
       assert.equal(mayBeCut(name), true, name);
       assert.deepEqual(planAndOption(name, true), expected, name);
@@ -653,7 +655,7 @@ test("reads a cut name's last word as before when it's whole, or when it could b
       // and Income, which a fund's own name has too, without the next word of the IDCW phrase.
       [" FUND - DIRECT PLAN - INCOME", {}],
       [" FUND - DIRECT PLAN - INCO", {}],
-    ]) {
+    ] satisfies [string, PlanAndOption][]) {
       const name = printed(length, end);
       assert.deepEqual(planAndOption(name, true), expected, name);
       assert.deepEqual(planAndOption(name), expected, name);
@@ -825,7 +827,7 @@ test("searches a name not marked as cut, or of another length, with its last wor
 });
 
 test("a plan or option differs only when both names give it", () => {
-  const statement = { plan: "Direct", option: "Growth" };
+  const statement: PlanAndOption = { plan: "Direct", option: "Growth" };
   assert.equal(differs({ plan: "Regular", option: "Growth" }, statement, "plan"), true);
   assert.equal(differs({ plan: "Regular", option: "Growth" }, statement, "option"), false);
   assert.equal(differs({ plan: "Direct", option: "IDCW" }, statement, "option"), true);

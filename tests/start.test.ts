@@ -2,13 +2,15 @@
 // to Wealthfolio's log.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { invalidateQueries, start } from "../src/lib/start.ts";
 
 const logger = () => {
-  const logged = [];
-  return { logged, error: (message) => logged.push(message) };
+  const logged: string[] = [];
+  // Fake host: only the error method is used.
+  return { logged, error: (message: string) => logged.push(message) } as unknown as AddonContext["api"]["logger"] & { logged: string[] };
 };
-const settled = () => new Promise((resolve) => setImmediate(resolve));
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 test("a rejection the work lets through is logged instead of going unhandled", async () => {
   const log = logger();
@@ -26,16 +28,17 @@ test("work that finishes logs nothing", async () => {
 
 test("query invalidation handles both the iframe promise and a void return", async () => {
   const log = logger();
-  const calls = [];
+  const calls: string[][] = [];
+  // Fake host: only the logger and query invalidation are used.
   const api = {
     logger: log,
     query: {
-      invalidateQueries: (keys) => {
+      invalidateQueries: (keys: string[]): void | Promise<never> => {
         calls.push(keys);
         if (keys[0] === "holdings") return Promise.reject(new Error("refresh"));
       },
     },
-  };
+  } as unknown as AddonContext["api"];
   invalidateQueries(api, "holdings");
   invalidateQueries(api, "activities");
   assert.deepEqual(calls, [["holdings"], ["activities"]]);

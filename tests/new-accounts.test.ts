@@ -81,7 +81,7 @@ test("a long investor's and source's name with a collision still fits, without o
   const who = "Bhavya Rajeshwari Testwala Venkatanarasimharajuvaripeta";
   const first = accountName("Fictiva Mutual Fund folio 91234567 / 12", who);
   const names = proposedNames([{ key: "x", base: "Fictiva Mutual Fund folio 91234567 / 12", who }], [first]);
-  const name = names.get("x");
+  const name = names.get("x")!;
   assert.notEqual(name, first);
   assert.ok(name.endsWith(" 2"), name);
   assert.ok(name.length <= NAME_MAX, name);

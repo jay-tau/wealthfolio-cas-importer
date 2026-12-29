@@ -2,21 +2,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerNames, bothRealWords, holdingAskWords, MISSING_WHY, placeWords, sameDateChanges, sameDateWords } from "../src/lib/asks.ts";
-import { planSnapshots, snapshotOf } from "../src/cas/holdings.ts";
+import { type AccountPlan, type Choices, type ExistingPosition, type HoldingKind, type Line, planSnapshots, type PlannedPosition, snapshotOf, type Source, type StatementHolding } from "../src/cas/holdings.ts";
 
-const folio = { id: "folio|7712045", kind: "folio", label: "Folio 7712045", title: "Mutual fund folio 7712045", holdings: [] };
-const other = { id: "folio|91234567", kind: "folio", label: "Folio 91234567", title: "Fictiva Mutual Fund account (folio 91234567)", holdings: [] };
-const demat = { id: "demat|1", kind: "demat", label: "CDSL Demat Account 1", title: "Fictiva Securities demat account", holdings: [] };
-const existing = (name, units, symbol = name.toUpperCase().replace(/\W+/g, "")) => ({ assetId: `asset-${symbol}`, symbol, ref: `${symbol}@XBOM`, name, units, cost: null, currency: "INR" });
-const line = (source, name, units) => ({ source, holding: { kind: "fund", name, units, isin: null, rta: null, rtaCode: null, price: "1", value: units, cost: null } });
-const position = (key, more) => ({
+const folio: Source = { id: "folio|7712045", kind: "folio", label: "Folio 7712045", title: "Mutual fund folio 7712045", holdings: [] };
+const other: Source = { id: "folio|91234567", kind: "folio", label: "Folio 91234567", title: "Fictiva Mutual Fund account (folio 91234567)", holdings: [] };
+const demat: Source = { id: "demat|1", kind: "demat", label: "CDSL Demat Account 1", title: "Fictiva Securities demat account", holdings: [] };
+const existing = (name: string, units: string, symbol = name.toUpperCase().replace(/\W+/g, "")): ExistingPosition => ({ assetId: `asset-${symbol}`, symbol, ref: `${symbol}@XBOM`, name, units, cost: null, currency: "INR" });
+const line = (source: Source, name: string, units: string): Line => ({ source, holding: { kind: "fund", name, units, isin: null, rta: null, rtaCode: null, price: "1", value: units, cost: null } });
+const position = (key: string, more?: Partial<PlannedPosition>): PlannedPosition => ({
   key, ref: key, name: key, lines: [], include: true, notes: [], order: 0,
   asset: { symbol: key.split("@")[0], exchangeMic: "XBOM", quoteCcy: "INR", name: more?.name ?? key, instrumentType: "MUTUALFUND" },
   ...more,
 });
-const planOf = (...positions) => ({ accountId: "cdsl", date: "2026-07-31", existing: { date: "2026-07-31", positions: [], cash: {}, later: [] }, positions });
-const name = (p) => p.name;
-const choices = (more = {}) => ({ flipped: new Set(), costs: new Map(), ...more });
+// The fake plan only includes fields the words read.
+const planOf = (...positions: PlannedPosition[]) => ({ accountId: "cdsl", date: "2026-07-31", existing: { date: "2026-07-31", positions: [], cash: {}, later: [] }, positions } as unknown as AccountPlan);
+const name = (p: PlannedPosition) => p.name;
+const choices = (more: Partial<Choices> = {}): Choices => ({ flipped: new Set<string>(), costs: new Map<string, string>(), ...more });
 
 test("a holding the statement no longer lists asks to keep it or set it to zero, with why", () => {
   const liquid = position("LIQUID@XBOM", { name: "Fictiva Liquid Fund", existing: existing("Fictiva Liquid Fund", "512.3"), removable: [folio], ask: { kind: "missing" } });
@@ -63,7 +64,7 @@ test("a source that now goes to another account asks to keep its holding here or
   assert.equal(holdingAskWords(planOf(both), both, { account: "CDSL Demat", name }).caution,
     "Remove them only if all of them came from Fictiva Securities demat account and Mutual fund folio 7712045: imports don't record how many units each folio, demat account or PRAN added.");
   // A demat account says so.
-  const fromDemat = { ...gilt, removable: [demat], ask: { kind: "moved", moved: [{ source: demat, account: "Shares" }] } };
+  const fromDemat: PlannedPosition = { ...gilt, removable: [demat], ask: { kind: "moved", moved: [{ source: demat, account: "Shares" }] } };
   assert.match(holdingAskWords(planOf(fromDemat), fromDemat, { account: "CDSL Demat", name }).line, /that this demat account added\.$/);
 });
 
@@ -103,8 +104,8 @@ test("units an earlier import added of a fund tracked from its transactions ask 
 
 test("shares and bonds are counted as shares and bonds in the questions, their answers and the same-date changes", () => {
   // An earlier import of a demat account added them; Wealthfolio stores shares and funds alike as EQUITY.
-  const held = (name, units, symbol, instrumentType) => ({ ...existing(name, units, symbol), instrumentType });
-  const missing = (key, more) => position(key, { removable: [demat], ask: { kind: "missing" }, ...more });
+  const held = (name: string, units: string, symbol: string, instrumentType: string | null | undefined) => ({ ...existing(name, units, symbol), instrumentType });
+  const missing = (key: string, more?: Partial<PlannedPosition>) => position(key, { removable: [demat], ask: { kind: "missing" }, ...more });
   const industries = missing("INE0FI101011@XBOM", { name: "Fictiva Industries Ltd", existing: held("Fictiva Industries Ltd", "100", "INE0FI101011", "EQUITY") });
   const words = holdingAskWords(planOf(industries), industries, { account: "Demat", name });
   assert.deepEqual([words.line, words.main, words.receipt(true), words.done(true)], [
@@ -113,7 +114,7 @@ test("shares and bonds are counted as shares and bonds in the questions, their a
     "Fictiva Industries Ltd: 100 shares kept in Demat",
     "Fictiva Industries Ltd kept at 100 shares",
   ]);
-  const moved = { ...industries, ask: { kind: "moved", moved: [{ source: demat, account: "Shares" }] } };
+  const moved: PlannedPosition = { ...industries, ask: { kind: "moved", moved: [{ source: demat, account: "Shares" }] } };
   assert.equal(holdingAskWords(planOf(moved), moved, { account: "Demat", name }).line, "Demat holds 100 shares of Fictiva Industries Ltd that this demat account added.");
   const bond = missing("INE0FB107016@XBOM", { name: "Fictiva Bond 2030", existing: held("Fictiva Bond 2030", "1", "INE0FB107016", "BOND") });
   const bondWords = holdingAskWords(planOf(bond), bond, { account: "Demat", name });
@@ -125,7 +126,7 @@ test("shares and bonds are counted as shares and bonds in the questions, their a
     missing("NPS-FICTIVA-E-TIER-I@", { existing: { ...held("Fictiva Scheme E", "512.3", "NPS-FICTIVA-E-TIER-I", "EQUITY"), ref: "NPS-FICTIVA-E-TIER-I@" } }),
     missing("FICTIVA@XBOM", { existing: held("Fictiva Fund", "512.3", "FICTIVA", "EQUITY"), removable: [folio] }),
     missing("FICTIVA@XBOM", { existing: held("Fictiva Fund", "512.3", "FICTIVA", undefined) }),
-  ]) assert.equal(holdingAskWords(planOf(fund), fund, { account: "Demat", name }).main, "Keep 512.300 units", fund.existing.name);
+  ]) assert.equal(holdingAskWords(planOf(fund), fund, { account: "Demat", name }).main, "Keep 512.300 units", fund.existing!.name);
 
   // Use the canonical profile symbol, not the snapshot's editable display code.
   for (const [symbol, type, from, expected] of [
@@ -138,25 +139,25 @@ test("shares and bonds are counted as shares and bonds in the questions, their a
     ["INE0FB107016", "BOND", [demat], "512.3 bonds"], ["INE0FB107016", "BOND", undefined, "512.3 bonds"],
     ["INE0FB107016", "EQUITY", undefined, "512.3 shares"],
     ["UNKNOWN", null, undefined, "512.300 units"], ["UNKNOWN", "CRYPTO", undefined, "512.300 units"],
-  ]) {
+  ] satisfies [string, string | null | undefined, Source[] | undefined, string][]) {
     const p = position(`${symbol}@`, { existing: { ...held(symbol, "512.3", "EDITED", type), ref: `${symbol}@` }, removable: from, include: false });
     const change = sameDateChanges(planOf(p), choices({ keep: new Map([[p.key, false]]) }), name);
     assert.deepEqual(change, [`${p.name}: ${expected} now, removed`], `${symbol} ${type}`);
   }
-  for (const kind of ["share", "bond", "fund", "nps"]) for (const misread of [false, true]) {
+  for (const kind of ["share", "bond", "fund", "nps"] satisfies HoldingKind[]) for (const misread of [false, true]) {
     const statement = { source: demat, holding: { ...line(demat, "Example", "1").holding, kind } };
     const p = missing("EXAMPLE@", { existing: held("Example", "1", "EXAMPLE", "EQUITY"), ...(misread ? { misread: [statement] } : { lines: [statement] }) });
     assert.equal(holdingAskWords(planOf(p), p, { account: "Demat", name }).main, `Keep ${kind === "share" || kind === "bond" ? `1 ${kind}` : "1.000 units"}`);
   }
   // A row combining kinds counts units, as its notes do; so does one whose misread lines combine them.
-  for (const kinds of [["share", "fund"], ["share", "bond"]]) for (const misread of [false, true]) {
+  for (const kinds of [["share", "fund"], ["share", "bond"]] satisfies HoldingKind[][]) for (const misread of [false, true]) {
     const statement = kinds.map((kind) => ({ source: demat, holding: { ...line(demat, "Example", "1").holding, kind } }));
     const p = missing("EXAMPLE@", { existing: held("Example", "1", "EXAMPLE", "EQUITY"), ...(misread ? { misread: statement } : { lines: statement }) });
     assert.equal(holdingAskWords(planOf(p), p, { account: "Demat", name }).main, "Keep 1.000 units", `${kinds} ${misread}`);
   }
 
   // The same-date changes count each holding as its statement line, or its asset, does.
-  const shareLine = (units) => ({ source: demat, holding: { ...line(demat, "Fictiva Industries Ltd", units).holding, kind: "share" } });
+  const shareLine = (units: string): Line => ({ source: demat, holding: { ...line(demat, "Fictiva Industries Ltd", units).holding, kind: "share" } });
   const more = position("INE0FI101011@XBOM", {
     name: "Fictiva Industries Ltd", existing: held("Fictiva Industries Ltd", "100", "INE0FI101011", "EQUITY"), lines: [shareLine("120")], units: "120",
   });
@@ -209,10 +210,11 @@ test("an old asset to replace keeps it for now as the main answer, and says what
 
 test("replacing holdings saved for the date says what changes, from what would be saved there", () => {
   const added = position("BAL@XBOM", { name: "Fictiva Balanced Advantage Fund", lines: [line(folio, "Fictiva Balanced Advantage Fund", "1000")], units: "1000" });
-  const same = (n) => position(`SAME${n}@XBOM`, { name: `Same ${n}`, existing: existing(`Same ${n}`, "10", `SAME${n}`), lines: [line(folio, `Same ${n}`, "10")], units: "10" });
+  const same = (n: number) => position(`SAME${n}@XBOM`, { name: `Same ${n}`, existing: existing(`Same ${n}`, "10", `SAME${n}`), lines: [line(folio, `Same ${n}`, "10")], units: "10" });
   const changed = position("MID@XBOM", { name: "Fictiva Midcap Fund", existing: existing("Fictiva Midcap Fund", "3471.427"), lines: [line(folio, "Fictiva Midcap Fund", "3532.777")], units: "3532.777" });
   const missing = position("LIQUID@XBOM", { name: "Fictiva Liquid Fund", existing: existing("Fictiva Liquid Fund", "512.3"), removable: [folio], ask: { kind: "missing" } });
   // Left out for an overlap, and kept by hand: neither changes.
+  // @ts-expect-error This fixture only needs the account name.
   const excluded = position("FLEXI@XBOM", { name: "Flexi", existing: existing("Flexi", "5"), lines: [line(folio, "Flexi", "6")], units: "6", include: false, heldBy: [{ name: "MF" }] });
   const byHand = position("GOLD@XBOM", { name: "Gold", existing: existing("Gold", "2") });
   const plan = planOf(added, same(1), same(2), changed, missing, excluded, byHand);
@@ -250,7 +252,8 @@ test("replacing holdings saved for the date says what changes, from what would b
 });
 
 test("the same-date comparison counts the actual saved asset once when overlap splits its contributions", () => {
-  const holding = { kind: "fund", isin: "INFTEST", name: "Example Fund", units: "60", price: "1", value: "60", cost: null };
+  // The fixture omits registrar fields these holdings don't use.
+  const holding = { kind: "fund", isin: "INFTEST", name: "Example Fund", units: "60", price: "1", value: "60", cost: null } as StatementHolding;
   const holdings = { date: "2026-07-31", investor: "TEST", leftOut: [], sources: [
     { ...demat, holdings: [holding] },
     { ...folio, holdings: [{ ...holding, units: "40", value: "40" }] },
@@ -261,7 +264,7 @@ test("the same-date comparison counts the actual saved asset once when overlap s
     existing: () => ({ date: holdings.date, positions: [existing("Example Fund", "100", "INFTEST")], cash: {}, later: [] }),
     remembered: () => new Map(), heldElsewhere: () => [{ name: "Transactions", tracksTransactions: true }],
   });
-  const overlap = plan.positions.find((p) => p.heldBy);
+  const overlap = plan.positions.find((p) => p.heldBy)!;
   assert.equal(snapshotOf(plan, choices()).holdings[0].quantity, "60");
   assert.deepEqual(sameDateChanges(plan, choices(), name), ["Example Fund: 100.000 units now, 60.000 on this statement"]);
   const both = choices({ flipped: new Set([overlap.key]) });

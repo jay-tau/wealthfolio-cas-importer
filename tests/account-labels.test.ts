@@ -1,13 +1,13 @@
 // How the Review screen names accounts: an account another one shares its name with is told apart.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountLabels, numberEnd } from "../src/lib/account-labels.ts";
+import { accountLabels, type Labelled, numberEnd } from "../src/lib/account-labels.ts";
 import { fold } from "../src/lib/new-accounts.ts";
 
-const account = (id, name, more = {}) => ({ id, name, currency: "INR", trackingMode: "HOLDINGS", ...more });
-const labelsOf = (accounts) => [...accountLabels(accounts).values()];
-const texts = (accounts) => labelsOf(accounts).map((l) => l.text);
-const options = (accounts) => labelsOf(accounts).map((l) => l.option);
+const account = (id: string, name: string, more: Partial<Labelled> = {}): Labelled => ({ id, name, currency: "INR", trackingMode: "HOLDINGS", ...more });
+const labelsOf = (accounts: readonly Labelled[]) => [...accountLabels(accounts).values()];
+const texts = (accounts: readonly Labelled[]) => labelsOf(accounts).map((l) => l.text);
+const options = (accounts: readonly Labelled[]) => labelsOf(accounts).map((l) => l.option);
 
 test("an account no other one shares its name with is its name alone, with its currency in a select", () => {
   const labels = accountLabels([account("a", " Funds "), account("b", "Savings", { currency: "USD", accountNumber: "1234", group: "Family" })]);
@@ -84,7 +84,7 @@ test("literal names can't exhaust numbered labels, even when those names repeat"
     const names = [...labels.values()].map((l) => fold(l.text));
     assert.equal(new Set(names).size, accounts.length, names.join(" | "));
     for (const a of accounts) {
-      const label = labels.get(a.id);
+      const label = labels.get(a.id)!;
       assert.ok(!accounts.some((other) => other.id !== a.id && fold(other.name) === fold(label.text)), label.text);
       assert.equal(label.numbered, a.name === "Funds" || copies === 2 ? true : undefined);
     }
@@ -94,5 +94,5 @@ test("literal names can't exhaust numbered labels, even when those names repeat"
 
 test("a detail label can't take a real name shared by other accounts", () => {
   const accounts = [account("a", "Funds", { currency: "USD" }), account("b", "Funds"), account("c", "Funds (USD)"), account("d", "Funds (USD)")];
-  assert.notEqual(fold(accountLabels(accounts).get("a").text), fold("Funds (USD)"));
+  assert.notEqual(fold(accountLabels(accounts).get("a")!.text), fold("Funds (USD)"));
 });

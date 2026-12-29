@@ -1,9 +1,9 @@
 // How the Review screen counts its open questions, under Save to and in the questions section.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { questionParts, questionsHeading, questionTotal } from "../src/lib/questions-left.ts";
+import { type OpenQuestions, questionParts, questionsHeading, questionTotal } from "../src/lib/questions-left.ts";
 
-const open = (more) => ({ account: false, checks: 0, cards: 0, fundsOnly: true, ...more });
+const open = (more?: Partial<OpenQuestions>) => ({ account: false, checks: 0, cards: 0, fundsOnly: true, ...more });
 
 test("with every open question in the questions section, the count needs no more words", () => {
   const cards = open({ cards: 5 });

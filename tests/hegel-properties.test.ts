@@ -6,36 +6,38 @@
 // For a failing generated case, Hegel prints a shrunk example and a token. To replay it, run the
 // property through the Hegel builder with the token for now, as in
 //   test("…", () => new hegel.Hegel((tc) => { … }).reproduceFailure("AXic…").runSync());
-// and rerun `node --test tests/hegel-properties.test.mjs`. Once the bug is fixed, the replay throws
+// and rerun `node --test tests/hegel-properties.test.ts`. Once the bug is fixed, the replay throws
 // DidNotReproduceError: put `hegel.test(…, SETTINGS)` back.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import type { ActivityImport } from "@wealthfolio/addon-sdk";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { abs, add, cmp, dec, div, format, step, sub } from "../src/cas/decimal.ts";
+import { abs, add, cmp, dec, type Dec, div, format, step, sub } from "../src/cas/decimal.ts";
 import { readHoldings } from "../src/cas/holdings.ts";
 import { mapStatement } from "../src/cas/mapping.ts";
 import { rowsOf } from "../src/cas/plan.ts";
 import { rowUnits } from "../src/cas/review.ts";
+import type { CasData, CasFolio, CasScheme, CasTransaction } from "../src/cas/types.ts";
 import { readableName } from "../src/lib/fund-name.ts";
 import { nameNumber } from "../src/lib/name-number.ts";
 import { plural } from "../src/lib/plural.ts";
-import { quantity } from "../src/lib/review-format.ts";
+import { type Counted, quantity } from "../src/lib/review-format.ts";
 
 const cases = Number(process.env.PROPERTY_CASES ?? 50);
 assert.ok(Number.isSafeInteger(cases) && cases > 0, "PROPERTY_CASES must be a positive safe integer");
 const SETTINGS = { testCases: cases };
 const { seed, derandomize } = hegel.resolveSettings();
 console.log(`# property tests: ${cases} cases, seed ${seed ?? (derandomize ? "derived from each test's identity" : "random")}`);
-const pow10 = (power) => 10n ** BigInt(power);
+const pow10 = (power: number) => 10n ** BigInt(power);
 const digit = gs.integers({ minValue: 1, maxValue: 9 });
 
 // Enough digits to keep the whole part past Number.MAX_SAFE_INTEGER with up to 12 decimals.
 const WIDE = (BigInt(Number.MAX_SAFE_INTEGER) + 1n) * pow10(12);
 
 /** Plain form of `digits × 10^power`, with unsigned zero. A nonzero coefficient must end in 1–9. */
-function plainDecimal(negative, digits, power) {
+function plainDecimal(negative: boolean, digits: bigint, power: number) {
   if (digits === 0n) return "0";
   let text = `${digits}${"0".repeat(Math.max(0, power))}`;
   if (power < 0) {
@@ -49,7 +51,9 @@ function plainDecimal(negative, digits, power) {
  * `digits × 10^power` spelled with `exponent`: the digits with `extra` zeros at their end beyond what
  * the exponent needs, and `leading` zeros at their start, with the point where it keeps the value.
  */
-function spelling(negative, digits, power, exponent, { extra, leading, upper, plus }) {
+function spelling(negative: boolean, digits: bigint, power: number, exponent: number, { extra, leading, upper, plus }: {
+  extra: number; leading: number; upper: boolean; plus: boolean;
+}) {
   const zeros = Math.max(0, power - exponent) + extra;
   const places = exponent - power + zeros;
   const all = `${"0".repeat(leading)}${digits * pow10(zeros)}`.padStart(places + 1, "0");
@@ -73,11 +77,11 @@ test("format(dec(…)) gives a decimal's plain digits from plain and scientific 
       plus: tc.draw(gs.booleans(), "plus"),
     };
     // Include zero and a wide fraction, then move the point in the shorter number.
-    for (const [coefficient, at] of [[0n, -power], [wide, -power], [digits, -power], [digits, 0], [digits, power]]) {
+    for (const [coefficient, at] of [[0n, -power], [wide, -power], [digits, -power], [digits, 0], [digits, power]] satisfies [bigint, number][]) {
       const expected = plainDecimal(negative, coefficient, at);
       // Plain, with zeros at either end; with a negative exponent; and with a positive one, which
       // has to append integer zeros for a value that ends in some.
-      for (const [exponent, extra] of [[0, style.extra], [-shift, style.extra], [shift, 0]]) {
+      for (const [exponent, extra] of [[0, style.extra], [-shift, style.extra], [shift, 0]] satisfies [number, number][]) {
         const spelled = spelling(negative, coefficient, at, exponent, { ...style, extra });
         assert.equal(format(dec(spelled)), expected, spelled);
       }
@@ -90,8 +94,8 @@ const DECIMAL = gs.record({
   scale: gs.integers({ minValue: 0, maxValue: 6 }),
 });
 // Every decimal below has at most 12 decimals, so each is a whole number of 10^-12.
-const atCommonScale = (a) => a.n * pow10(12 - a.scale);
-const order = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+const atCommonScale = (a: Dec) => a.n * pow10(12 - a.scale);
+const order = <T extends string | number | bigint>(x: T, y: T) => (x < y ? -1 : x > y ? 1 : 0);
 
 test("add sums exactly in any order and grouping, and cmp and sub order decimals", () =>
   hegel.test((tc) => {
@@ -182,14 +186,14 @@ test("a quantity ends in units, or in a share or bond only for exactly one", () 
     const leading = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }), "leading");
     const trailing = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }), "trailing");
     const tiny = tc.draw(gs.integers({ minValue: 17, maxValue: 30 }), "tiny");
-    const spell = (whole, digits) =>
+    const spell = (whole: bigint, digits: string) =>
       `${"0".repeat(leading)}${whole}${digits || trailing ? `.${digits}${"0".repeat(trailing)}` : ""}`;
     // Values just above and below 1 that JavaScript reads as 1.
     const nearOne = ["1.00000000000000001", spell(0n, "9".repeat(tiny))];
     for (const value of nearOne) assert.equal(Number(value), 1, value);
-    const values = [0n, 1n, other].flatMap((whole) => [[spell(whole, ""), whole === 1n], [spell(whole, fraction), false]]);
-    for (const [value, one] of [...values, ...nearOne.map((value) => [value, false])]) {
-      for (const counted of ["unit", "share", "bond"]) {
+    const values: [string, boolean][] = [0n, 1n, other].flatMap((whole) => [[spell(whole, ""), whole === 1n], [spell(whole, fraction), false]]);
+    for (const [value, one] of [...values, ...nearOne.map((value) => [value, false] satisfies [string, boolean])]) {
+      for (const counted of ["unit", "share", "bond"] satisfies Counted[]) {
         const words = quantity(counted, value);
         const noun = counted === "unit" ? "units" : one ? counted : `${counted}s`;
         assert.equal(words.slice(words.lastIndexOf(" ") + 1), noun, words);
@@ -221,7 +225,7 @@ test("readableName cleans runs of spaces and controls out of a name, and keeps a
 
 // Examples of whitespace matched by JavaScript's \s.
 const SPACES = " \t\n\v\f\r\u00a0\u2003\u2028\u3000\ufeff";
-const gaps = (minSize) => gs.text({ alphabet: SPACES, minSize, maxSize: 3 });
+const gaps = (minSize: number) => gs.text({ alphabet: SPACES, minSize, maxSize: 3 });
 
 test("nameNumber numbers each name that repeats with whitespace collapsed, by its row", () =>
   hegel.test((tc) => {
@@ -245,20 +249,20 @@ test("nameNumber numbers each name that repeats with whitespace collapsed, by it
     });
   }, SETTINGS));
 
-const DETAILED = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
-const SUMMARY = JSON.parse(await readFile("tests/fixtures/made-up-sequence-summary.json", "utf8"));
+const DETAILED: CasData = JSON.parse(await readFile("tests/fixtures/made-up-cas.json", "utf8"));
+const SUMMARY: CasData = JSON.parse(await readFile("tests/fixtures/made-up-sequence-summary.json", "utf8"));
 // The made-up statement's first fund in each of its first two folios, both with an ISIN.
 const FUNDS = DETAILED.folios.slice(0, 2).map(({ schemes: [scheme], ...folio }) => ({ folio, scheme }));
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const NO_UNITS = { n: 0n, scale: 3 };
 
 /** `2025-03-31` as casparser prints a statement's period: `31-Mar-2025`. */
-const statementDate = (day) => `${day.slice(8)}-${MONTHS[Number(day.slice(5, 7)) - 1]}-${day.slice(0, 4)}`;
+const statementDate = (day: string) => `${day.slice(8)}-${MONTHS[Number(day.slice(5, 7)) - 1]}-${day.slice(0, 4)}`;
 /** The day `days` after `day`, both like `2025-03-31`. */
-const dayAfter = (day, days) => new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
+const dayAfter = (day: string, days: number) => new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
 
 /** A decimal with all of its decimals, as a statement prints it: `-12.500`. Its scale is at least 1. */
-function printed({ n, scale }) {
+function printed({ n, scale }: Dec) {
   const digits = (n < 0n ? -n : n).toString().padStart(scale + 1, "0");
   return `${n < 0n ? "-" : ""}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
 }
@@ -268,18 +272,21 @@ const FOLIO_MAX = 999_999_999;
 const PURCHASE_CHOICES = 10_000 * 999;
 
 // Draw from one fewer integer and skip the excluded value without rejecting the draw.
-function drawOther(tc, minValue, maxValue, excluded, label) {
+function drawOther(tc: hegel.TestCase, minValue: number, maxValue: number, excluded: number, label: string) {
   const n = tc.draw(gs.integers({ minValue, maxValue: maxValue - 1 }), label);
   return n < excluded ? n : n + 1;
 }
 
 // Ranks 1, 2, … map to 1, …, 999, 1001, …, skipping whole units.
-const fractionalThousandths = (rank) => rank + Math.floor((rank - 1) / 999);
+const fractionalThousandths = (rank: number) => rank + Math.floor((rank - 1) / 999);
 // A NAV with four decimals, from 1 to 1,000.
 const NAV = gs.integers({ minValue: 10_000, maxValue: 10_000_000 }).map((n) => ({ n: BigInt(n), scale: 4 }));
 
 // Compute the fixture and expected amounts independently of the mapper's multiplication.
-const valueAt = (units, nav) => ({ n: units.n * nav.n, scale: units.scale + nav.scale });
+const valueAt = (units: Dec, nav: Dec): Dec => ({ n: units.n * nav.n, scale: units.scale + nav.scale });
+
+type LedgerRow = { date: string; units: Dec; nav: Dec };
+type LedgerFund = { folio: Omit<CasFolio, "schemes">; scheme: CasScheme; rows: LedgerRow[]; lastNav: Dec };
 
 /**
  * The rows of a made-up detailed CAMS statement: two folios with distinct numbers and one fund each,
@@ -288,7 +295,7 @@ const valueAt = (units, nav) => ({ n: units.n * nav.n, scale: units.scale + nav.
  * units. All purchases precede redemptions. There are no charges, reversals, or equal rows to
  * make matching or IDs depend on row order.
  */
-function drawLedger(tc) {
+function drawLedger(tc: hegel.TestCase) {
   const day = dayAfter("2020-01-01", tc.draw(gs.integers({ minValue: 0, maxValue: 3650 }), "day"));
   const next = dayAfter(day, 1);
   const number = tc.draw(gs.integers({ minValue: FOLIO_MIN, maxValue: FOLIO_MAX }), "folio");
@@ -298,14 +305,14 @@ function drawLedger(tc) {
     const ranks = i ? [first] : [first, drawOther(tc, 1, PURCHASE_CHOICES, first, "other units")];
     const nav = tc.draw(NAV, "nav");
     // Purchase from 1.001 to 10,000.999 units, with a nonzero fraction.
-    const rows = ranks.map((rank) => ({ date: day, units: { n: BigInt(1000 + fractionalThousandths(rank)), scale: 3 }, nav }));
+    const rows: LedgerRow[] = ranks.map((rank) => ({ date: day, units: { n: BigInt(1000 + fractionalThousandths(rank)), scale: 3 }, nav }));
     if (!i || tc.draw(gs.booleans(), "redeems")) {
       // Leave at least one thousandth held, and skip each whole unit below that limit.
       const limit = Number(rows.reduce((held, { units }) => held + units.n, 0n)) - 1;
       const rank = tc.draw(gs.integers({ minValue: 1, maxValue: limit - Math.floor(limit / 1000) }), "sold");
       rows.push({ date: next, units: { n: -BigInt(fractionalThousandths(rank)), scale: 3 }, nav: tc.draw(NAV, "next nav") });
     }
-    return { folio: { ...folio, folio: String(numbers[i]) }, scheme, rows, lastNav: rows.at(-1).nav };
+    return { folio: { ...folio, folio: String(numbers[i]) }, scheme, rows, lastNav: rows.at(-1)!.nav };
   });
   const from = dayAfter(day, -tc.draw(gs.integers({ minValue: 0, maxValue: 31 }), "days before"));
   const to = dayAfter(next, tc.draw(gs.integers({ minValue: 0, maxValue: 31 }), "days after"));
@@ -316,14 +323,14 @@ function drawLedger(tc) {
  * The detailed statement from `from` to `to` of each fund's rows, in their order, with running
  * balances from its folio's units in `opening`, or zero, and its last NAV for its valuation.
  */
-function detailed(funds, from, to, opening = new Map()) {
+function detailed(funds: LedgerFund[], from: string, to: string, opening: ReadonlyMap<string, Dec> = new Map()): CasData {
   return {
     ...DETAILED,
     statement_period: { from: statementDate(from), to: statementDate(to) },
     folios: funds.map(({ folio, scheme, rows, lastNav }) => {
       const open = opening.get(folio.folio) ?? NO_UNITS;
       let balance = open;
-      const transactions = rows.map((row) => {
+      const transactions: CasTransaction[] = rows.map((row) => {
         balance = add(balance, row.units);
         const bought = row.units.n > 0n;
         return {
@@ -347,7 +354,7 @@ function detailed(funds, from, to, opening = new Map()) {
 }
 
 /** A summary statement on `data`'s closing date, shaped like the made-up one, with each fund's closing units and valuation. */
-function summaryOf(data) {
+function summaryOf(data: CasData): CasData {
   const { schemes: [shape], ...folioShape } = SUMMARY.folios[0];
   const { to } = data.statement_period;
   return {
@@ -364,39 +371,39 @@ function summaryOf(data) {
   };
 }
 
-const accountOf = (folio) => `account-${folio}`;
+const accountOf = (folio: string) => `account-${folio}`;
 
 /** The rows `mapStatement` sends to the import: each folio in its own account, its fund's ISIN as the asset, no bank account. */
-const mappedRows = (data, openingCovered = false) =>
+const mappedRows = (data: CasData, openingCovered = false) =>
   rowsOf(mapStatement(data, {
     target: (folio, scheme) => ({
       accountId: accountOf(folio.folio),
-      asset: { symbol: scheme.isin, quoteCcy: "INR", instrumentType: "MUTUALFUND" },
+      asset: { symbol: scheme.isin!, quoteCcy: "INR", instrumentType: "MUTUALFUND" },
       openingCovered,
     }),
     alreadyImported: () => false,
   }));
 
 /** Put projected rows and holdings in a fixed order. */
-const sorted = (items) => items.map((item) => [JSON.stringify(item), item]).sort(([a], [b]) => order(a, b)).map(([, item]) => item);
+const sorted = <T>(items: T[]) => items.map((item) => [JSON.stringify(item), item] satisfies [string, T]).sort(([a], [b]) => order(a, b)).map(([, item]) => item);
 /** Compare full rows in ID order, leaving out the line numbers. */
-const unordered = (rows) => rows.map(({ lineNumber: _, ...row }) => row)
-  .sort((a, b) => order(a.sourceRecordId, b.sourceRecordId));
+const unordered = (rows: ActivityImport[]) => rows.map(({ lineNumber: _, ...row }) => row)
+  .sort((a, b) => order(a.sourceRecordId!, b.sourceRecordId!));
 
-function assertIds(rows) {
+function assertIds(rows: ActivityImport[]) {
   const ids = rows.map((row) => row.sourceRecordId);
   for (const id of ids) assert.ok(typeof id === "string" && id !== "", `row ID ${JSON.stringify(id)}`);
   assert.equal(new Set(ids).size, ids.length, "Two rows have the same ID");
 }
 
-const TRADES = new Set(["BUY", "SELL"]);
+const TRADES = new Set<string>(["BUY", "SELL"]);
 
 /**
  * Exactly one BUY and DEPOSIT for each purchase and one SELL and WITHDRAWAL for each redemption, in
  * its folio's account on its day for its amount, the trade with its fund and units; and present,
  * distinct row IDs.
  */
-function assertRows(rows, funds) {
+function assertRows(rows: ActivityImport[], funds: LedgerFund[]) {
   const expected = funds.flatMap(({ folio, scheme, rows: ledger }) =>
     ledger.flatMap(({ date, units, nav }) => {
       const bought = units.n > 0n;
@@ -450,11 +457,11 @@ test("a summary on the same closing date holds, in each folio and fund, the unit
   hegel.test((tc) => {
     const { funds, from, to } = drawLedger(tc);
     const data = detailed(funds, from, to);
-    const net = new Map();
+    const net = new Map<string, Dec>();
     for (const row of mappedRows(data)) {
       const units = rowUnits(row);
       if (!units) continue;
-      const key = JSON.stringify([row.metadata.folio, row.symbol]);
+      const key = JSON.stringify([row.metadata!.folio, row.symbol]);
       net.set(key, add(net.get(key) ?? NO_UNITS, units));
     }
     const expected = [...net].map(([key, units]) => [...JSON.parse(key), format(units)]);

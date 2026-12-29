@@ -63,6 +63,7 @@ test("each result says where its prices come from", () => {
     assert.equal(priceSource({ providerId }), providerId);
   }
   // A choice to use the statement's prices has no provider. It's priced by hand too, but says from what.
+  // @ts-expect-error A full statement-priced choice includes fields priceSource ignores.
   assert.equal(priceSource({ symbol: "INEZ91A07012", instrumentType: "BOND", quoteCcy: "INR", name: "Democorp 8.10% NCD", manual: true, statementPrices: true }), "Statement prices");
   assert.equal(priceSource({ providerId: undefined, statementPrices: true }), "Statement prices");
   // A saved asset priced by hand, even one with AMFI or Yahoo preferred for automatic updates.

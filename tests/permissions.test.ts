@@ -16,7 +16,7 @@ import ts from "typescript";
 // in addons-runtime-context.ts; null needs no grant. Only the namespaces src/ uses are listed, so
 // another one fails as unknown: read its guard in the host before adding it here. `events` and
 // `network` aren't plain namespaces there (a network request with `auth` also needs secrets.use).
-const CATEGORIES = {
+const CATEGORIES: Record<string, string | null> = {
   accounts: "accounts",
   activities: "activities",
   assets: "assets",
@@ -34,7 +34,7 @@ const CATEGORIES = {
   toast: null,
 };
 // Spending's functions that Wealthfolio checks under another category.
-const SPENDING = {
+const SPENDING: Record<string, string> = {
   searchCashActivities: "activities",
   assignCategory: "activities",
   unassignCategory: "activities",
@@ -44,15 +44,15 @@ const SPENDING = {
 const CATALOGUE = new Map(PERMISSION_CATEGORIES.map((c) => [c.id, new Set(c.functions)]));
 
 // The category a function needs; null for none, undefined when unknown.
-function categoryOf({ namespace, fn }) {
+function categoryOf({ namespace, fn }: { namespace: string; fn: string }) {
   const category = namespace === "spending" && Object.hasOwn(SPENDING, fn) ? SPENDING[fn]
     : Object.hasOwn(CATEGORIES, namespace) ? CATEGORIES[namespace] : undefined;
-  return category === null || CATALOGUE.get(category)?.has(fn) ? category : undefined;
+  return category === null || CATALOGUE.get(category!)?.has(fn) ? category : undefined;
 }
 
 // Made-up code that checks the scan itself, one case per line of an in-memory file beside the
 // tests, with what the scan should report there: the uses it finds, or "untraced".
-const CASES = {
+const CASES: Record<string, [string, string[] | "untraced"]> = {
   property: ["api.activities.saveMany({});", ["activities.saveMany"]],
   element: ['api.activities["saveMany"]({});', ["activities.saveMany"]],
   alias: ["const f = api.activities.saveMany; f({});", ["activities.saveMany"]],
@@ -89,9 +89,10 @@ const ROOT = resolve(import.meta.dirname, "..");
 const config = ts.getParsedCommandLineOfConfigFile(resolve(ROOT, "tsconfig.json"), {}, {
   ...ts.sys,
   onUnRecoverableConfigFileDiagnostic: (d) => assert.fail(ts.flattenDiagnosticMessageText(d.messageText, "\n")),
-});
-const rel = (file) => relative(ROOT, file).replaceAll("\\", "/");
+})!;
+const rel = (file: string) => relative(ROOT, file).replaceAll("\\", "/");
 const SRC = config.fileNames.filter((file) => rel(file).startsWith("src/"));
+// @ts-expect-error TypeScript exports normalizePath at runtime but omits it from its public types.
 const FIXTURE = ts.normalizePath(resolve(ROOT, "tests/permissions-fixture.tsx"));
 const host = ts.createCompilerHost(config.options);
 const readSource = host.getSourceFile;
@@ -103,19 +104,19 @@ const checker = program.getTypeChecker();
 const hostApi = program.getSourceFiles().find((f) => f.fileName.endsWith("/@wealthfolio/addon-sdk/dist/src/host-api.d.ts"));
 assert.ok(hostApi, "the SDK's host-api.d.ts isn't in the program");
 // Each namespace's interface by HostAPI's members: `activities: ActivitiesAPI;`.
-const hostApiInterface = hostApi.statements.find((s) => ts.isInterfaceDeclaration(s) && s.name.text === "HostAPI");
-const NAMESPACES = new Map(hostApiInterface.members.map((m) => [m.type.typeName.text, m.name.text]));
+const hostApiInterface = hostApi.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === "HostAPI")!;
+const NAMESPACES = new Map(hostApiInterface.members.map((m) => [((m as ts.PropertySignature & { type: ts.TypeReferenceNode }).type.typeName as ts.Identifier).text, (m.name as ts.Identifier).text]));
 
 // The functions of the SDK's `ctx.api` a symbol is, as { namespace: "activities", fn: "create" },
 // or "import.onDrop" for `events.import.onDrop`. A union's property can be several.
-function apiFunctions(symbol) {
-  const functions = [];
+function apiFunctions(symbol: ts.Symbol | undefined) {
+  const functions: { namespace: string; fn: string }[] = [];
   for (const declaration of symbol?.declarations ?? []) {
     if (declaration.getSourceFile() !== hostApi) continue;
-    if (!checker.getTypeOfSymbol(checker.getSymbolAtLocation(declaration.name)).getCallSignatures().length) continue;
-    const path = [];
-    for (let node = declaration; node; node = node.parent) {
-      if (ts.isPropertySignature(node) || ts.isMethodSignature(node)) path.unshift(node.name.text);
+    if (!checker.getTypeOfSymbol(checker.getSymbolAtLocation((declaration as ts.NamedDeclaration).name!)!).getCallSignatures().length) continue;
+    const path: string[] = [];
+    for (let node: ts.Node = declaration; node; node = node.parent) {
+      if (ts.isPropertySignature(node) || ts.isMethodSignature(node)) path.unshift((node.name as ts.Identifier).text);
       if (ts.isInterfaceDeclaration(node)) {
         const namespace = NAMESPACES.get(node.name.text);
         if (namespace) functions.push({ namespace, fn: path.join(".") });
@@ -125,29 +126,29 @@ function apiFunctions(symbol) {
   }
   return functions;
 }
-const needsGrant = (symbol) => apiFunctions(symbol).some((fn) => categoryOf(fn) !== null);
+const needsGrant = (symbol: ts.Symbol | undefined) => apiFunctions(symbol).some((fn) => categoryOf(fn) !== null);
 
 // Whether a value of this type holds an SDK function that needs a grant, as `ctx`, `ctx.api`, or
 // a `{ activities: Pick<…> }` does. Only properties declared in src/, the fixture or the SDK are
 // followed.
-const holding = new Map();
-const ours = (symbol) => symbol.declarations?.some((d) => {
+const holding = new Map<ts.Type, boolean>();
+const ours = (symbol: ts.Symbol) => symbol.declarations?.some((d) => {
   const file = d.getSourceFile().fileName;
   return SRC.includes(file) || file === FIXTURE || file.includes("/@wealthfolio/addon-sdk/");
 });
-function holds(type) {
+function holds(type: ts.Type): boolean {
   if (!holding.has(type)) {
     holding.set(type, false);
     holding.set(type, checker.getNonNullableType(type).getProperties().some((p) =>
       needsGrant(p) || !apiFunctions(p).length && ours(p) && holds(checker.getTypeOfSymbol(p))));
   }
-  return holding.get(type);
+  return holding.get(type)!;
 }
 
 // An SDK function `source` holds that `target`, a type declared outside the SDK, would hide:
 // passing `ctx.api` where `{ activities: { create(…): … } }` is expected, for example. The
 // checker resolves a call through such a type to that type, not to the SDK.
-function hidden(source, target, depth = 0) {
+function hidden(source: ts.Type, target: ts.Type, depth = 0): { namespace: string; fn: string } | void {
   if (depth > 3 || source === target) return;
   [source, target] = [checker.getNonNullableType(source), checker.getNonNullableType(target)];
   for (const property of checker.getPropertiesOfType(target)) {
@@ -163,21 +164,21 @@ function hidden(source, target, depth = 0) {
 }
 // `const { getAll } = api.activities`: the initializer's contextual type is the pattern's own,
 // and the scan follows the names it binds.
-const destructured = (node) =>
+const destructured = (node: ts.Node) =>
   ts.isVariableDeclaration(node.parent) && node.parent.initializer === node && !node.parent.type && ts.isObjectBindingPattern(node.parent.name);
 
 // `satisfies` checks a shape without replacing the SDK type, including in nested objects.
-function erasingContext(node) {
+function erasingContext(node: ts.Node) {
   for (let parent = node.parent; parent; parent = parent.parent) {
     if (ts.isSatisfiesExpression(parent)) return;
     if (ts.isAssertionExpression(parent) || ts.isCallExpression(parent) || ts.isJsxAttribute(parent) || ts.isJsxSpreadAttribute(parent)
       || ts.isVariableDeclaration(parent) && parent.type || ts.isFunctionLike(parent) && parent.type
       || ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) break;
   }
-  return checker.getContextualType(node);
+  return checker.getContextualType(node as ts.Expression);
 }
 
-const where = (node) => {
+const where = (node: ts.Node) => {
   const file = node.getSourceFile();
   return `${rel(file.fileName)}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
 };
@@ -185,16 +186,16 @@ const where = (node) => {
 // The uses of SDK functions in these files, and where an API object goes somewhere the scan
 // can't follow: into a type declared outside the SDK, or read with a computed key. Erasing a
 // type on purpose, with `any` or `unknown`, or through a generic's constraint, isn't followed.
-function scan(files) {
-  const uses = [];
-  const untraced = new Set();
+function scan(files: readonly ts.SourceFile[]) {
+  const uses: { namespace: string; fn: string; at: string }[] = [];
+  const untraced = new Set<string>();
   // `api.activities[name]` or `const { [name]: fn } = api.activities`: no function to name.
-  const unnamed = (node, object) => {
+  const unnamed = (node: ts.Node, object: ts.Node) => {
     if (holds(checker.getTypeAtLocation(object))) untraced.add(`${node.getText()} (${where(node)})`);
   };
   for (const file of files) {
     ts.forEachChild(file, function visit(node) {
-      let symbol;
+      let symbol: ts.Symbol | undefined;
       if (ts.isPropertyAccessExpression(node)) symbol = checker.getSymbolAtLocation(node.name);
       else if (ts.isElementAccessExpression(node)) {
         if (ts.isStringLiteralLike(node.argumentExpression)) symbol = checker.getSymbolAtLocation(node.argumentExpression);
@@ -218,10 +219,10 @@ function scan(files) {
 }
 
 // What the uses need against what the manifest's permissions declare, as "category: function".
-function compare(uses, permissions) {
+function compare(uses: { namespace: string; fn: string; at: string }[], permissions: { category: string; functions: string[] }[]) {
   const declared = new Set(permissions.flatMap((p) => p.functions.map((fn) => `${p.category}: ${fn}`)));
-  const needed = new Map();
-  const unknown = [];
+  const needed = new Map<string, string>();
+  const unknown: string[] = [];
   for (const use of uses) {
     const category = categoryOf(use);
     if (category === undefined) unknown.push(`${use.namespace}.${use.fn} (${use.at})`);
@@ -235,7 +236,7 @@ function compare(uses, permissions) {
 }
 
 const { uses, untraced } = scan(program.getSourceFiles().filter((f) => SRC.includes(f.fileName)));
-const manifest = JSON.parse(await readFile(resolve(ROOT, "manifest.json"), "utf8"));
+const manifest: typeof import("../manifest.json") = JSON.parse(await readFile(resolve(ROOT, "manifest.json"), "utf8"));
 const result = compare(uses, manifest.permissions);
 
 test("each function gets the category Wealthfolio checks", () => {
@@ -248,7 +249,7 @@ test("each function gets the category Wealthfolio checks", () => {
 });
 
 test("the scan follows the SDK's types and reports API objects it can't follow", () => {
-  const file = program.getSourceFile(FIXTURE);
+  const file = program.getSourceFile(FIXTURE)!;
   assert.deepEqual(program.getSemanticDiagnostics(file).map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")), []);
   const fixture = scan([file]);
   const first = HEADER.split("\n").length;
@@ -259,7 +260,7 @@ test("the scan follows the SDK's types and reports API objects it can't follow",
       assert.deepEqual(fixture.uses.filter((u) => u.at === at).map((u) => `${u.namespace}.${u.fn}`).sort(), expected, name);
     }
   });
-  const at = (name) => `${rel(FIXTURE)}:${first + Object.keys(CASES).indexOf(name)}`;
+  const at = (name: string) => `${rel(FIXTURE)}:${first + Object.keys(CASES).indexOf(name)}`;
   assert.deepEqual(compare(fixture.uses, [{ category: "activities", functions: ["saveMany", "search"] }]), {
     unknown: [`goals.getAll (${at("union")})`],
     undeclared: [`accounts: getAll (${at("union")})`],
@@ -268,7 +269,7 @@ test("the scan follows the SDK's types and reports API objects it can't follow",
 });
 
 test("the scan finds calls through API objects passed in", () => {
-  const found = (file, call) => uses.some((u) => u.at.startsWith(`${file}:`) && `${u.namespace}.${u.fn}` === call);
+  const found = (file: string, call: string) => uses.some((u) => u.at.startsWith(`${file}:`) && `${u.namespace}.${u.fn}` === call);
   for (const call of ["activities.create", "activities.update", "activities.linkTransfer", "settings.get"]) {
     assert.ok(found("src/cas/plan.ts", call), call);
   }
