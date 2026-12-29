@@ -1,6 +1,7 @@
 // Which search result the Review screen confirms without a click when Wealthfolio offers AMFI's, and AMFI's state.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import type { Asset } from "@wealthfolio/addon-sdk";
 import { addsAsset, amfiIsin, amfiStatus, besideSaved, certain, fromAmfi, pricedElsewhere, savedBesideListing } from "../src/lib/amfi.ts";
 
 // As Wealthfolio 3.12.0 lists them for a fund's ISIN: Yahoo's listing first, then AMFI's scheme.
@@ -154,7 +155,10 @@ describe("savedBesideListing", () => {
 describe("amfiIsin", () => {
   const isin = "INFZ90K01LQ6";
   // As Wealthfolio 3.13.1's asset editor saves AMFI as the preferred provider, its mapping, and the ISIN under General.
-  const profile = (preferred, mapped, own) => ({
+  const profile = (preferred: string | undefined, mapped: string, own: string): {
+    providerConfig: { preferred_provider: string | undefined; overrides: { AMFI: { type?: string; symbol: string } } };
+    metadata: { identifiers: { isin: string } };
+  } => ({
     providerConfig: { preferred_provider: preferred, overrides: { AMFI: { type: "equity_symbol", symbol: mapped } } },
     metadata: { identifiers: { isin: own } },
   });
@@ -170,7 +174,8 @@ describe("amfiIsin", () => {
     // AMFI mapped to a scheme code rather than the ISIN.
     assert.equal(amfiIsin(profile("AMFI", "123456", isin), isin), false);
     assert.equal(amfiIsin({ ...profile("AMFI", isin, isin), metadata: {} }, isin), false);
-    assert.equal(amfiIsin({ ...profile("AMFI", isin, isin), metadata: null }, isin), false);
+    // Malformed host metadata can be null.
+    assert.equal(amfiIsin({ ...profile("AMFI", isin, isin), metadata: null as unknown as Asset["metadata"] }, isin), false);
     assert.equal(amfiIsin({ ...profile("AMFI", isin, isin), providerConfig: { preferred_provider: "AMFI" } }, isin), false);
     assert.equal(amfiIsin({ ...profile("AMFI", isin, isin), providerConfig: { preferred_provider: "AMFI", overrides: { YAHOO: { type: "equity_symbol", symbol: isin } } } }, isin), false);
   });
@@ -198,6 +203,7 @@ describe("amfiIsin", () => {
   });
 
   test("not from a profile that isn't one", () => {
-    for (const value of [undefined, null, {}, "AMFI", { providerConfig: null, metadata: null }]) assert.equal(amfiIsin(value, isin), false);
+    // Malformed host profiles can be strings or null.
+    for (const value of [undefined, null, {}, "AMFI", { providerConfig: null, metadata: null }]) assert.equal(amfiIsin(value as Parameters<typeof amfiIsin>[0], isin), false);
   });
 });

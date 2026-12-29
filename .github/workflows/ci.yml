@@ -147,7 +147,7 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       # Hegel runs its engine as a native library per platform: check it loads and runs here too.
-      - run: node --test tests/hegel-properties.test.mjs
+      - run: node --test tests/hegel-properties.test.ts
       - if: github.ref_type != 'tag'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

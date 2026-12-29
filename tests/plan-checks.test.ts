@@ -1,9 +1,13 @@
 // The last checks of what an import or holdings save is about to write (#386), on made-up rows and plans.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { planSnapshots, snapshotOf } from "../src/cas/holdings.ts";
-import { fundRef } from "../src/cas/plan.ts";
+import type { ActivityImport, ActivityType } from "@wealthfolio/addon-sdk";
+import { type AccountPlan, type ChosenAsset, type Choices, type ExistingSnapshot, type PlanInput, planSnapshots, snapshotOf, type StatementHolding } from "../src/cas/holdings.ts";
+import type { MappedTransaction } from "../src/cas/mapping.ts";
+import { fundRef, type PlannedTransaction, type Status } from "../src/cas/plan.ts";
+import type { CasFolio, CasScheme } from "../src/cas/types.ts";
 import {
+  type Approved,
   checkBankEntries,
   checkParts,
   checkRows,
@@ -17,7 +21,7 @@ import {
 import { proposedId } from "../src/lib/new-accounts.ts";
 
 /** `run` stops at a `PlanBug` whose rule matches. */
-const fails = (run, rule) => assert.throws(run, (e) => e instanceof PlanBug && e.name === "PlanBug" && rule.test(e.message));
+const fails = (run: () => unknown, rule: RegExp) => assert.throws(run, (e) => e instanceof PlanBug && e.name === "PlanBug" && rule.test(e.message));
 
 test("the screen's words for a failed check", () => {
   assert.equal(PLAN_BUG, "The add-on found a bug in the import plan and stopped. Please report this issue.");
@@ -26,17 +30,21 @@ test("the screen's words for a failed check", () => {
 test("an account created for a proposal needs a real ID that no account the review knows has", () => {
   const known = ["funds-1", "bank-1", "created-1"];
   assert.equal(createdId({ id: "created-2" }, known), "created-2");
-  for (const id of [undefined, null, "", "  ", 7, proposedId("pan:x")]) fails(() => createdId({ id }, known), /no real ID/);
+  // The host can return a non-string ID.
+  for (const id of [undefined, null, "", "  ", 7, proposedId("pan:x")]) fails(() => createdId({ id: id as string }, known), /no real ID/);
   fails(() => createdId(undefined, known), /no real ID/);
   // An existing account's, or the one created for another proposal.
   for (const id of ["funds-1", "created-1"]) fails(() => createdId({ id }, known), /an account the review already has/);
 });
 
-const row = (line, accountId, activityType, more = {}) => ({
+// The fake import rows omit flags these checks don't read.
+const row = (line: number | undefined, accountId: string, activityType: ActivityType, more: Partial<ActivityImport> = {}): ActivityImport => (({
   lineNumber: line, accountId, activityType, date: "2025-04-01", symbol: "", amount: "1000", currency: "INR", ...more,
-});
+} satisfies Partial<ActivityImport>) as unknown as ActivityImport);
 /** A planned purchase in `fund`, at `line` on, paid from `bank` or with a deposit. */
-function purchase(line, { fund = "funds-1", bank, status = "new", id = `statement-row-${line}`, more = {} } = {}) {
+function purchase(line: number, { fund = "funds-1", bank, status = "new", id = `statement-row-${line}`, more = {} }: {
+  fund?: string; bank?: string; status?: Status; id?: string; more?: Partial<MappedTransaction>;
+} = {}): PlannedTransaction & { transaction: MappedTransaction & { cash: ActivityImport } } {
   const activity = row(line, fund, "BUY", { symbol: "INFZ90K01FC8", quantity: "10", unitPrice: "100", sourceRecordId: id });
   const cash = row(line + 1, fund, bank ? "TRANSFER_IN" : "DEPOSIT", { sourceRecordId: `${id}:cash` });
   const bankSide = bank && row(line + 2, bank, "TRANSFER_OUT", { sourceRecordId: `${id}:bank` });
@@ -48,7 +56,7 @@ function purchase(line, { fund = "funds-1", bank, status = "new", id = `statemen
   };
 }
 /** The rows the import sends for `t`, as `importRows` gives them. */
-const sends = (t, { force = false, trade = false } = {}) =>
+const sends = (t: PlannedTransaction, { force = false, trade = false }: { force?: boolean; trade?: boolean } = {}) =>
   (trade ? t.rows.slice(0, 1) : t.rows).map((r) => (force ? { ...r.activity, forceImport: true } : r.activity));
 
 test("each row of a batch has its own line number, and its own statement row ID in its account", () => {
@@ -76,11 +84,11 @@ test("an import sends exactly the transactions approved, each with the rows revi
   const duplicate = purchase(4, { status: "duplicate" });
   const equal = purchase(7);
   const banked = purchase(10, { bank: "bank-1" });
-  const approved = new Map([
+  const approved = new Map<PlannedTransaction, Approved>([
     [plain, { importAnyway: false }], [duplicate, { importAnyway: true }], [equal, { importAnyway: false }], [banked, { importAnyway: false, entryId: "entry-1" }],
   ]);
   const expected = [plain, duplicate, equal, banked];
-  const parts = [
+  const parts: Parameters<typeof checkParts>[0][number][] = [
     { t: plain, rows: sends(plain) },
     { t: duplicate, rows: sends(duplicate, { force: true }) },
     { t: equal, rows: sends(equal) },
@@ -88,7 +96,7 @@ test("an import sends exactly the transactions approved, each with the rows revi
     { t: banked, rows: sends(banked, { trade: true }), entry: { row: { id: "entry-1" } } },
   ];
   checkParts(parts, approved, expected);
-  const swap = (t, part) => parts.map((p) => (p.t === t ? { ...p, ...part } : p));
+  const swap = (t: PlannedTransaction, part: Partial<Parameters<typeof checkParts>[0][number]>) => parts.map((p) => (p.t === t ? { ...p, ...part } : p));
 
   // Not all of them, more, one twice, or one saved already or found in Wealthfolio.
   fails(() => checkParts(parts.slice(1), approved, expected), /^The transaction at line 1 is missing from the batch\.$/);
@@ -98,9 +106,10 @@ test("an import sends exactly the transactions approved, each with the rows revi
   fails(() => checkParts(parts, approved, expected, new Set([equal])), /line 7 was saved already, or found in Wealthfolio/);
 
   // Held back, not new, or a merger forced in.
-  const held = purchase(1, { more: { held: [{ folio: {}, scheme: {} }] } });
+  // Only the presence of held fields matters here.
+  const held = purchase(1, { more: { held: [{ folio: {} as CasFolio, scheme: {} as CasScheme }] } });
   fails(() => checkParts([{ t: held, rows: sends(held) }], new Map([[held, { importAnyway: false }]]), [held]), /line 1 is held back/);
-  for (const [status, importAnyway] of [["existing", false], ["invalid", false], ["duplicate", false], ["new", true], ["existing", true]]) {
+  for (const [status, importAnyway] of [["existing", false], ["invalid", false], ["duplicate", false], ["new", true], ["existing", true]] satisfies [Status, boolean][]) {
     const t = purchase(1, { status });
     fails(() => checkParts([{ t, rows: sends(t, { force: importAnyway }) }], new Map([[t, { importAnyway }]]), [t]), /neither new nor a possible duplicate approved/);
   }
@@ -121,14 +130,14 @@ test("an import sends exactly the transactions approved, each with the rows revi
 
   // Two transactions whose rows share line numbers, or one statement row's ID in one account.
   const sameLines = purchase(1, { id: "statement-row-other" });
-  fails(() => checkParts([parts[0], { t: sameLines, rows: sends(sameLines) }], new Map([[plain, approved.get(plain)], [sameLines, { importAnyway: false }]]), [plain, sameLines]), /^Line 1 is in the batch twice\.$/);
+  fails(() => checkParts([parts[0], { t: sameLines, rows: sends(sameLines) }], new Map([[plain, approved.get(plain)!], [sameLines, { importAnyway: false }]]), [plain, sameLines]), /^Line 1 is in the batch twice\.$/);
   const sameIds = purchase(20, { id: "statement-row-1" });
-  fails(() => checkParts([parts[0], { t: sameIds, rows: sends(sameIds) }], new Map([[plain, approved.get(plain)], [sameIds, { importAnyway: false }]]), [plain, sameIds]), /^Line 20 has another row's account and statement row ID\.$/);
+  fails(() => checkParts([parts[0], { t: sameIds, rows: sends(sameIds) }], new Map([[plain, approved.get(plain)!], [sameIds, { importAnyway: false }]]), [plain, sameIds]), /^Line 20 has another row's account and statement row ID\.$/);
 });
 
 test("no transfer of units goes with another transaction's that Wealthfolio's import could link it with", () => {
   // #435: a gift on its own, out of one account or into another, at line `line`.
-  const gift = (line, accountId, activityType) => {
+  const gift = (line: number, accountId: string, activityType: ActivityType): PlannedTransaction => {
     const activity = row(line, accountId, activityType, { symbol: "INFZ90K01FC8", quantity: "10", unitPrice: "100", amount: undefined, sourceRecordId: `statement-row-${line}` });
     return {
       transaction: { amc: "Fictiva Mutual Fund", folio: "91234567", scheme: "Fictiva Flexi Cap Fund", rows: [], activity },
@@ -136,8 +145,8 @@ test("no transfer of units goes with another transaction's that Wealthfolio's im
       status: "new",
     };
   };
-  const approve = (...ts) => new Map(ts.map((t) => [t, { importAnyway: false }]));
-  const batch = (...ts) => ts.map((t) => ({ t, rows: sends(t) }));
+  const approve = (...ts: PlannedTransaction[]) => new Map<PlannedTransaction, Approved>(ts.map((t) => [t, { importAnyway: false }]));
+  const batch = (...ts: PlannedTransaction[]) => ts.map((t) => ({ t, rows: sends(t) }));
   const [out, into] = [gift(1, "funds-1", "TRANSFER_OUT"), gift(2, "funds-2", "TRANSFER_IN")];
   fails(() => checkParts(batch(out, into), approve(out, into), [out, into]), /^Line 1 is a transfer Wealthfolio's import could link with line 2, another transaction's\.$/);
   // A gift between two folios sends both sides, which are each other's.
@@ -153,17 +162,17 @@ test("no transfer of units goes with another transaction's that Wealthfolio's im
 test("a bank entry goes with one transaction's cash, between its trade's account and the bank's", () => {
   const banked = purchase(10, { bank: "bank-1" });
   const entry = { id: "entry-1", accountId: "bank-1" };
-  const chosen = (t, more = {}) => [{ t, entry, entryId: "entry-1", ...more }];
+  const chosen = (t: PlannedTransaction, more: Partial<Parameters<typeof checkBankEntries>[0][number]> = {}) => [{ t, entry, entryId: "entry-1", ...more }];
   checkBankEntries(chosen(banked));
   // A payout, with the transfers the other way round.
   const payout = purchase(10, { bank: "bank-1" });
   Object.assign(payout.transaction.cash, { activityType: "TRANSFER_OUT" });
-  Object.assign(payout.transaction.bank, { activityType: "TRANSFER_IN" });
+  Object.assign(payout.transaction.bank!, { activityType: "TRANSFER_IN" });
   checkBankEntries(chosen(payout));
 
   // No bank side, two transfers one way, a deposit, both in one account, or the fund's side elsewhere.
-  const legs = (cash, bank) => ({
-    ...banked, transaction: { ...banked.transaction, cash: { ...banked.transaction.cash, ...cash }, bank: { ...banked.transaction.bank, ...bank } },
+  const legs = (cash: Partial<ActivityImport>, bank: Partial<ActivityImport>) => ({
+    ...banked, transaction: { ...banked.transaction, cash: { ...banked.transaction.cash, ...cash }, bank: { ...banked.transaction.bank!, ...bank } },
   });
   fails(() => checkBankEntries(chosen(purchase(10))), /line 10 has no transfer in and out for its cash/);
   fails(() => checkBankEntries(chosen(legs({ activityType: "TRANSFER_OUT" }, {}))), /no transfer in and out/);
@@ -195,29 +204,29 @@ test("a bank entry goes with one transaction's cash, between its trade's account
 const S = "INEZ90S01011";
 const T = "INEZ90T01012";
 const DATE = "2025-03-31";
-const share = (isin, units) => ({ kind: "share", isin, rta: null, rtaCode: null, name: `Share ${isin}`, units, price: "10", value: `${Number(units) * 10}`, cost: null });
-const asset = (h) => ({ symbol: h.isin, exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "EQUITY", providerId: "FAKE", name: `Share ${h.isin}` });
-const none = { date: null, positions: [], cash: {}, later: [] };
+const share = (isin: string, units: string): StatementHolding => ({ kind: "share", isin, rta: null, rtaCode: null, name: `Share ${isin}`, units, price: "10", value: `${Number(units) * 10}`, cost: null });
+const asset = (h: StatementHolding): ChosenAsset => ({ symbol: h.isin!, exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "EQUITY", providerId: "FAKE", name: `Share ${h.isin}` });
+const none: ExistingSnapshot = { date: null, positions: [], cash: {}, later: [] };
 /** A snapshot of `date` with 10 of T. */
-const holdingT = (date) => ({
+const holdingT = (date: string): ExistingSnapshot => ({
   date, later: [], cash: { INR: "25" },
   positions: [{ assetId: `asset-${T}`, symbol: T, ref: fundRef(T, "XBOM"), name: `Share ${T}`, units: "10", cost: null, currency: "INR" }],
 });
 /** One plan per account in `to`, in order, each saving a demat account's 100 of S; `existing` by account. */
-const plansFor = (to, { existing = {}, ...more } = {}) => planSnapshots(
+const plansFor = (to: string[], { existing = {}, ...more }: Omit<Partial<PlanInput>, "existing"> & { existing?: Record<string, ExistingSnapshot> } = {}) => planSnapshots(
   { date: DATE, investor: "x", leftOut: [], sources: to.map((_, n) => ({ id: `demat|${n}|${n}`, kind: "demat", label: `Demat account ${n}`, holdings: [share(S, "100")] })) },
   { account: (s) => to[Number(s.id.split("|")[1])], asset, existing: (id) => existing[id] ?? none, remembered: () => new Map(), heldElsewhere: () => [], accountName: (id) => id, ...more },
 );
-const noChoices = () => ({ flipped: new Set(), costs: new Map() });
+const noChoices = (): Choices => ({ flipped: new Set<string>(), costs: new Map<string, string>() });
 /** A save of `plans` as the review approved them. */
-const batch = (plans, more = {}) => ({
+const batch = (plans: AccountPlan[], more: Partial<Parameters<typeof checkSave>[0]> = {}): Parameters<typeof checkSave>[0] => ({
   plans,
   choices: new Map(plans.map((p) => [p.accountId, noChoices()])),
   expected: plans,
   approved: new Map(plans.map((p) => [p.accountId, noChoices()])),
   replaces: () => false,
-  saved: new Set(),
-  accountOf: (id) => id,
+  saved: new Set<string>(),
+  accountOf: (id: string) => id,
   ...more,
 });
 
@@ -250,7 +259,7 @@ test("a holdings save is checked before anything is written, and gives each plan
 test("a save that replaces holdings saved on its date needs the user's Replace answer, kept for a retry", () => {
   const [a] = plansFor(["A"], { existing: { A: holdingT(DATE) } });
   // Replace is false in the review's same-date answers: Keep is true.
-  const answers = (answer) => (plan) => new Map(answer === undefined ? [] : [["A", answer]]).get(plan.accountId) === false;
+  const answers = (answer: boolean | undefined) => (plan: AccountPlan) => new Map(answer === undefined ? [] : [["A", answer]]).get(plan.accountId) === false;
   checkSave(batch([a], { replaces: answers(false) }));
   fails(() => checkSave(batch([a], { replaces: answers(true) })), /^Snapshot 1 of 1 replaces holdings saved on its date without the user's Replace answer\.$/);
   fails(() => checkSave(batch([a], { replaces: answers(undefined) })), /without the user's Replace answer/);
@@ -264,8 +273,8 @@ test("a save that replaces holdings saved on its date needs the user's Replace a
 test("a holdings save has no question left and changes something", () => {
   // T, which an earlier import of the demat account added, is no longer listed: keep it or set it to zero.
   const [a] = plansFor(["A"], { existing: { A: holdingT("2025-02-28") }, remembered: () => new Map([[fundRef(T, "XBOM"), [T]]]) });
-  const t = a.positions.find((p) => p.ref === fundRef(T, "XBOM"));
-  assert.equal(t.ask.kind, "missing");
+  const t = a.positions.find((p) => p.ref === fundRef(T, "XBOM"))!;
+  assert.equal(t.ask!.kind, "missing");
   fails(() => checkSave(batch([a])), /^Snapshot 1 of 1 has a question left\.$/);
   const keep = { ...noChoices(), keep: new Map([[t.key, true]]) };
   checkSave(batch([a], { choices: new Map([["A", keep]]), approved: new Map([["A", keep]]) }));

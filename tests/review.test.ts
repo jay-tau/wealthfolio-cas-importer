@@ -3,20 +3,24 @@
 // happens to them, the bank movements, and the bank entries that may be them.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import type { ActivityDetails, ActivityImport, ActivityType } from "@wealthfolio/addon-sdk";
+import type { EntryFacts } from "../src/cas/bank-entries.ts";
 import { format } from "../src/cas/decimal.ts";
+import type { FundAsset, MappingInput } from "../src/cas/mapping.ts";
 import { mapStatement } from "../src/cas/mapping.ts";
-import { bankMatches, fundRef, fundRefs, importRows, indexActivities, planImport, RECORD_PREFIX, rowsOf } from "../src/cas/plan.ts";
-import { bankMovements, bankPairs, blockedRowWarnings, breakdown, describes, distinctNotes, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
+import { bankMatches, fundRef, fundRefs, importRows, indexActivities, planImport, type PlannedTransaction, RECORD_PREFIX, rowsOf } from "../src/cas/plan.ts";
+import { type BankPair, bankMovements, bankPairs, blockedRowWarnings, breakdown, describes, distinctNotes, type DuplicateState, fundGroups, houseWords, plannedOf, rowUnits, sends, unitsDiffer } from "../src/cas/review.ts";
+import type { CasData, CasFolio, CasScheme, CasTransaction, TransactionType } from "../src/cas/types.ts";
 
-const tx = (date, type, amount, units = null, nav = null, extra = {}) => ({
+const tx = (date: string, type: TransactionType, amount: string | null, units: string | null = null, nav: string | null = null, extra: Partial<CasTransaction> = {}): CasTransaction => ({
   date, description: type, amount, units, nav, balance: null, type, dividend_rate: null, gift_folio: null, ...extra,
 });
-const scheme = (name, transactions, extra = {}) => ({
+const scheme = (name: string, transactions: CasTransaction[], extra: Partial<CasScheme> = {}): CasScheme => ({
   scheme: name, advisor: "DIRECT", rta_code: name, rta: "CAMS", type: "N/A", isin: `INF-${name}`, amfi: null, nominees: [],
   open: "0", close: "0", close_calculated: "0", valuation: { date: "2025-03-31", nav: "10", cost: null, value: "0" }, transactions, ...extra,
 });
-const folio = (number, schemes, extra = {}) => ({ folio: number, amc: "Fictiva Mutual Fund", name: null, PAN: "ABCDE1234F", KYC: null, PANKYC: null, schemes, ...extra });
-const statement = (...folios) => ({
+const folio = (number: string, schemes: CasScheme[], extra: Partial<CasFolio> = {}): CasFolio => ({ folio: number, amc: "Fictiva Mutual Fund", name: null, PAN: "ABCDE1234F", KYC: null, PANKYC: null, schemes, ...extra });
+const statement = (...folios: CasFolio[]): CasData => ({
   statement_period: { from: "01-Apr-2023", to: "31-Mar-2025" },
   folios,
   investor_info: { name: "", email: "", address: "", mobile: "" },
@@ -24,34 +28,42 @@ const statement = (...folios) => ({
   file_type: "CAMS",
   parse_warnings: [],
 });
-const asset = (s) => ({ symbol: s.rta_code.toLowerCase(), exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND" });
+const asset = (s: CasScheme): FundAsset => ({ symbol: s.rta_code.toLowerCase(), exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND" });
 const ACCOUNT = "account-1";
 const BANK = "bank-1";
 
 /** Wealthfolio's checkImport, without its duplicate check: every row valid. */
-const check = (rows) => rows.map((row) => ({ ...row }));
-const profiles = new Map();
+const check = (rows: ActivityImport[]) => rows.map((row) => ({ ...row }));
+const profiles = new Map<string, string>();
 let id = 0;
+type Entry = Omit<ActivityDetails, "date"> & { date: Date | string };
+type StoredEntry = Omit<Partial<Entry>, "quantity" | "unitPrice" | "amount" | "tax" | "comment" | "exchangeMic" | "sourceRecordId"> &
+  Pick<ActivityImport, "quantity" | "unitPrice" | "amount" | "tax"> &
+  { comment?: string | null; exchangeMic?: string | null; sourceRecordId?: string | null; sourceGroupId?: string | null };
 /** How Wealthfolio returns an imported row, with the add-on's row ID unless `byHand`. */
-const stored = (row, byHand = false) => {
+// Fake host rows omit fields the tests don't read; their date also varies across SDK versions.
+const stored = (row: ActivityImport, byHand = false): ActivityDetails => {
   if (row.symbol) profiles.set(`uuid-${row.symbol}`, fundRef(row.symbol, row.exchangeMic));
-  return {
+  return ({
     id: `activity-${++id}`, accountId: row.accountId, activityType: row.activityType, subtype: row.subtype ?? null, status: "POSTED",
     date: `${row.date}T00:00:00+00:00`, quantity: row.quantity ?? null, unitPrice: row.unitPrice ?? null, amount: row.amount ?? null,
     fee: null, tax: row.tax ?? null, currency: row.currency, needsReview: false, comment: null,
     assetId: row.symbol ? `uuid-${row.symbol}` : "", assetSymbol: row.symbol ? row.symbol.toUpperCase() : "", exchangeMic: row.exchangeMic ?? null,
     sourceGroupId: row.sourceGroupId ?? null, sourceRecordId: byHand ? null : `${RECORD_PREFIX}${row.sourceRecordId}`,
-  };
+  } satisfies StoredEntry) as unknown as ActivityDetails;
 };
 /** A bank entry, as a bank statement's import records one. */
-const entry = (entryId, activityType, amount, date, comment, extra = {}) => ({
+const entry = (entryId: string, activityType: ActivityType, amount: string, date: string, comment?: string, extra: Partial<Entry> = {}): ActivityDetails => (({
   id: entryId, accountId: BANK, activityType, subtype: null, status: "POSTED", date: `${date}T00:00:00+00:00`, quantity: null, unitPrice: null,
   amount, fee: null, currency: "INR", needsReview: false, comment, assetId: "", assetSymbol: "", ...extra,
-});
+} satisfies Partial<Entry>) as unknown as ActivityDetails);
 
 /** The plan for `data`, with every scheme confirmed and in `ACCOUNT` unless `skip` says otherwise. */
-function planFor(data, { existing = [], bank, skip = () => false, covered = () => true, unbalanced = () => false } = {}) {
-  const target = (f, s) => (skip(f, s) ? undefined : { accountId: ACCOUNT, asset: asset(s), bankAccountId: bank });
+function planFor(data: CasData, { existing = [], bank, skip = () => false, covered = () => true, unbalanced = () => false }: {
+  existing?: ActivityDetails[]; bank?: string; skip?: (f: CasFolio, s: CasScheme) => boolean;
+  covered?: (f: CasFolio, s: CasScheme) => boolean; unbalanced?: (f: CasFolio, s: CasScheme) => boolean;
+} = {}) {
+  const target = (f: CasFolio, s: CasScheme) => (skip(f, s) ? undefined : { accountId: ACCOUNT, asset: asset(s), bankAccountId: bank });
   const funds = fundRefs(data.folios.flatMap((f) => f.schemes.map(asset)), profiles);
   const activities = indexActivities(existing, funds);
   const mapping = mapStatement(data, {
@@ -66,7 +78,7 @@ function planFor(data, { existing = [], bank, skip = () => false, covered = () =
   return { mapping, plan, planned: plannedOf(plan), target, funds, existing };
 }
 
-const sip = (date, amount = "4999.75", units = "103.088", nav = "48.5000") => [
+const sip = (date: string, amount = "4999.75", units = "103.088", nav = "48.5000") => [
   tx(date, "PURCHASE_SIP", amount, units, nav),
   tx(date, "STAMP_DUTY_TAX", "0.25"),
 ];
@@ -76,7 +88,7 @@ test("Review gives cleanup advice even when the fund is missing its opening unit
   const prior = { open: "15", close: "5", close_calculated: "5" };
   const earlier = planFor(statement(folio("F1", [scheme("A", [sale], prior)])));
   const existing = [stored(earlier.mapping.transactions[0].activity)];
-  const reversal = { ...sale, type: "REVERSAL" };
+  const reversal: CasTransaction = { ...sale, type: "REVERSAL" };
   const data = statement(folio("F1", [scheme("A", [reversal], prior)]));
   const { mapping, planned } = planFor(data, { existing, covered: () => false });
   const counts = breakdown({ mapping, planned, sent: () => false, why: () => "answers" });
@@ -92,12 +104,12 @@ test("Review gives cleanup advice even when the fund is missing its opening unit
 test("a saved sale in another fund can match a blocked reversal's row ID without proving its origin", () => {
   const sale = tx("2024-01-20", "REDEMPTION", "-1000", "-10", "100");
   const balances = { open: "15", close: "5", close_calculated: "5" };
-  const dataFor = (fund, row) => statement(folio("F1", [scheme(fund, [row], balances)]));
-  const activityOf = (fund) => planFor(dataFor(fund, sale)).mapping.transactions[0].activity;
+  const dataFor = (fund: string, row: CasTransaction) => statement(folio("F1", [scheme(fund, [row], balances)]));
+  const activityOf = (fund: string) => planFor(dataFor(fund, sale)).mapping.transactions[0].activity;
   const saved = activityOf("B");
   assert.notEqual(saved.symbol, activityOf("A").symbol);
   assert.equal(saved.sourceRecordId, activityOf("A").sourceRecordId);
-  const reversal = { ...sale, type: "REVERSAL", description: "Trxn reversed based on Inst. from your Bank" };
+  const reversal: CasTransaction = { ...sale, type: "REVERSAL", description: "Trxn reversed based on Inst. from your Bank" };
   const { mapping, plan } = planFor(dataFor("A", reversal), { existing: [stored(saved)], covered: () => false });
   assert.deepEqual(plan, []);
   const [warning] = blockedRowWarnings(mapping.warnings);
@@ -114,7 +126,7 @@ describe("row outcomes", () => {
     ]));
     const { mapping } = planFor(data, { skip: (f, s) => s.scheme === "C", covered: (f, s) => s.scheme !== "D" });
     assert.deepEqual(
-      mapping.outcomes.map((o) => [o.scheme.scheme, o.row.type, o.transaction ? "transaction" : o.leftOut.kind]),
+      mapping.outcomes.map((o) => [o.scheme.scheme, o.row.type, o.transaction ? "transaction" : o.leftOut!.kind]),
       [
         ["A", "PURCHASE_SIP", "transaction"],
         ["A", "STAMP_DUTY_TAX", "row"],
@@ -135,7 +147,7 @@ describe("row outcomes", () => {
     // Held back, its rows aren't checked or imported.
     assert.deepEqual([rowsOf(held.mapping), importRows(held.plan, () => true)], [[], []]);
     const { activity, cash } = held.plan[0].transaction;
-    const [matched] = planFor(data, { existing: [stored(activity), stored(cash)] }).plan;
+    const [matched] = planFor(data, { existing: [stored(activity), stored(cash!)] }).plan;
     assert.equal(matched.status, "existing");
     assert.equal(sends(matched, () => true), false);
     assert.deepEqual(importRows([matched], () => true), []);
@@ -158,11 +170,12 @@ describe("row outcomes", () => {
 
 describe("funds", () => {
   test("a row's units: trades, transfers, reinvested dividends and conversions; cash has none", () => {
-    const units = (row) => (rowUnits({ symbol: "x", quantity: "2.5", ...row }) ? format(rowUnits({ symbol: "x", quantity: "2.5", ...row })) : undefined);
+    const units = (row: ActivityImport) => (rowUnits({ symbol: "x", quantity: "2.5", ...row }) ? format(rowUnits({ symbol: "x", quantity: "2.5", ...row })!) : undefined);
+    // The fake rows omit import flags rowUnits doesn't read.
     assert.deepEqual(
-      [{ activityType: "BUY" }, { activityType: "SELL" }, { activityType: "TRANSFER_IN" }, { activityType: "TRANSFER_OUT" },
+      ([{ activityType: "BUY" }, { activityType: "SELL" }, { activityType: "TRANSFER_IN" }, { activityType: "TRANSFER_OUT" },
         { activityType: "DIVIDEND", subtype: "DRIP" }, { activityType: "DIVIDEND" }, { activityType: "ADJUSTMENT", subtype: "CONVERSION_IN" },
-        { activityType: "ADJUSTMENT", subtype: "conversion-out" }, { activityType: "DEPOSIT", symbol: "" }].map(units),
+        { activityType: "ADJUSTMENT", subtype: "conversion-out" }, { activityType: "DEPOSIT", symbol: "" }] satisfies (Partial<ActivityImport> & Pick<ActivityImport, "activityType">)[] as ActivityImport[]).map(units),
       ["2.5", "-2.5", "2.5", "-2.5", "2.5", undefined, "2.5", "-2.5", undefined],
     );
   });
@@ -175,7 +188,7 @@ describe("funds", () => {
     const existing = first.plan[0].rows.map((r) => stored(r.activity));
     const { mapping, planned, plan, target, funds } = planFor(data, { existing });
     const [group] = fundGroups({ data, mapping, planned, sent: (t) => sends(t, () => false), target, existing, funds, timeZone: "UTC" });
-    assert.deepEqual([group.key, group.sent, group.before, group.other, group.forced, format(group.after), format(group.statement)],
+    assert.deepEqual([group.key, group.sent, group.before, group.other, group.forced, format(group.after!), format(group.statement)],
       [`${ACCOUNT}|${fundRef("a", "XBOM")}`, 2, 1, 0, 0, "186.176", "186.176"]);
     assert.equal(unitsDiffer(group), false);
     assert.deepEqual(plan.map((t) => t.status), ["existing", "new", "new"]);
@@ -187,10 +200,10 @@ describe("funds", () => {
     const existing = [stored(planFor(data).plan[0].transaction.activity, true)];
     const { mapping, planned, plan, target, funds } = planFor(data, { existing });
     assert.equal(plan[0].status, "duplicate");
-    const groupsWith = (yes) => fundGroups({ data, mapping, planned, sent: (t) => sends(t, () => yes), target, existing, funds, timeZone: "UTC" })[0];
-    assert.deepEqual([groupsWith(false).sent, groupsWith(false).other, format(groupsWith(false).after)], [0, 1, "10"]);
+    const groupsWith = (yes: boolean) => fundGroups({ data, mapping, planned, sent: (t) => sends(t, () => yes), target, existing, funds, timeZone: "UTC" })[0];
+    assert.deepEqual([groupsWith(false).sent, groupsWith(false).other, format(groupsWith(false).after!)], [0, 1, "10"]);
     const forced = groupsWith(true);
-    assert.deepEqual([forced.sent, forced.forced, format(forced.after), unitsDiffer(forced)], [1, 1, "20", true]);
+    assert.deepEqual([forced.sent, forced.forced, format(forced.after!), unitsDiffer(forced)], [1, 1, "20", true]);
   });
 
   test("an accepted duplicate gift counts for both accounts, whichever folio comes first", () => {
@@ -198,15 +211,16 @@ describe("funds", () => {
       const giving = folio("11111", [scheme("A", [tx("2024-06-03", "GIFT_OUT", "-500", "-10", "50", { gift_folio: "22222" })], { open: "10" })]);
       const receiving = folio("22222", [scheme("A", [tx("2024-06-03", "GIFT_IN", "500", "10", "50", { gift_folio: "11111" })], { close: "10", close_calculated: "10" })]);
       const data = statement(...(receiverFirst ? [receiving, giving] : [giving, receiving]));
-      const target = (f, s) => ({ accountId: f.folio, asset: asset(s), openingCovered: true });
-      const mapping = mapStatement(data, { target });
+      const target = (f: CasFolio, s: CasScheme) => ({ accountId: f.folio, asset: asset(s), openingCovered: true });
+      // Gift mapping doesn't call alreadyImported.
+      const mapping = mapStatement(data, ({ target } satisfies Pick<MappingInput, "target">) as MappingInput);
       assert.equal(mapping.transactions.length, 1);
       const existing = [stored({ ...mapping.transactions[0].activity, activityType: "BUY", date: "2023-01-01" }, true)];
       const funds = fundRefs([asset(giving.schemes[0])], profiles);
       const plan = planImport(mapping, existing, check(rowsOf(mapping)).map((r) => ({ ...r, duplicateOfId: "host-duplicate" })), funds);
       assert.equal(plan[0].status, "duplicate");
       const groups = fundGroups({ data, mapping, planned: plannedOf(plan), sent: (t) => sends(t, () => true), target, existing, funds, timeZone: "UTC" });
-      assert.deepEqual(groups.map((g) => [g.accountId, g.sent, g.forced, format(g.after)]).sort(), [["11111", 1, 1, "0"], ["22222", 1, 1, "10"]]);
+      assert.deepEqual(groups.map((g) => [g.accountId, g.sent, g.forced, format(g.after!)]).sort(), [["11111", 1, 1, "0"], ["22222", 1, 1, "10"]]);
     }
   });
 
@@ -214,7 +228,7 @@ describe("funds", () => {
     const data = statement(folio("F1", [scheme("A", [tx("2023-06-01", "PURCHASE", "1000", "10", "100")], { close: "12", close_calculated: "10" })]));
     const { mapping, planned, target, funds } = planFor(data, { unbalanced: () => true });
     const [group] = fundGroups({ data, mapping, planned, sent: (t) => sends(t, () => false), target, existing: [], funds, timeZone: "UTC" });
-    assert.deepEqual([group.unbalanced, format(group.after), format(group.statement), unitsDiffer(group)], [true, "10", "12", true]);
+    assert.deepEqual([group.unbalanced, format(group.after!), format(group.statement), unitsDiffer(group)], [true, "10", "12", true]);
   });
 
   test("a fund imported with its difference doesn't say so for another fund house's fund of its folio number and printed name", () => {
@@ -243,7 +257,7 @@ describe("the statement's transactions", () => {
       folio("F2", [scheme("F", [tx("2023-09-01", "PURCHASE", "1000", "10", "100")], { close: "10", close_calculated: "10" })]),
       folio("F3", [scheme("G", [tx("2023-09-01", "PURCHASE", "1000", "10", "100")], { close: "10", close_calculated: "10" })]),
     );
-    const existing = [stored(planFor(data).plan[0].transaction.activity), stored(planFor(data).plan[0].transaction.cash)];
+    const existing = [stored(planFor(data).plan[0].transaction.activity), stored(planFor(data).plan[0].transaction.cash!)];
     const { mapping, planned } = planFor(data, {
       existing,
       skip: (f, s) => ["E", "F", "G"].includes(s.scheme),
@@ -276,10 +290,10 @@ describe("the statement's transactions", () => {
     ]));
     // Wealthfolio has both purchases, entered by hand: each is a possible duplicate.
     const first = planFor(data).plan;
-    const existing = first.flatMap((t) => [stored(t.transaction.activity, true), stored(t.transaction.cash, true)]);
+    const existing = first.flatMap((t) => [stored(t.transaction.activity, true), stored(t.transaction.cash!, true)]);
     const { mapping, planned } = planFor(data, { existing });
     const plan = [...planned.values()];
-    const count = (state, sentToo = () => false) => {
+    const count = (state: (t: PlannedTransaction) => DuplicateState | undefined, sentToo: (t: PlannedTransaction) => boolean = () => false) => {
       const b = breakdown({ mapping, planned, sent: sentToo, why: () => "answers", duplicate: (t) => (plan.includes(t) ? state(t) : undefined) });
       return [b.toImport, b.before, b.duplicates, b.skippedDuplicates, b.importedDuplicates, b.otherDuplicates];
     };
@@ -403,12 +417,12 @@ describe("bank entries", () => {
     ], { close: "242.088", close_calculated: "242.088" }),
     scheme("B", [tx("2023-12-28", "DIVIDEND_PAYOUT", "7276.48")]),
   ]));
-  const pairsFor = (entries, facts = new Map(), linked = new Set(), timeZone = "UTC") => {
+  const pairsFor = (entries: ActivityDetails[], facts: ReadonlyMap<string, EntryFacts> = new Map(), linked: ReadonlySet<string> = new Set(), timeZone = "UTC") => {
     const { plan } = planFor(data, { existing: entries, bank: BANK });
     const sent = plan.filter((t) => sends(t, () => false) && t.transaction.bank);
     return bankPairs({ transactions: sent, matches: bankMatches(sent, entries, linked, timeZone), existing: entries, linked, facts, amcOf: () => "Fictiva Mutual Fund", timeZone });
   };
-  const view = (pairs) => pairs.map((p) => [p.entry.id, p.strong, p.reason]);
+  const view = (pairs: BankPair[]) => pairs.map((p) => [p.entry.id, p.strong, p.reason]);
 
   test("a unique exact same-day entry naming only a bank starts unticked", () => {
     const entries = [entry("bank-only", "WITHDRAWAL", "5000.00", "2023-04-10", "NEFT HDFCBANK SALARY")];
@@ -434,7 +448,7 @@ describe("bank entries", () => {
   });
 
   test("a bank, a place or another company named with a fund house's word starts unticked, and is still offered", () => {
-    const pairFor = (description, amc) => {
+    const pairFor = (description: string, amc: string) => {
       const entries = [entry("named-alike", "WITHDRAWAL", "5000.00", "2023-04-10", description)];
       const { plan } = planFor(data, { existing: entries, bank: BANK });
       const facts = new Map([["named-alike", { converts: true, inSpending: true, spending: { splitCategories: 0, kinds: [] }, synced: false }]]);
@@ -501,8 +515,8 @@ describe("bank entries", () => {
 
   test("an entry linking would change into a transfer is ticked only when it's known to have no spending split", () => {
     const entries = [entry("same-day", "WITHDRAWAL", "5000.00", "2023-04-10", "FICTIVA MF")];
-    const facts = (f) => new Map([["same-day", { converts: true, synced: false, ...f }]]);
-    const one = (f) => view(pairsFor(entries, facts(f)))[0].slice(1);
+    const facts = (f: Partial<EntryFacts>) => new Map<string, EntryFacts>([["same-day", { converts: true, synced: false, ...f }]]);
+    const one = (f: Partial<EntryFacts>) => view(pairsFor(entries, facts(f)))[0].slice(1);
     assert.deepEqual(one({ inSpending: true, spending: { splitCategories: 0, kinds: [] } }), [true, "Same day · names the fund house"]);
     // An account outside Spending: said once above the matches, not a reason to hold the tick back.
     assert.deepEqual(one({ inSpending: false }), [true, "Same day · names the fund house"]);
@@ -515,8 +529,8 @@ describe("bank entries", () => {
   });
 
   test("an entry from Wealthfolio's form is dated, ticked and offered by its day in Wealthfolio's timezone", () => {
-    const made = (entryId, date) => entry(entryId, "WITHDRAWAL", "5000.00", "2023-04-10", "ACH D- FICTIVA MF", { date, sourceSystem: "MANUAL" });
-    const shown = (entries, timeZone) => pairsFor(entries, new Map(), new Set(), timeZone).map((p) => [p.day, p.days, p.strong, p.reason]);
+    const made = (entryId: string, date: string) => entry(entryId, "WITHDRAWAL", "5000.00", "2023-04-10", "ACH D- FICTIVA MF", { date, sourceSystem: "MANUAL" });
+    const shown = (entries: ActivityDetails[], timeZone: string) => pairsFor(entries, new Map(), new Set(), timeZone).map((p) => [p.day, p.days, p.strong, p.reason]);
     // Made at 02:00 on 9 Apr in India, stored on 8 Apr in UTC, for the SIP of 10 Apr.
     const india = made("india", "2023-04-08T20:30:00+00:00");
     assert.deepEqual(shown([india], "Asia/Kolkata"), [["2023-04-09", 1, true, "1 day apart · names the fund house"]]);
@@ -530,9 +544,9 @@ describe("bank entries", () => {
   });
 
   test("an entry imported from a bank statement keeps its UTC day; edited in the form, it may be on its day in the timezone too", () => {
-    const imported = (entryId, date, extra = {}) =>
+    const imported = (entryId: string, date: string, extra: Partial<Entry> = {}) =>
       entry(entryId, "WITHDRAWAL", "5000.00", date, "ACH D- FICTIVA MF", { sourceSystem: "CSV", isUserModified: false, ...extra });
-    const shown = (entries) => pairsFor(entries, new Map(), new Set(), "America/Toronto").map((p) => [p.day, p.days, p.strong, p.reason]);
+    const shown = (entries: ActivityDetails[]) => pairsFor(entries, new Map(), new Set(), "America/Toronto").map((p) => [p.day, p.days, p.strong, p.reason]);
     // At UTC midnight on 12 Apr, 20:00 on 11 Apr in Toronto: 2 days after the SIP of 10 Apr, as its row gave it.
     assert.deepEqual(shown([imported("csv", "2023-04-12")]), [["2023-04-12", 2, false, "2 days apart: check it"]]);
     assert.deepEqual(shown([imported("edited", "2023-04-12", { isUserModified: true })]), [["2023-04-11", 1, true, "1 day apart · names the fund house"]]);
@@ -558,7 +572,7 @@ describe("bank entries", () => {
 });
 
 test("notes that would read alike name their fund houses, so each stays a line of its own", () => {
-  const note = ({ amc, folio, fund }, detail) => `${fund}${detail === "house" ? ` (${amc})` : ""}, folio ${folio}.`;
+  const note = ({ amc, folio, fund }: { amc: string; folio: string; fund: string }, detail?: "house" | "scheme") => `${fund}${detail === "house" ? ` (${amc})` : ""}, folio ${folio}.`;
   const items = [
     { amc: "Fictiva Mutual Fund", folio: "123", fund: "Liquid Fund" },
     { amc: "Testbridge Mutual Fund", folio: "123", fund: "Liquid Fund" },

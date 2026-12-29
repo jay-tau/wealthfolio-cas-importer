@@ -3,7 +3,9 @@
 // Spending, and removing a category.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import type { Account, ActivityDetails, ActivitySplit, ActivityTaxonomyAssignment, ActivityType, AddonContext, CashActivitySearchRequest, SpendCategoryKind } from "@wealthfolio/addon-sdk";
 import {
+  type EntryFacts,
   entryNotes,
   OUTSIDE_SPENDING,
   outsideSpending,
@@ -13,14 +15,15 @@ import {
   reuseBankEntry,
 } from "../src/cas/bank-entries.ts";
 import { mapStatement } from "../src/cas/mapping.ts";
-import { fundRefs, indexActivities, planImport, rowsOf } from "../src/cas/plan.ts";
+import { fundRefs, indexActivities, type LinkProgress, planImport, type PlannedTransaction, rowsOf } from "../src/cas/plan.ts";
+import type { CasData, CasTransaction, TransactionType } from "../src/cas/types.ts";
 
 const ACCOUNT = "account-1";
 const BANK = "bank-1";
 
-const tx = (date, type, amount, units = null, nav = null) =>
+const tx = (date: string, type: TransactionType, amount: string | null, units: string | null = null, nav: string | null = null): CasTransaction =>
   ({ date, description: type, amount, units, nav, balance: null, type, dividend_rate: null, gift_folio: null });
-const statement = (transactions) => ({
+const statement = (transactions: CasTransaction[]): CasData => ({
   statement_period: { from: "01-Apr-2023", to: "31-Mar-2025" },
   folios: [{
     folio: "F1", amc: "Made-up Mutual Fund", name: null, PAN: "ABCDE1234F", KYC: null, PANKYC: null,
@@ -37,7 +40,7 @@ const statement = (transactions) => ({
 
 const asset = { symbol: "a", exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "MUTUALFUND" };
 /** A new transaction with its cash to and from the bank account. */
-const transaction = (transactions) => {
+const transaction = (transactions: CasTransaction[]) => {
   const data = statement(transactions);
   const funds = fundRefs([asset], new Map());
   const mapping = mapStatement(data, {
@@ -54,26 +57,32 @@ const sale = transaction([tx("2023-06-01", "REDEMPTION", "-3000.00", "-61.000", 
 
 let id = 0;
 /** A bank entry as Wealthfolio's `activities.getAll` returns it. */
-const entry = (activityType, amount, date, extra = {}) => ({
+type Entry = Omit<ActivityDetails, "date"> & { date: Date | string };
+// Fake host entries omit fields the tests don't read; their date deliberately varies across SDK versions.
+const entry = (activityType: ActivityType, amount: string, date: string, extra: Partial<Entry> = {}): ActivityDetails => (({
   id: `entry-${++id}`, accountId: BANK, activityType, subtype: null, status: "POSTED", date: `${date}T00:00:00+00:00`,
   quantity: null, unitPrice: null, amount, fee: null, currency: "INR", needsReview: false, comment: "ACH D- FUND HOUSE",
   assetId: "", assetSymbol: "", isUserModified: false, ...extra,
-});
-const split = (activityId, categoryId, taxonomyId = "spending_categories") =>
+} satisfies Partial<Entry>) as unknown as ActivityDetails);
+const split = (activityId: string, categoryId: string, taxonomyId = "spending_categories"): ActivitySplit =>
   ({ id: `split-${++id}`, activityId, taxonomyId, categoryId, amount: "1", sortOrder: 0, createdAt: "", updatedAt: "" });
-const assignment = (activityId, taxonomyId, categoryId = "category") =>
+const assignment = (activityId: string, taxonomyId: string, categoryId = "category"): ActivityTaxonomyAssignment =>
   ({ id: `assignment-${++id}`, activityId, taxonomyId, categoryId, weight: 1, source: "manual", createdAt: "", updatedAt: "" });
 
-const CASH = ["DEPOSIT", "WITHDRAWAL", "TRANSFER_IN", "TRANSFER_OUT", "FEE", "TAX", "INTEREST", "CREDIT"];
+const CASH: ActivityType[] = ["DEPOSIT", "WITHDRAWAL", "TRANSFER_IN", "TRANSFER_OUT", "FEE", "TAX", "INTEREST", "CREDIT"];
+type SpendingOptions = { enabled?: boolean; accountIds?: string[]; rows?: Entry[]; splits?: ActivitySplit[]; assignments?: ActivityTaxonomyAssignment[]; pageSize?: number; fail?: { context?: boolean; search?: boolean; unassign?: SpendCategoryKind[] } };
+type Call = ["getContext"] | ["search", CashActivitySearchRequest] | ["unassign", string, SpendCategoryKind];
+type Spending = Pick<AddonContext["api"]["spending"], "getContext" | "searchCashActivities" | "unassignCategory"> & { calls: Call[] };
+type SpendingFixture = Pick<Spending, "getContext" | "unassignCategory"> & { calls: Call[]; searchCashActivities(request: CashActivitySearchRequest): Promise<unknown> };
 
 /**
  * Wealthfolio 3.13.0's Spending: a search returns nothing outside `accountIds`, or with Spending off,
  * filters by type, inclusive dates and absolute amounts, newest first, `pageSize` a page (50 by
  * default). Removing a category is refused outside Spending.
  */
-function spendingApi({ enabled = true, accountIds = [BANK], rows = [], splits = [], assignments = [], pageSize = 50, fail = {} } = {}) {
-  const calls = [];
-  const time = (date) => new Date(date).getTime();
+function spendingApi({ enabled = true, accountIds = [BANK], rows = [], splits = [], assignments = [], pageSize = 50, fail = {} }: SpendingOptions = {}): Spending {
+  const calls: Call[] = [];
+  const time = (date: Date | string) => new Date(date).getTime();
   const api = {
     calls,
     getContext: async () => {
@@ -81,7 +90,7 @@ function spendingApi({ enabled = true, accountIds = [BANK], rows = [], splits = 
       if (fail.context) throw new Error("no settings");
       return { enabled, accountIds, excludedCategoryIds: [] };
     },
-    searchCashActivities: async (request) => {
+    searchCashActivities: async (request: CashActivitySearchRequest) => {
       calls.push(["search", request]);
       if (fail.search) throw new Error("no search");
       const scope = enabled ? accountIds : [];
@@ -100,21 +109,23 @@ function spendingApi({ enabled = true, accountIds = [BANK], rows = [], splits = 
         totalCount: items.length,
       };
     },
-    unassignCategory: async (activityId, kind) => {
+    unassignCategory: async (activityId: string, kind: SpendCategoryKind) => {
       calls.push(["unassign", activityId, kind]);
-      const row = rows.find((a) => a.id === activityId);
+      const row = rows.find((a) => a.id === activityId)!;
       if (!enabled || !accountIds.includes(row?.accountId)) throw new Error("Activity account is not opted into spending tracking");
       if (fail.unassign?.includes(kind)) throw new Error("refused");
     },
   };
-  return api;
+  // Cash activities use a different SDK shape; this fake only supplies the fields Spending reads.
+  return (api satisfies SpendingFixture) as unknown as Spending;
 }
 
-const accounts = [{ id: BANK, name: "Savings" }, { id: ACCOUNT, name: "Mutual funds" }];
+type AccountFixture = Pick<Account, "id" | "name" | "provider" | "providerAccountId">;
+const accounts: AccountFixture[] = [{ id: BANK, name: "Savings" }, { id: ACCOUNT, name: "Mutual funds" }];
 /** Spending's reads, and Wealthfolio's accounts as `accounts.getAll(true)` lists them. */
-const reads = (spending, list) => ({
+const reads = (spending: Spending, list: AccountFixture[]) => ({
   spending,
-  accounts: { getAll: async (includeArchived) => (assert.equal(includeArchived, true), list) },
+  accounts: { getAll: async (includeArchived?: boolean) => (assert.equal(includeArchived, true), list as Account[]) },
 });
 const synced = [{ id: BANK, name: "Savings", provider: "SNAPTRADE", providerAccountId: "connect-1" }];
 const SYNCED = "Savings is synced. Once linked, later corrections to this entry from the sync won't change it.";
@@ -122,7 +133,7 @@ const UNKNOWN = [
   "Couldn't check whether this entry is split across spending categories; changing it into a transfer deletes any split.",
   "Couldn't check this entry's category; a spending or income one is removed, a savings one stays.",
 ];
-const notes = (facts, row) => entryNotes(facts.get(row.id), "Savings");
+const notes = (facts: ReadonlyMap<string, EntryFacts>, row: ActivityDetails) => entryNotes(facts.get(row.id), "Savings");
 
 describe("before an entry is offered", () => {
   test("with Spending off or the bank account outside it: no search, the note above the matches, the synced note still shown", async () => {
@@ -156,7 +167,7 @@ describe("before an entry is offered", () => {
     ]);
     assert.deepEqual(notes(facts, plain), []);
     // One search for the account, a day and a paisa around the entries, read on until both are found.
-    const searches = spending.calls.filter(([call]) => call === "search").map(([, request]) => request);
+    const searches = spending.calls.filter(([call]) => call === "search").map(([, request]) => request as CashActivitySearchRequest);
     assert.deepEqual(searches.map((r) => r.offset), [0, 2]);
     assert.deepEqual(searches[0], {
       accountIds: [BANK], activityTypes: ["DEPOSIT", "WITHDRAWAL", "TRANSFER_IN", "TRANSFER_OUT"],
@@ -173,7 +184,7 @@ describe("before an entry is offered", () => {
     const noContext = spendingApi({ rows, splits, fail: { context: true } });
     const unknown = await readEntryFacts(reads(noContext, accounts), [splitRow]);
     assert.deepEqual(noContext.calls, [["getContext"]]);
-    assert.deepEqual(unknown.get(splitRow.id).inSpending, undefined);
+    assert.deepEqual(unknown.get(splitRow.id)!.inSpending, undefined);
     assert.deepEqual(notes(unknown, splitRow), UNKNOWN);
     assert.equal(outsideSpending(unknown.get(splitRow.id)), false);
   });
@@ -195,7 +206,7 @@ describe("before an entry is offered", () => {
       "This entry is split across 2 income categories. Changing it into a transfer deletes the split.",
       "Its income category is removed: a transfer isn't income.",
     ]);
-    assert.deepEqual(facts.get(savings.id).spending, { splitCategories: 0, splitKind: undefined, kinds: ["saving"] });
+    assert.deepEqual(facts.get(savings.id)!.spending, { splitCategories: 0, splitKind: undefined, kinds: ["saving"] });
     assert.deepEqual(notes(facts, savings), []);
     assert.deepEqual(facts.get(transfer.id), {
       converts: false, inSpending: true, spending: { splitCategories: 1, splitKind: "expense", kinds: ["expense"] }, synced: false,
@@ -206,7 +217,7 @@ describe("before an entry is offered", () => {
   test("a synced bank account, and an entry it already doesn't correct", async () => {
     const withdrawal = entry("WITHDRAWAL", "5000.00", "2023-04-10");
     const edited = entry("WITHDRAWAL", "5000.00", "2023-04-11", { isUserModified: true });
-    const read = (list) => readEntryFacts(reads(spendingApi({ enabled: false }), list), [withdrawal, edited]);
+    const read = (list: AccountFixture[]) => readEntryFacts(reads(spendingApi({ enabled: false }), list), [withdrawal, edited]);
     assert.deepEqual([...(await read(synced)).values()].map((f) => f.synced), [true, false]);
     assert.deepEqual([...(await read([{ id: BANK, name: "Savings", providerAccountId: "connect-1" }])).values()].map((f) => f.synced), [true, false]);
     assert.deepEqual([...(await read(accounts)).values()].map((f) => f.synced), [false, false]);
@@ -215,22 +226,27 @@ describe("before an entry is offered", () => {
 
 describe("linking a ticked entry", () => {
   /** The add-on's activities calls, recorded. */
+  type Activities = Pick<AddonContext["api"]["activities"], "create" | "update" | "linkTransfer"> & { calls: [string, ...unknown[]][] };
+  type ActivitiesFixture = Record<"create" | "update" | "linkTransfer", (...args: unknown[]) => Promise<unknown>> & { calls: [string, ...unknown[]][] };
   const activitiesApi = (fail = "") => {
-    const calls = [];
-    const step = (name, result) => async (...args) => {
+    const calls: [string, ...unknown[]][] = [];
+    const step = (name: string, result?: unknown) => async (...args: unknown[]) => {
       calls.push([name, ...args]);
       if (fail === name) throw new Error("nope");
       return result;
     };
-    return { calls, create: step("create", { id: "fund-leg" }), update: step("update"), linkTransfer: step("linkTransfer", []) };
+    // The fake activities return only what the link reads.
+    return ({ calls, create: step("create", { id: "fund-leg" }), update: step("update"), linkTransfer: step("linkTransfer", []) } satisfies ActivitiesFixture) as unknown as Activities;
   };
-  const reuse = async ({ row, t = purchase, spending: options = {}, list = accounts, fail = "" }) => {
+  const reuse = async ({ row, t = purchase, spending: options = {}, list = accounts, fail = "" }: {
+    row: ActivityDetails; t?: PlannedTransaction; spending?: SpendingOptions; list?: AccountFixture[]; fail?: string;
+  }) => {
     const spending = spendingApi({ rows: [row], ...options });
-    const facts = (await readEntryFacts(reads(spending, list), [row])).get(row.id);
+    const facts = (await readEntryFacts(reads(spending, list), [row])).get(row.id)!;
     spending.calls.length = 0;
     const activities = activitiesApi(fail);
-    const logged = [];
-    const result = await reuseBankEntry({ activities, spending, logger: { warn: (message) => logged.push(message) } }, t, row, facts, "UTC");
+    const logged: string[] = [];
+    const result = await reuseBankEntry({ activities, spending, logger: { warn: (message: string) => logged.push(message) } }, t, row, facts, "UTC");
     return { result, steps: activities.calls.map(([name]) => name), unassigned: spending.calls.map(([, id, kind]) => [id, kind]), logged };
   };
 
@@ -296,16 +312,16 @@ describe("linking a ticked entry", () => {
     const options = { splits: [split(withdrawal.id, "food")], assignments: [assignment(withdrawal.id, "spending_categories")] };
     // Changed into a transfer, not linked: its split is gone and it's marked as edited, and its category stays.
     const unlinked = await reuse({ row: withdrawal, spending: options, list: synced, fail: "linkTransfer" });
-    assert.match(unlinked.result.error, /couldn't link it with the bank's row on 2023-04-10/);
+    assert.match(unlinked.result.error!, /couldn't link it with the bank's row on 2023-04-10/);
     assert.deepEqual(unlinked.unassigned, []);
     assert.deepEqual(unlinked.result.changes, ["Its split across 1 spending category was deleted.", "Later corrections to it from the sync won't change it."]);
-    const retained = (word, unknown = false) =>
+    const retained = (word: string, unknown = false) =>
       `Its ${word} category${unknown ? ", if it has one," : ""} wasn't removed because linking failed. After linking the transfers, remove it in Wealthfolio.`;
     assert.deepEqual(unlinked.result.warnings, [retained("spending")]);
     assert.deepEqual([unlinked.result.stage, unlinked.result.fundId, unlinked.result.converted], ["link", "fund-leg", true]);
     // A retry goes on from the link: the transfer isn't added again, nor the entry changed again, and
     // the category goes once they're linked.
-    const facts = (await readEntryFacts(reads(spendingApi({ rows: [withdrawal], ...options }), synced), [withdrawal])).get(withdrawal.id);
+    const facts = (await readEntryFacts(reads(spendingApi({ rows: [withdrawal], ...options }), synced), [withdrawal])).get(withdrawal.id)!;
     const spending = spendingApi({ rows: [withdrawal], ...options });
     const activities = activitiesApi("");
     const retried = await reuseBankEntry({ activities, spending, logger: { warn() {} } }, purchase, withdrawal, facts, "UTC", { fundId: unlinked.result.fundId, converted: true });
@@ -319,7 +335,7 @@ describe("linking a ticked entry", () => {
       [withdrawal, purchase, { assignments: options.assignments }, [retained("spending")]],
       [deposit, sale, { assignments: [assignment(deposit.id, "income_sources")] }, [retained("income")]],
       [withdrawal, purchase, { fail: { search: true } }, [retained("spending", true), retained("income", true)]],
-    ]) {
+    ] satisfies [ActivityDetails, PlannedTransaction, SpendingOptions, string[]][]) {
       const kept = await reuse({ row, t, spending, fail: "linkTransfer" });
       assert.deepEqual(kept.unassigned, []);
       assert.deepEqual(kept.result.warnings, warnings);
@@ -340,18 +356,22 @@ describe("linking a ticked entry", () => {
 });
 
 describe("right before importing", () => {
-  const recheck = async ({ shownRows, nowRows, spendingThen = {}, spendingNow = spendingThen, linked = [], list = accounts, listThen = list, timeZone = "UTC" }) => {
-    const shown = await readEntryFacts(reads(spendingApi({ rows: shownRows, ...spendingThen }), listThen), shownRows);
-    const fetched = [];
+  const recheck = async ({ shownRows, nowRows, spendingThen = {}, spendingNow = spendingThen, linked = [], list = accounts, listThen = list, timeZone = "UTC" }: {
+    shownRows: Entry[]; nowRows: Entry[]; spendingThen?: SpendingOptions; spendingNow?: SpendingOptions;
+    linked?: string[]; list?: AccountFixture[]; listThen?: AccountFixture[]; timeZone?: string;
+  }) => {
+    const shown = await readEntryFacts(reads(spendingApi({ rows: shownRows, ...spendingThen }), listThen), shownRows as ActivityDetails[]);
+    const fetched: string[] = [];
+    // The fake pair is truthy; this check never reads its fields.
     const activities = {
-      getAll: async (accountId) => (fetched.push(accountId), nowRows.filter((a) => a.accountId === accountId)),
-      getTransferPair: async (id) => (linked.includes(id) ? {} : null),
+      getAll: async (accountId: string) => (fetched.push(accountId), nowRows.filter((a) => a.accountId === accountId)),
+      getTransferPair: async (id: string) => (linked.includes(id) ? {} : null),
     };
     const result = await recheckEntries(
-      { activities, ...reads(spendingApi({ rows: nowRows, ...spendingNow }), list) },
-      shownRows.map((row, i) => [[purchase, sale][i], row]),
+      { activities: activities as unknown as Pick<AddonContext["api"]["activities"], "getAll" | "getTransferPair">, ...reads(spendingApi({ rows: nowRows, ...spendingNow }), list) },
+      shownRows.map((row, i) => [[purchase, sale][i], row] satisfies [PlannedTransaction, Entry]) as [PlannedTransaction, ActivityDetails][],
       shown,
-      (id) => list.find((a) => a.id === id).name,
+      (id) => list.find((a) => a.id === id)!.name,
       timeZone,
     );
     return { ...result, fetched };
@@ -371,7 +391,7 @@ describe("right before importing", () => {
   test("an entry gone, no longer matching, linked elsewhere, or with another type, amount or day stops the import", async () => {
     const withdrawal = entry("WITHDRAWAL", "5000.00", "2023-04-08");
     const transfer = entry("TRANSFER_OUT", "5000.00", "2023-04-08");
-    const reason = async (shown, now, linked) => {
+    const reason = async (shown: Entry, now?: Entry, linked?: string[]) => {
       const { current, stale } = await recheck({ shownRows: [shown], nowRows: now ? [now] : [], linked });
       assert.equal(stale.length, 1);
       assert.equal(stale[0].after, now);
@@ -381,7 +401,7 @@ describe("right before importing", () => {
     assert.deepEqual(await reason(withdrawal, { ...withdrawal, amount: "4000.00" }), ["unmatched", undefined]);
     assert.deepEqual(await reason(transfer, transfer, [transfer.id]), ["linked", undefined]);
     // Still a match, but not as the preview showed it: offered as it is now.
-    const retyped = { ...transfer, activityType: "WITHDRAWAL" };
+    const retyped: ActivityDetails = { ...transfer, activityType: "WITHDRAWAL" };
     assert.deepEqual(await reason(transfer, retyped), ["changed", retyped]);
     const reamounted = { ...withdrawal, amount: "5000.02" };
     assert.deepEqual(await reason(withdrawal, reamounted), ["changed", reamounted]);
@@ -392,7 +412,7 @@ describe("right before importing", () => {
   test("an entry's day is its day in Wealthfolio's timezone, and a change to it stops the import", async () => {
     // Made at 02:00 on 9 Apr in India, for the SIP of 10 Apr.
     const made = entry("WITHDRAWAL", "5000.00", "2023-04-08", { date: "2023-04-08T20:30:00+00:00", sourceSystem: "MANUAL" });
-    const stale = async (now, shown = made) => (await recheck({ shownRows: [shown], nowRows: [now], timeZone: "Asia/Kolkata" })).stale
+    const stale = async (now: Entry, shown: Entry = made) => (await recheck({ shownRows: [shown], nowRows: [now], timeZone: "Asia/Kolkata" })).stale
       .map((s) => [s.reason, s.beforeDay, s.afterDay]);
     // Moved to 06:00 the same day: another day in UTC, the same in India.
     assert.deepEqual(await stale({ ...made, date: "2023-04-09T00:30:00+00:00" }), []);
@@ -416,6 +436,7 @@ describe("right before importing", () => {
       ["2023-04-18T00:00:00Z", "2023-04-18"],
       ["2023-04-11T01:00:00Z", "2023-04-11T01:00:00+00:00"],
     ]) {
+      // Both SDK versions' date shapes are deliberately exercised.
       const before = { ...made, date: beforeDate };
       assert.deepEqual((await recheck({ shownRows: [before], nowRows: [{ ...before, date }], timeZone: "America/Toronto" })).stale, []);
     }
@@ -427,7 +448,7 @@ describe("right before importing", () => {
   test("a split or category that the notes didn't mention stops the import of an entry to be changed into a transfer, not of one already a transfer", async () => {
     const withdrawal = entry("WITHDRAWAL", "5000.00", "2023-04-08");
     const transfer = entry("TRANSFER_OUT", "5000.00", "2023-04-08");
-    const added = (row) => ({ splits: [split(row.id, "food"), split(row.id, "rent")], assignments: [assignment(row.id, "spending_categories")] });
+    const added = (row: ActivityDetails) => ({ splits: [split(row.id, "food"), split(row.id, "rent")], assignments: [assignment(row.id, "spending_categories")] });
     const stopped = await recheck({ shownRows: [withdrawal], nowRows: [withdrawal], spendingNow: added(withdrawal) });
     assert.deepEqual(stopped.stale.map((s) => [s.reason, s.notes]), [[undefined, [
       "This entry is split across 2 spending categories. Changing it into a transfer deletes the split.",
@@ -456,28 +477,33 @@ describe("right before importing", () => {
 });
 
 describe("before retrying a bank link", () => {
-  const recheck = async ({ before, now = before, from = {}, fund, pair, fundPair, spendingThen = {}, spendingNow = spendingThen, fail = "", timeZone = "UTC" }) => {
-    const shown = (await readEntryFacts(reads(spendingApi({ rows: [before], ...spendingThen }), accounts), [before])).get(before.id);
-    const fetched = [];
-    const paired = [];
+  type Pair = { transferOut: Pick<ActivityDetails, "id">; transferIn: Pick<ActivityDetails, "id"> };
+  const recheck = async ({ before, now = before, from = {}, fund, pair, fundPair, spendingThen = {}, spendingNow = spendingThen, fail = "", timeZone = "UTC" }: {
+    before: Entry; now?: Entry | null; from?: LinkProgress; fund?: Entry | null; pair?: Pair | null; fundPair?: Pair | null;
+    spendingThen?: SpendingOptions; spendingNow?: SpendingOptions; fail?: string; timeZone?: string;
+  }) => {
+    const shown = (await readEntryFacts(reads(spendingApi({ rows: [before], ...spendingThen }), accounts), [before as ActivityDetails])).get(before.id)!;
+    const fetched: string[] = [];
+    const paired: string[] = [];
     const api = {
       ...reads(spendingApi({ rows: now ? [now] : [], ...spendingNow }), accounts),
       activities: {
-        getAll: async (accountId) => {
+        getAll: async (accountId: string) => {
           fetched.push(accountId);
           if (fail === "rows") throw new Error("made-up row read failure");
-          return [now, fund].filter((r) => r?.accountId === accountId);
+          return [now, fund].filter((r): r is Entry => r?.accountId === accountId);
         },
-        getTransferPair: async (id) => {
+        getTransferPair: async (id: string) => {
           paired.push(id);
           if (fail === "pair") throw new Error("made-up pair read failure");
           return (id === before.id ? pair : fundPair) ?? null;
         },
       },
     };
-    return { ...(await recheckLink(api, purchase, before, shown, timeZone, from)), fetched, paired };
+    // The fake pairs deliberately contain only IDs when their other fields aren't read.
+    return { ...(await recheckLink(api as unknown as Parameters<typeof recheckLink>[0], purchase, before as ActivityDetails, shown, timeZone, from)), fetched, paired };
   };
-  const fundRow = () => entry("TRANSFER_IN", String(purchase.transaction.cash.amount), "2023-04-10", { id: "fund-leg", accountId: ACCOUNT });
+  const fundRow = () => entry("TRANSFER_IN", String(purchase.transaction.cash!.amount), "2023-04-10", { id: "fund-leg", accountId: ACCOUNT });
 
   test("unchanged entries resume from the saved transfer and conversion", async () => {
     const before = entry("WITHDRAWAL", "5000.00", "2023-04-08");
@@ -488,7 +514,7 @@ describe("before retrying a bank link", () => {
     assert.deepEqual(untouched.paired, []);
     const fund = fundRow();
     for (const converted of [false, true]) {
-      const now = converted ? { ...before, activityType: "TRANSFER_OUT", isUserModified: true } : before;
+      const now: ActivityDetails = converted ? { ...before, activityType: "TRANSFER_OUT", isUserModified: true } : before;
       const result = await recheck({ before, now, fund, from: { fundId: fund.id, converted } });
       assert.equal(result.row, now);
       assert.equal(result.linked, false);
@@ -502,7 +528,7 @@ describe("before retrying a bank link", () => {
     for (const changed of [
       null, { amount: "4000.00" }, { amount: "5000.02" }, { activityType: "TRANSFER_OUT" },
       { accountId: ACCOUNT }, { date: "2023-04-09T00:00:00+00:00" }, { currency: "USD" }, { status: "PENDING" },
-    ]) {
+    ] satisfies (Partial<Entry> | null)[]) {
       await assert.rejects(recheck({ before, now: changed && { ...before, ...changed } }), /The bank entry changed since the import/);
     }
     await assert.rejects(recheck({ before, from: { fundId: "fund-leg", converted: true }, fund: fundRow() }), /The bank entry changed since the import/);
@@ -521,7 +547,7 @@ describe("before retrying a bank link", () => {
     // import, which marks it as edited: still the 11 Apr entry the preview showed.
     const imported = entry("WITHDRAWAL", "5000.00", "2023-04-11", { sourceSystem: "CSV" });
     const fund = fundRow();
-    const converted = { ...imported, activityType: "TRANSFER_OUT", isUserModified: true };
+    const converted: ActivityDetails = { ...imported, activityType: "TRANSFER_OUT", isUserModified: true };
     const resumed = await recheck({ before: imported, now: converted, fund, from: { fundId: fund.id, converted: true }, timeZone });
     assert.deepEqual([resumed.row, resumed.linked], [converted, false]);
     await assert.rejects(recheck({ before: imported, now: { ...imported, date: "2023-04-13T00:00:00Z", isUserModified: true }, timeZone }),
@@ -546,7 +572,7 @@ describe("before retrying a bank link", () => {
     for (const changed of [
       null, { amount: "4000.00" }, { accountId: BANK }, { date: "2023-04-09T00:00:00+00:00" },
       { activityType: "DEPOSIT" }, { currency: "USD" }, { assetSymbol: "A" }, { status: "PENDING" },
-    ]) {
+    ] satisfies (Partial<Entry> | null)[]) {
       await assert.rejects(recheck({ before, from, fund: changed && { ...fundRow(), ...changed } }), /The fund account's transfer changed since the import/);
     }
     await assert.rejects(recheck({ before, from, fund: fundRow(), fundPair: { transferOut: { id: "elsewhere" }, transferIn: { id: from.fundId } } }), /already linked with another transfer/);
@@ -554,7 +580,7 @@ describe("before retrying a bank link", () => {
 
   test("a link to this import's own transfer is already done; a different link stops the retry", async () => {
     const before = entry("WITHDRAWAL", "5000.00", "2023-04-08");
-    const now = { ...before, activityType: "TRANSFER_OUT", isUserModified: true };
+    const now: ActivityDetails = { ...before, activityType: "TRANSFER_OUT", isUserModified: true };
     const fund = fundRow();
     const from = { fundId: fund.id, converted: true };
     const pair = { transferOut: now, transferIn: fund };
@@ -568,14 +594,14 @@ describe("before retrying a bank link", () => {
     const before = entry("WITHDRAWAL", "5000.00", "2023-04-08");
     const spendingNow = { assignments: [assignment(before.id, "spending_categories")] };
     await assert.rejects(recheck({ before, spendingNow }), /The bank entry's spending details changed since the import/);
-    const now = { ...before, activityType: "TRANSFER_OUT", isUserModified: true };
+    const now: ActivityDetails = { ...before, activityType: "TRANSFER_OUT", isUserModified: true };
     await assert.rejects(recheck({ before, now, fund: fundRow(), from: { fundId: "fund-leg", converted: true }, spendingNow }), /The bank entry's spending details changed since the import/);
     assert.equal((await recheck({ before, now, fund: fundRow(), from: { fundId: "fund-leg", converted: true }, spendingThen: spendingNow })).linked, false);
   });
 
   test("a link that went through still has its spending read again: a category added since stops the retry", async () => {
     const before = entry("WITHDRAWAL", "5000.00", "2023-04-08");
-    const now = { ...before, activityType: "TRANSFER_OUT", isUserModified: true };
+    const now: ActivityDetails = { ...before, activityType: "TRANSFER_OUT", isUserModified: true };
     const fund = fundRow();
     const from = { fundId: fund.id, converted: true };
     const pair = { transferOut: now, transferIn: fund };
@@ -583,13 +609,13 @@ describe("before retrying a bank link", () => {
     const spendingNow = { assignments: [assignment(before.id, "spending_categories"), assignment(before.id, "income_sources")] };
     const unchanged = await recheck({ before, now, fund, from, pair, fundPair: pair, spendingThen, spendingNow: spendingThen });
     assert.equal(unchanged.linked, true);
-    assert.deepEqual(unchanged.facts.spending.kinds, ["expense"]);
+    assert.deepEqual(unchanged.facts.spending!.kinds, ["expense"]);
     await assert.rejects(recheck({ before, now, fund, from, pair, fundPair: pair, spendingThen, spendingNow }), /The bank entry's spending details changed since the import/);
   });
 
   test("an entry changed into a transfer whose answer was lost resumes as this import's change", async () => {
     const before = entry("WITHDRAWAL", "5000.00", "2023-04-08");
-    const now = { ...before, activityType: "TRANSFER_OUT", isUserModified: true };
+    const now: ActivityDetails = { ...before, activityType: "TRANSFER_OUT", isUserModified: true };
     const fund = fundRow();
     const resumed = await recheck({ before, now, fund, from: { fundId: fund.id, converted: false } });
     assert.deepEqual([resumed.row, resumed.linked, resumed.converted], [now, false, true]);

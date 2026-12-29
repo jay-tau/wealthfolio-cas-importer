@@ -68,7 +68,7 @@ still runs the fixed checks. If a browser job takes over an hour, lower its case
 To rerun generated cases locally with the logged seed and budgets:
 
 ```bash
-HEGEL_SEED=123 PROPERTY_CASES=500 node --test tests/hegel-properties.test.mjs
+HEGEL_SEED=123 PROPERTY_CASES=500 node --test tests/hegel-properties.test.ts
 HEGEL_SEED=123 SEQUENCE_EXAMPLES=200 SEQUENCE_STEPS=10 pnpm test:browser sequences
 FUZZ_SEED=123 FUZZ_CASES=500 pnpm test:browser fuzz
 ```
@@ -78,7 +78,7 @@ to the quoted token and keep `SEQUENCE_STEPS` unchanged; for parser fuzz set `FU
 `FUZZ_TRIALS` instead if the failure depends on earlier reads (see [Parser fuzz check](#parser-fuzz-check)).
 For properties, select the failing test with Node's `--test-name-pattern` and put the token in
 `new hegel.Hegel((tc) => { ... }).reproduceFailure("token").runSync()` in that test, as shown in
-`tests/hegel-properties.test.mjs`. The run seed is still useful when no token is printed.
+`tests/hegel-properties.test.ts`. The run seed is still useful when no token is printed.
 
 GitHub turns off scheduled workflows after 60 days without repository activity, even if their
 last runs succeeded. If either weekly workflow stops, re-enable it in Actions and check the
@@ -112,7 +112,7 @@ how well everything is tested: the report leaves out the pages and Python code, 
 ### Gaps in this suite's coverage report
 
 - `tests/counts.test.mjs`, `tests/detailed-review.test.mjs`,
-  `tests/holdings-review.test.mjs` and `tests/import-page.test.mjs` load the pages and components
+  `tests/holdings-review.test.mjs` and `tests/import-page.test.ts` load the pages and components
   through Vite's server. This setup leaves the execution of those modules unattributed to the
   original files in `src/`. For example, only the stripped type lines in
   `src/components/review/search.ts` count as covered.
@@ -150,28 +150,28 @@ configured targets with a file or a glob for that run.
 
 The selected tests run code in `src/cas` or `src/lib` with Node alone, without Vite or Pyodide.
 
-- `tests/account-labels.test.mjs`
-- `tests/amfi.test.mjs`
-- `tests/asks.test.mjs`
-- `tests/bank-entries.test.mjs`
+- `tests/account-labels.test.ts`
+- `tests/amfi.test.ts`
+- `tests/asks.test.ts`
+- `tests/bank-entries.test.ts`
 - `tests/check-private.test.ts`
 - `tests/choices.test.mjs`
-- `tests/fund-label.test.mjs`
-- `tests/fund-name.test.mjs`
-- `tests/hegel-properties.test.mjs`
+- `tests/fund-label.test.ts`
+- `tests/fund-name.test.ts`
+- `tests/hegel-properties.test.ts`
 - `tests/holdings.test.mjs`
 - `tests/mapping.test.mjs`
-- `tests/new-accounts.test.mjs`
-- `tests/parse-warnings.test.mjs`
-- `tests/plan-checks.test.mjs`
+- `tests/new-accounts.test.ts`
+- `tests/parse-warnings.test.ts`
+- `tests/plan-checks.test.ts`
 - `tests/plan.test.mjs`
-- `tests/questions-left.test.mjs`
-- `tests/review-format.test.mjs`
-- `tests/review.test.mjs`
-- `tests/start.test.mjs`
+- `tests/questions-left.test.ts`
+- `tests/review-format.test.ts`
+- `tests/review.test.ts`
+- `tests/start.test.ts`
 
 A new test file that does the same belongs in `tap.testFiles` in `stryker.config.mjs`.
-By default, `tests/hegel-properties.test.mjs` draws 50 random cases locally, so the mutants it
+By default, `tests/hegel-properties.test.ts` draws 50 random cases locally, so the mutants it
 kills can vary from run to run. `PROPERTY_CASES` changes that budget; it must be a positive safe
 integer. In CI, Hegel seeds its generator from each test's identity unless `HEGEL_SEED` is set.
 

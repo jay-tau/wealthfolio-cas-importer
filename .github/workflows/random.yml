@@ -69,6 +69,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node --test tests/hegel-properties.test.mjs
+      - run: node --test tests/hegel-properties.test.ts
         env:
           PROPERTY_CASES: 500
