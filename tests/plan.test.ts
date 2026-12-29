@@ -37,7 +37,7 @@ import {
 import { sha256 } from "../src/lib/sha256.ts";
 
 const tx = (date: string, type: TransactionType, amount: string | null, units: string | null = null, nav: string | null = null, extra: Partial<CasTransaction> = {}): CasTransaction => ({
-  date,
+  date: date as ApiDate,
   description: type,
   amount,
   units,
@@ -61,7 +61,7 @@ const scheme = (name: string, transactions: CasTransaction[], extra: Partial<Cas
   open: "0",
   close: "0",
   close_calculated: "0",
-  valuation: { date: "2025-03-31", nav: "10", cost: null, value: "0" },
+  valuation: { date: "2025-03-31" as ApiDate, nav: "10", cost: null, value: "0" },
   transactions,
   ...extra,
 });
@@ -123,6 +123,8 @@ const padded = (value: string) => `${value}${value.includes(".") ? "" : "."}`;
 type Stored = ActivityDetails & { sourceGroupId?: string | null };
 type LinkApi = Pick<AddonContext["api"]["activities"], "create" | "update" | "linkTransfer">;
 type Create = ActivityCreate & { idempotencyKey?: string; sourceRecordId?: string };
+// The oldest SDK declares Date; the host and these fixtures return strings.
+type ApiDate = string & ActivityDetails["date"];
 /**
  * How Wealthfolio stores and returns an imported row (Wealthfolio 3.12.0's web API): without its ID,
  * as version 2.2.0 and earlier imported it, or as one entered by hand.
@@ -136,7 +138,7 @@ const stored = (row: ActivityImport): Stored => {
     activityType: row.activityType,
     subtype: row.subtype ?? null,
     status: "POSTED" as const satisfies ActivityStatus,
-    date: `${row.date}T00:00:00+00:00` as ActivityDetails["date"],
+    date: `${row.date}T00:00:00+00:00` as ApiDate,
     quantity: row.quantity ? `${padded(row.quantity as string)}000` : null,
     unitPrice: row.unitPrice ?? null,
     amount: row.activityType === "BUY" || row.activityType === "SELL" ? `${padded(row.amount as string)}0000` : row.amount ?? null,
@@ -332,7 +334,7 @@ describe("duplicates", () => {
       { ...stored(rows[0]), accountId: "account-2" },
       otherFund(stored(rows[0])),
       { ...stored(rows[1]), comment: "Salary" },
-      { ...stored(rows[1]), date: "2023-04-11T00:00:00+00:00" },
+      { ...stored(rows[1]), date: "2023-04-11T00:00:00+00:00" as ApiDate },
     ];
     assert.deepEqual(statuses(plan(data, elsewhere)), ["new", "new", "new"]);
   });
@@ -366,7 +368,7 @@ describe("row IDs", () => {
   });
 
   test("a row matches the activity imported with its ID, whatever was changed in Wealthfolio since", () => {
-    const existing = sent().map(storedWithId).map((a) => ({ ...a, amount: "1.00", comment: "Edited", date: "2023-04-11T00:00:00+00:00" }));
+    const existing = sent().map(storedWithId).map((a) => ({ ...a, amount: "1.00", comment: "Edited", date: "2023-04-11T00:00:00+00:00" as ApiDate }));
     const planned = plan(data, existing);
     assert.deepEqual(statuses(planned), ["existing", "existing"]);
     assert.deepEqual(planned.flatMap((t) => t.rows.map((r) => r.existingId)), existing.map((a) => a.id));
@@ -505,7 +507,7 @@ describe("mergers", () => {
 
   test("a conversion changed in Wealthfolio isn't imported again, as Wealthfolio would refuse its group", () => {
     const [leaving, arriving] = importRows(plan(data), () => false).map(stored);
-    const moved = (a: ActivityDetails) => ({ ...a, date: "2024-08-02T00:00:00+00:00" });
+    const moved = (a: ActivityDetails) => ({ ...a, date: "2024-08-02T00:00:00+00:00" as ApiDate });
     for (const existing of [[leaving, { ...arriving, quantity: "51" }], [moved(leaving), moved(arriving)], [leaving], [arriving]]) {
       const [t] = plan(data, existing);
       assert.equal(t.status, "invalid");
@@ -780,7 +782,7 @@ describe("gifts", () => {
     // Another day, account, fund, direction or number of units isn't this gift.
     const [row] = importRows(planGifts(received), () => false);
     for (const change of [
-      { date: "2024-06-04T00:00:00+00:00" },
+      { date: "2024-06-04T00:00:00+00:00" as ApiDate },
       { accountId: "elsewhere" },
       otherFund(stored(row)),
       { activityType: "TRANSFER_OUT" as const satisfies ActivityType },
@@ -818,20 +820,20 @@ describe("gifts", () => {
       const [row] = importRows(planGifts(data), () => false);
       for (const activityType of [row.activityType, trade]) {
         // Entered at 02:00 on 03-Jun in India, and at 21:00 on 03-Jun in Toronto.
-        const india = { ...stored(row), activityType, unitPrice: "40", date: "2024-06-02T20:30:00+00:00" };
-        const toronto = { ...stored(row), activityType, unitPrice: "40", date: "2024-06-04T01:00:00+00:00" };
+        const india = { ...stored(row), activityType, unitPrice: "40", date: "2024-06-02T20:30:00+00:00" as ApiDate };
+        const toronto = { ...stored(row), activityType, unitPrice: "40", date: "2024-06-04T01:00:00+00:00" as ApiDate };
         inLocalTimeZones(() => {
           assert.deepEqual(statuses(planGifts(data, [india], {}, "Asia/Kolkata")), ["invalid"]);
           assert.deepEqual(statuses(planGifts(data, [toronto], {}, "America/Toronto")), ["invalid"]);
           // Another local day isn't this gift, even when its UTC day is the statement's.
           assert.deepEqual(statuses(planGifts(data, [india], {}, "America/Toronto")), ["new"]);
           assert.deepEqual(statuses(planGifts(data, [toronto], {}, "Asia/Kolkata")), ["new"]);
-          assert.deepEqual(statuses(planGifts(data, [{ ...india, date: "2024-06-03T20:30:00+00:00" }], {}, "Asia/Kolkata")), ["new"]);
-          assert.deepEqual(statuses(planGifts(data, [{ ...toronto, date: "2024-06-03T01:00:00+00:00" }], {}, "America/Toronto")), ["new"]);
+          assert.deepEqual(statuses(planGifts(data, [{ ...india, date: "2024-06-03T20:30:00+00:00" as ApiDate }], {}, "Asia/Kolkata")), ["new"]);
+          assert.deepEqual(statuses(planGifts(data, [{ ...toronto, date: "2024-06-03T01:00:00+00:00" as ApiDate }], {}, "America/Toronto")), ["new"]);
         });
       }
       // Wealthfolio stores a bare imported date on that day in UTC and in its timezone.
-      const imported = { ...stored(row), sourceSystem: "CSV", date: "2024-06-03T04:00:00+00:00" };
+      const imported = { ...stored(row), sourceSystem: "CSV", date: "2024-06-03T04:00:00+00:00" as ApiDate };
       assert.deepEqual(statuses(planGifts(data, [imported], {}, "America/Toronto")), ["existing"]);
       assert.deepEqual(statuses(planGifts(data, [{ ...imported, unitPrice: "40" }], {}, "America/Toronto")), ["invalid"]);
     }
@@ -846,8 +848,8 @@ describe("gifts", () => {
       ] as const) {
         const data = structuredClone(base);
         const transactions = data.folios[0].schemes[0].transactions;
-        transactions.push({ ...transactions[0], date: otherDay });
-        const existing = [{ ...stored(row), date }];
+        transactions.push({ ...transactions[0], date: otherDay as ApiDate });
+        const existing = [{ ...stored(row), date: date as ApiDate }];
         const planned = planGifts(data, existing, {}, timeZone);
         assert.deepEqual(statuses(planned), ["invalid", "new"]);
         assert.deepEqual(importRows(planned, () => true).map((r) => r.date), [otherDay]);
@@ -897,11 +899,11 @@ describe("gifts", () => {
         ["Asia/Kolkata", "2024-06-02T20:30:00+00:00", "2024-06-02"],
         ["America/Toronto", "2024-06-04T01:00:00+00:00", "2024-06-04"],
       ] as const) {
-        const edited = { ...stored(row), sourceSystem: "CSV", isUserModified: true, date };
+        const edited = { ...stored(row), sourceSystem: "CSV", isUserModified: true, date: date as ApiDate };
         assert.deepEqual(statuses(planGifts(base, [edited], {}, timeZone)), ["invalid"]);
         const data = structuredClone(base);
         const transactions = data.folios[0].schemes[0].transactions;
-        transactions.push({ ...transactions[0], date: otherDay });
+        transactions.push({ ...transactions[0], date: otherDay as ApiDate });
         // The edited row may belong to either day; neither gift may be forced.
         const planned = planGifts(data, [edited], {}, timeZone);
         assert.deepEqual(statuses(planned), ["invalid", "invalid"]);
@@ -946,7 +948,7 @@ describe("gifts", () => {
     for (const data of [received, given]) {
       const [row] = importRows(planGifts(data), () => false);
       // Moved to 02:00 on 03-Jun in India, the 2nd in UTC.
-      const edited = { ...storedWithId(row), unitPrice: "40", isUserModified: true, date: "2024-06-02T20:30:00+00:00" };
+      const edited = { ...storedWithId(row), unitPrice: "40", isUserModified: true, date: "2024-06-02T20:30:00+00:00" as ApiDate };
       const planned = planGifts(data, [edited], {}, "Asia/Kolkata");
       assert.deepEqual(statuses(planned), ["existing"]);
       assert.equal(planned[0].problem, undefined);
@@ -995,8 +997,8 @@ describe("gifts", () => {
     for (const sides of [[], [0], [1], [0, 1]]) {
       for (const [timeZone, change] of [
         ["Asia/Kolkata", {}], ["Asia/Kolkata", { unitPrice: "40" }], ["Asia/Kolkata", { comment: "Earlier gift" }],
-        ["Asia/Kolkata", { date: "2024-06-02T20:30:00+00:00" }], ["America/Toronto", { sourceSystem: "CSV" }],
-        ["Asia/Kolkata", { sourceSystem: "CSV", isUserModified: true, date: "2024-06-02T20:30:00+00:00" }],
+        ["Asia/Kolkata", { date: "2024-06-02T20:30:00+00:00" as ApiDate }], ["America/Toronto", { sourceSystem: "CSV" }],
+        ["Asia/Kolkata", { sourceSystem: "CSV", isUserModified: true, date: "2024-06-02T20:30:00+00:00" as ApiDate }],
       ] as const) {
         const existing = sides.map((i) => ({ ...stored(legs[i]), ...change }));
         const funds = fundsOf(pair);
@@ -1050,8 +1052,8 @@ describe("transfers Wealthfolio's import could link", () => {
   const sent = (planned: PlannedTransaction[]) => importRows(planned, () => false).map((r) => [r.activityType, r.accountId]);
   /** A purchase of the gift's units on its day in `folio`'s account, entered by hand. */
   const entered = (number: string) => stored({
-    accountId: `account-${number}`, activityType: "BUY" as const satisfies ActivityType, date: "2024-06-03", symbol: "a", exchangeMic: "XBOM", quantity: "10.000", unitPrice: "100", amount: "1000", currency: "INR",
-  } as ActivityImport); // The fake row omits unused import flags.
+    accountId: `account-${number}`, activityType: "BUY" as const satisfies ActivityType, date: "2024-06-03" as ApiDate, symbol: "a", exchangeMic: "XBOM", quantity: "10.000", unitPrice: "100", amount: "1000", currency: "INR",
+  } as unknown as ActivityImport); // The fake row omits unused import flags.
   const RIVAL =
     "Wealthfolio's import could link this gift with another gift the other way on this day, with the same symbol and value, that may not be its other side, so it isn't imported. Check these gifts against the PDF, and enter by hand any that Wealthfolio doesn't have.";
   const RIVAL_PAIR =
@@ -1134,7 +1136,7 @@ describe("transfers Wealthfolio's import could link", () => {
   });
 
   test("the import could link a transfer in and out of two accounts on one day, with one symbol, currency and value", () => {
-    const out = { activityType: "TRANSFER_OUT" as const satisfies ActivityType, accountId: "a", date: "2024-06-03", symbol: "INF1", exchangeMic: "XBOM", currency: "INR", quantity: "10.000", unitPrice: "100.0000" } as ActivityImport; // The fake row omits unused import flags.
+    const out = { activityType: "TRANSFER_OUT" as const satisfies ActivityType, accountId: "a", date: "2024-06-03" as ApiDate, symbol: "INF1", exchangeMic: "XBOM", currency: "INR", quantity: "10.000", unitPrice: "100.0000" } as unknown as ActivityImport; // The fake row omits unused import flags.
     const into = { ...out, activityType: "TRANSFER_IN" as const satisfies ActivityType, accountId: "b" };
     assert.ok(couldLink(out, into));
     assert.ok(couldLink(into, out));
@@ -1147,12 +1149,12 @@ describe("transfers Wealthfolio's import could link", () => {
       // A blank currency is the account's.
       { currency: "" },
       // The day as written, whatever the time.
-      { date: "2024-06-03T23:30:00-05:00" },
+      { date: "2024-06-03T23:30:00-05:00" as ApiDate },
     ]) {
       assert.ok(couldLink(out, { ...into, ...change }), JSON.stringify(change));
     }
     for (const change of [
-      { accountId: "a" }, { activityType: "TRANSFER_OUT" as const satisfies ActivityType }, { activityType: "BUY" as const satisfies ActivityType }, { date: "2024-06-04" }, { symbol: "INF2" }, { symbol: " " },
+      { accountId: "a" }, { activityType: "TRANSFER_OUT" as const satisfies ActivityType }, { activityType: "BUY" as const satisfies ActivityType }, { date: "2024-06-04" as ApiDate }, { symbol: "INF2" }, { symbol: " " },
       { currency: "USD" }, { unitPrice: "100.0001" }, { unitPrice: "0" }, { unitPrice: null }, { quantity: undefined }, { amount: "0" },
     ]) {
       assert.ok(!couldLink(out, { ...into, ...change }), JSON.stringify(change));
@@ -1253,7 +1255,7 @@ describe("transmission", () => {
     assert.deepEqual(importRows([held], () => true), []);
     // Without that metadata, from another folio's row or one that doesn't name transmission, or on another day, it's another purchase.
     const other = (metadata: Record<string, unknown>) => ({ metadata: { addons: { "cas-importer": { ...legacy[0].metadata, ...metadata } } } });
-    for (const change of [{ metadata: null }, other({ folio: "F2" }), other({ description: "Purchase" }), { date: "2024-02-11T00:00:00+00:00" }]) {
+    for (const change of [{ metadata: null }, other({ folio: "F2" }), other({ description: "Purchase" }), { date: "2024-02-11T00:00:00+00:00" as ApiDate }]) {
       assert.deepEqual(statuses(planMoves(blank, saved(change)).planned), ["new"], JSON.stringify(change));
     }
   });
@@ -1461,14 +1463,14 @@ describe("segregated portfolios", () => {
     ] as const) {
       const data = credited("100.000");
       const transactions = data.folios[0].schemes[1].transactions;
-      transactions.push({ ...transactions[0], date: otherDay });
+      transactions.push({ ...transactions[0], date: otherDay as ApiDate });
       const [row] = segregation(importRows(plan(data), () => false));
       for (const [source, expected] of [
         [{ sourceSystem: "MANUAL" }, ["new", "new", "invalid"]],
         [{ sourceSystem: "CSV" }, ["new", "existing", "new"]],
         [{ sourceSystem: "CSV", isUserModified: true }, ["new", "invalid", "invalid"]],
       ] as const) {
-        const existing = [{ ...stored(row), date, ...source }];
+        const existing = [{ ...stored(row), date: date as ApiDate, ...source }];
         const mapping = map(data, existing);
         inLocalTimeZones(() => {
           const planned = planImport(mapping, existing, check(rowsOf(mapping)), fundsOf(data), timeZone);
@@ -1512,7 +1514,7 @@ describe("segregated portfolios", () => {
     assert.deepEqual(partly.slice(2).map((t) => t.handEntry!.ids), [[entered.id], [entered.id]]);
     // Another day, account, fund or direction isn't a credit of this day.
     for (const change of [
-      { date: "2024-02-17T00:00:00+00:00" },
+      { date: "2024-02-17T00:00:00+00:00" as ApiDate },
       { accountId: "elsewhere" },
       otherFund(stored(row)),
       { activityType: "SELL" as const satisfies ActivityType },
@@ -1596,7 +1598,7 @@ describe("bonus allotments", () => {
       { quantity: "50.000", unitPrice: "25", amount: "1250.0000" },
       { quantity: "50.000", fee: "0.50" },
       { quantity: "50.000", tax: "0.05" },
-      { date: "2024-01-11T00:00:00+00:00", unitPrice: "25" },
+      { date: "2024-01-11T00:00:00+00:00" as ApiDate, unitPrice: "25" },
       { accountId: "elsewhere", unitPrice: "25" },
       { ...otherFund(stored(row)), unitPrice: "25" },
       { activityType: "SELL" as const satisfies ActivityType, unitPrice: "25" },
@@ -1659,14 +1661,14 @@ describe("bonus allotments", () => {
       ["Asia/Kolkata", "2024-01-10T20:30:00+00:00", "2024-01-11"],
       ["America/Toronto", "2024-01-10T01:00:00+00:00", "2024-01-09"],
     ] as const) {
-      const data = allotted("10.000", bonus("10.000", { date: otherDay }));
+      const data = allotted("10.000", bonus("10.000", { date: otherDay as ApiDate }));
       const [row] = bonuses(importRows(plan(data), () => false));
       for (const [source, expected] of [
         [{ sourceSystem: "MANUAL" }, ["new", "new", "invalid"]],
         [{ sourceSystem: "CSV" }, ["new", "existing", "new"]],
         [{ sourceSystem: "CSV", isUserModified: true }, ["new", "invalid", "invalid"]],
       ] as const) {
-        const existing = [{ ...stored(row), date, ...source }];
+        const existing = [{ ...stored(row), date: date as ApiDate, ...source }];
         const mapping = map(data, existing);
         inLocalTimeZones(() => {
           const planned = planImport(mapping, existing, check(rowsOf(mapping)), fundsOf(data), timeZone);
@@ -1763,7 +1765,7 @@ describe("bank account", () => {
     assert.deepEqual(statuses(banked(data, rows)), ["existing", "existing", "existing"]);
     // A reused bank row keeps its own day and amount.
     const fundSide = rows.filter((r) => r.accountId !== BANK);
-    const bankSide = rows.filter((r) => r.accountId === BANK).map((r) => ({ ...r, amount: "1", date: "2023-01-01T00:00:00+00:00" }));
+    const bankSide = rows.filter((r) => r.accountId === BANK).map((r) => ({ ...r, amount: "1", date: "2023-01-01T00:00:00+00:00" as ApiDate }));
     assert.deepEqual(statuses(banked(data, [...fundSide, ...bankSide])), ["existing", "existing", "existing"]);
   });
 
@@ -1785,7 +1787,7 @@ describe("bank account", () => {
 
   // These entries intentionally omit unused API fields, as the older Wealthfolio response did.
   const bankRow = (activityType: ActivityType, amount: string, date: string, extra: Partial<Omit<ActivityDetails, "date">> & { date?: string } = {}): ActivityDetails => ({
-    id: `bank-${++id}`, accountId: BANK, activityType, subtype: null, status: "POSTED" as const satisfies ActivityStatus, date: `${date}T00:00:00+00:00`,
+    id: `bank-${++id}`, accountId: BANK, activityType, subtype: null, status: "POSTED" as const satisfies ActivityStatus, date: `${date}T00:00:00+00:00` as ApiDate,
     quantity: null, unitPrice: null, amount, fee: null, currency: "INR", needsReview: false, comment: "ACH D- FUND HOUSE",
     assetId: "", assetSymbol: "", ...extra,
   } as unknown as ActivityDetails);
@@ -1831,23 +1833,23 @@ describe("bank account", () => {
     const date = "2023-04-08T20:30:00+00:00";
     const toronto = "2023-04-09T00:00:00+00:00";
     inLocalTimeZones(() => {
-      assert.deepEqual(entryDays({ date, sourceSystem: "MANUAL" }, "Asia/Kolkata"), ["2023-04-09"]);
-      assert.deepEqual(entryDays({ date }, "Asia/Kolkata"), ["2023-04-09"]);
-      assert.deepEqual(entryDays({ date, sourceSystem: "YAHOO", isUserModified: false }, "Asia/Kolkata"), ["2023-04-09"]);
-      assert.deepEqual(entryDays({ date, sourceSystem: "CSV", isUserModified: false }, "Asia/Kolkata"), ["2023-04-08"]);
-      assert.deepEqual(entryDays({ date, sourceSystem: "CSV", isUserModified: true }, "Asia/Kolkata"), ["2023-04-09", "2023-04-08"]);
-      assert.deepEqual(entryDays({ date: toronto, sourceSystem: "CSV", isUserModified: false }, "America/Toronto"), ["2023-04-09"]);
-      assert.deepEqual(entryDays({ date: toronto, sourceSystem: "CSV", isUserModified: true }, "America/Toronto"), ["2023-04-08", "2023-04-09"]);
-      assert.deepEqual(entryDays({ date: toronto, sourceSystem: "MANUAL" }, "America/Toronto"), ["2023-04-08"]);
+      assert.deepEqual(entryDays({ date: date as ApiDate, sourceSystem: "MANUAL" }, "Asia/Kolkata"), ["2023-04-09"]);
+      assert.deepEqual(entryDays({ date: date as ApiDate }, "Asia/Kolkata"), ["2023-04-09"]);
+      assert.deepEqual(entryDays({ date: date as ApiDate, sourceSystem: "YAHOO", isUserModified: false }, "Asia/Kolkata"), ["2023-04-09"]);
+      assert.deepEqual(entryDays({ date: date as ApiDate, sourceSystem: "CSV", isUserModified: false }, "Asia/Kolkata"), ["2023-04-08"]);
+      assert.deepEqual(entryDays({ date: date as ApiDate, sourceSystem: "CSV", isUserModified: true }, "Asia/Kolkata"), ["2023-04-09", "2023-04-08"]);
+      assert.deepEqual(entryDays({ date: toronto as ApiDate, sourceSystem: "CSV", isUserModified: false }, "America/Toronto"), ["2023-04-09"]);
+      assert.deepEqual(entryDays({ date: toronto as ApiDate, sourceSystem: "CSV", isUserModified: true }, "America/Toronto"), ["2023-04-08", "2023-04-09"]);
+      assert.deepEqual(entryDays({ date: toronto as ApiDate, sourceSystem: "MANUAL" }, "America/Toronto"), ["2023-04-08"]);
       // An edited import on the same day both ways has one.
-      assert.deepEqual(entryDays({ date: "2023-04-09T04:00:00+00:00", sourceSystem: "CSV", isUserModified: true }, "America/Toronto"), ["2023-04-09"]);
+      assert.deepEqual(entryDays({ date: "2023-04-09T04:00:00+00:00" as ApiDate, sourceSystem: "CSV", isUserModified: true }, "America/Toronto"), ["2023-04-09"]);
     });
   });
 
   test("a bank entry from Wealthfolio's form is within 7 days by its day in Wealthfolio's timezone", () => {
     // The SIP's bank row is on 10 Apr.
     const [t] = banked(statement(scheme("A", sip("2023-04-10"))));
-    const form = (date: string) => bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { date, sourceSystem: "MANUAL" });
+    const form = (date: string) => bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { date: date as ApiDate, sourceSystem: "MANUAL" });
     const offered = (rows: ActivityDetails[], timeZone: string) => bankCandidates(t, rows, timeZone).map((r) => bankDay(r, t, timeZone));
     inLocalTimeZones(() => {
       // Made at 03:00 on 3 and 17 Apr in India, 7 days before and after, and at 03:00 on 18 Apr, 8 days after.
@@ -1858,7 +1860,7 @@ describe("bank account", () => {
       assert.deepEqual(offered(toronto, "America/Toronto"), ["2023-04-17"]);
       // A bank statement's import keeps the day its row gave, its UTC day, at UTC midnight: 3 Apr,
       // not 2 Apr in Toronto, and 18 Apr is 8 days after.
-      const imported = (date: string, extra = {}) => bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { date, sourceSystem: "CSV", isUserModified: false, ...extra });
+      const imported = (date: string, extra = {}) => bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { date: date as ApiDate, sourceSystem: "CSV", isUserModified: false, ...extra });
       assert.deepEqual(offered([imported("2023-04-03T00:00:00+00:00"), imported("2023-04-18T00:00:00+00:00")], "America/Toronto"), ["2023-04-03"]);
       // Edited in the form, it may be on either: one whose date wasn't changed keeps 3 Apr, and one
       // moved to 17 Apr at 20:00 in Toronto, stored on 18 Apr in UTC, is on 17 Apr.
@@ -1875,7 +1877,7 @@ describe("bank account", () => {
       ["Asia/Kolkata", "2023-04-05T20:30:00+00:00"],
       ["America/Toronto", "2023-04-06T01:00:00+00:00"],
     ] as const) {
-      const form = bankRow("WITHDRAWAL", "5000.00", "2023-04-05", { date: made, sourceSystem: "MANUAL" });
+      const form = bankRow("WITHDRAWAL", "5000.00", "2023-04-05", { date: made as ApiDate, sourceSystem: "MANUAL" });
       // Imported from a bank statement for the other day, at UTC midnight.
       const other = timeZone === "Asia/Kolkata" ? "2023-04-05" : "2023-04-06";
       const imported = bankRow("WITHDRAWAL", "5000.00", other, { sourceSystem: "CSV", isUserModified: false });
@@ -1888,11 +1890,11 @@ describe("bank account", () => {
 
   test("equally close bank entries are ordered by their bank day, keeping input order on the same day", () => {
     const [t] = banked(statement(scheme("A", sip("2023-04-10"))));
-    const form = bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { date: "2023-04-11T01:00:00Z", sourceSystem: "MANUAL" });
+    const form = bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { date: "2023-04-11T01:00:00Z" as ApiDate, sourceSystem: "MANUAL" });
     const imported = bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { sourceSystem: "CSV" });
     assert.equal(bankMatches([t], [form, imported], new Set(), "America/Toronto").get(t), form);
-    const earlier = { ...form, date: "2023-04-10T01:00:00Z" }; // 21:00 on 9 Apr in Toronto.
-    const later = { ...imported, date: "2023-04-11T00:00:00Z" };
+    const earlier = { ...form, date: "2023-04-10T01:00:00Z" as ApiDate }; // 21:00 on 9 Apr in Toronto.
+    const later = { ...imported, date: "2023-04-11T00:00:00Z" as ApiDate };
     assert.equal(bankMatches([t], [later, earlier], new Set(), "America/Toronto").get(t), earlier);
   });
 
@@ -1921,7 +1923,7 @@ describe("bank account", () => {
     const created = calls[0][1] as Create;
     const existing = [storedWithId(t.transaction.activity), {
       ...stored(t.transaction.cash!), sourceRecordId: created.sourceRecordId, metadata: created.metadata as Record<string, unknown> | undefined,
-      amount: "1", comment: "Edited", date: "2023-04-11T00:00:00+00:00",
+      amount: "1", comment: "Edited", date: "2023-04-11T00:00:00+00:00" as ApiDate,
     }];
     const again = banked(data, existing);
     assert.deepEqual(statuses(again), ["existing"]);
@@ -1954,7 +1956,7 @@ describe("bank account", () => {
     assert.deepEqual(await linkBankRow(api, t, withdrawal, "UTC", { fundId: linked.fundId, converted: linked.converted }), { fundId: "fund-leg", converted: true, linked: true });
     assert.deepEqual(calls, [["link", withdrawal.id, "fund-leg"]]);
     // A failure names the entry's day in Wealthfolio's timezone: made at 02:00 on 9 Apr in India.
-    const made = { ...withdrawal, date: "2023-04-08T20:30:00+00:00", sourceSystem: "MANUAL" };
+    const made = { ...withdrawal, date: "2023-04-08T20:30:00+00:00" as ApiDate, sourceSystem: "MANUAL" };
     assert.match((await linkBankRow(failing("update"), t, made, "Asia/Kolkata")).error!, /couldn't change the bank's row on 2023-04-09 into a transfer/);
     assert.match((await linkBankRow(failing("linkTransfer"), t, made, "Asia/Kolkata")).error!, /couldn't link it with the bank's row on 2023-04-09:/);
   });
@@ -2201,12 +2203,12 @@ describe("units", () => {
     }
     const irrelevant = [
       { ...split, status: "DRAFT" as const satisfies ActivityStatus },
-      { ...split, date: "2025-04-01" },
+      { ...split, date: "2025-04-01" as ApiDate },
       { ...split, accountId: "another-account" },
       otherFund(split, "ANOTHER-FUND"),
     ];
     assert.ok(sameUnits(closingUnits(data, target, [buy, ...irrelevant], fundsOf(data), "UTC")[0]));
-    const during = { ...split, date: "2023-04-01" };
+    const during = { ...split, date: "2023-04-01" as ApiDate };
     assert.ok(sameUnits(openingUnits(data, target, [buy, during], fundsOf(data), "UTC")[0]));
     assert.equal(closingUnits(data, target, [buy, during], fundsOf(data), "UTC")[0].held, undefined);
   });
@@ -2218,19 +2220,19 @@ describe("units", () => {
     const expiry = { ...buy, activityType: "ADJUSTMENT" as const satisfies ActivityType, subtype: "OPTION_EXPIRY", quantity: "10" };
     const activities = [
       buy,
-      { ...expiry, date: "2023-03-20T00:00:00Z" },
-      { ...split, date: "2022-01-05T00:00:00Z" },
+      { ...expiry, date: "2023-03-20T00:00:00Z" as ApiDate },
+      { ...split, date: "2022-01-05T00:00:00Z" as ApiDate },
       // Not before the statement, not posted, in another account or of another fund: not named.
-      { ...split, date: "2023-04-01T00:00:00Z" },
-      { ...split, date: "2021-06-01T00:00:00Z", status: "DRAFT" as const satisfies ActivityStatus },
-      { ...split, date: "2021-06-01T00:00:00Z", accountId: "another-account" },
-      otherFund({ ...split, date: "2021-06-01T00:00:00Z" }, "ANOTHER-FUND"),
+      { ...split, date: "2023-04-01T00:00:00Z" as ApiDate },
+      { ...split, date: "2021-06-01T00:00:00Z" as ApiDate, status: "DRAFT" as const satisfies ActivityStatus },
+      { ...split, date: "2021-06-01T00:00:00Z" as ApiDate, accountId: "another-account" },
+      otherFund({ ...split, date: "2021-06-01T00:00:00Z" as ApiDate }, "ANOTHER-FUND"),
     ];
     const [fund] = openingUnits(data, target, activities, fundsOf(data), "UTC");
     assert.equal(fund.held, undefined);
     assert.deepEqual(fund.uncounted, [{ day: "2022-01-05", kind: "split" }, { day: "2023-03-20", kind: "option expiry" }]);
     // On its day in Wealthfolio's timezone: 31 Mar in Toronto is before a statement from 1 Apr.
-    const late = { ...split, date: "2023-04-01T02:00:00Z" };
+    const late = { ...split, date: "2023-04-01T02:00:00Z" as ApiDate };
     assert.deepEqual(openingUnits(data, target, [buy, late], fundsOf(data), "America/Toronto")[0].uncounted, [{ day: "2023-03-31", kind: "split" }]);
     // Units that can be counted name none.
     assert.equal(openingUnits(data, target, [buy], fundsOf(data), "UTC")[0].uncounted, undefined);
@@ -2272,7 +2274,7 @@ describe("units", () => {
   test("activities count on their day in Wealthfolio's timezone, whatever the device's", () => {
     const [buy] = importRows(plan(statement(scheme("A", sip("2023-03-10")))), () => false).map(stored);
     const data = opening("103.088", "103.088", []);
-    const entered = (date: string, quantity: string) => ({ ...buy, id: `entered-${date}`, date, quantity });
+    const entered = (date: string, quantity: string) => ({ ...buy, id: `entered-${date}`, date: date as ApiDate, quantity });
     // Entered in Wealthfolio's form at 02:00 on 01-Apr in India, and at 21:00 on 31-Mar in Toronto.
     const india = (year: number) => entered(`${year}-03-31T20:30:00+00:00`, "1");
     const toronto = (year: number) => entered(`${year}-04-01T01:00:00+00:00`, "2");
