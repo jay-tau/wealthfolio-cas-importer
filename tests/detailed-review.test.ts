@@ -3117,7 +3117,8 @@ function shownResult(run: Run) {
   const text = (part: string) => part.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   return {
     lines: [...html.matchAll(/<li[^>]*>(.*?)<\/li>/g)].map(([, line]) => text(line)),
-    buttons: [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(([, button]) => button.replace(/<[^>]+>/g, "")),
+    buttons: [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(([, button]) =>
+      [...button.matchAll(/<[^>]+>|([^<]+)/g)].map(([, label]) => label).join("")),
   };
 }
 /** The import result's line that counts the bank entries linked, if it shows one. */
