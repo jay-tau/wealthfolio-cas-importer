@@ -751,7 +751,7 @@ test("equal purchases of two funds on one day keep both purchases and both depos
 });
 
 describe("row IDs", () => {
-  const purchase = (extra = {}) => tx("2024-01-10", "PURCHASE", "1000.00", "100.000", "10.0000", extra);
+  const purchase = (extra: Partial<CasTransaction> = {}) => tx("2024-01-10", "PURCHASE", "1000.00", "100.000", "10.0000", extra);
   const later = tx("2024-02-10", "PURCHASE", "500.00", "50.000", "10.0000");
   const folio = (number: string, ...schemes: CasScheme[]) => ({ folio: number, amc: "Made-up Mutual Fund", name: null, PAN: "ABCDE1234F", KYC: null, PANKYC: null, schemes });
   const folios = (...list: CasFolio[]) => ({ ...statement(), folios: list });
@@ -814,7 +814,7 @@ describe("row IDs", () => {
   });
 
   test("each ID field distinguishes a row on its own statement, and the fund isn't one", () => {
-    const id = (row = {}, fund = {}, number = "F1") =>
+    const id = (row: Partial<CasTransaction> = {}, fund: Partial<CasScheme> = {}, number = "F1") =>
       idsOf(map(folios(folio(number, scheme("A", [purchase(row)], fund)))))[0];
     const first = id();
     for (const changed of [id({ date: "2024-01-11" }), id({ units: "101" }), id({ amount: "1001" }), id({}, {}, "F2")]) {
@@ -828,7 +828,7 @@ describe("row IDs", () => {
   test("a row keeps its ID on a statement that omits its fund's ISIN or prints another registrar code", () => {
     // Confirmed as the same Wealthfolio fund either way.
     const target = (f: CasFolio, s: CasScheme) => ({ ...input().target(f, s)!, asset: { symbol: "INF-A", exchangeMic: "XBOM", quoteCcy: "INR", instrumentType: "EQUITY" } });
-    const read = (extra = {}) => map(folios(folio("F1", scheme("A", [purchase(), later], extra))), { target }).transactions
+    const read = (extra: Partial<CasScheme> = {}) => map(folios(folio("F1", scheme("A", [purchase(), later], extra))), { target }).transactions
       .flatMap((t) => [t.activity.sourceRecordId, t.cash!.sourceRecordId]);
     const withIsin = read();
     for (const extra of [{ isin: null }, { isin: null, rta: "KFINTECH", rta_code: "OTHER" }]) {
@@ -1906,13 +1906,13 @@ describe("gifts", () => {
   // Descriptions as in casparser 1.4.1's tests; the folios are made up.
   const GIVER = "11111111 / 22";
   const RECEIVER = "33333333";
-  const giftOut = (extra = {}) =>
+  const giftOut = (extra: Partial<CasTransaction> = {}) =>
     tx("2024-06-03", "GIFT_OUT", "-50000.00", "-1000.000", "50.0000", {
       description: "Gifting of units-TO Folio No: 33333333",
       gift_folio: "33333333",
       ...extra,
     });
-  const giftIn = (extra = {}) =>
+  const giftIn = (extra: Partial<CasTransaction> = {}) =>
     tx("2024-06-03", "GIFT_IN", "50000.00", "1000.000", "50.0000", {
       description: "Gifting of units - From Folio No.11111111",
       gift_folio: "11111111",
@@ -2491,7 +2491,7 @@ describe("segregated portfolios", () => {
 
   test("a reversal of a credit is matched with the one earlier credit of its opposite units, both without a payment", () => {
     // #426: casparser 1.5.0 types the reversal of a credit as a reversal.
-    const undo = (units = "-100.000", extra = {}) =>
+    const undo = (units = "-100.000", extra: Partial<CasTransaction> = {}) =>
       tx("2024-03-01", "REVERSAL", null, units, null, { description: "Creation of units - Segregated Portfolio-Reversed", ...extra });
     const PAIR = "This credit of segregated units has the opposite units to the reversal, and neither has a payment, so neither row is imported. Check in the PDF that the reversal undoes this credit. It may undo a credit on an earlier statement.";
     const CLEANUP = "Check the PDF for a partial or combined reversal or a credit on an earlier statement. When you have the affected units in Wealthfolio, lower them in the Activities grid, keeping their dates and ₹0 amounts, or delete a credit the reversal undoes in full. The Buy form needs a positive price. A deleted credit can be offered again when you import another statement that lists it.";
@@ -2674,7 +2674,7 @@ describe("bonus allotments", () => {
 
   test("an allotment with a charge on its day is left out, as it may be a purchase", () => {
     for (const amount of ["0.01", "0.00", null]) {
-      const stamp = charge("2024-01-10", "STAMP_DUTY_TAX", amount!);
+      const stamp = charge("2024-01-10", "STAMP_DUTY_TAX", amount);
       const mapping = map(statement(scheme("A", [bonus(), stamp])));
       assert.deepEqual(mapping.transactions, []);
       assert.deepEqual(mapping.warnings.map((w) => [w.rows, w.message]), [
@@ -2871,10 +2871,10 @@ describe("transmission", () => {
   // #426: CAMS wordings from casparser's tests and issues; the folios are made up.
   const PREVIOUS = "44444444 / 11";
   const HEIR = "55555555";
-  const received = (extra = {}) => tx("2024-02-10", "TRANSMISSION_IN", "5000.00", "500.000", "10.0000", {
+  const received = (extra: Partial<CasTransaction> = {}) => tx("2024-02-10", "TRANSMISSION_IN", "5000.00", "500.000", "10.0000", {
     description: "Purchase Transmission In From F. No. 44444444 On 10/02/2024", ...extra,
   });
-  const passed = (extra = {}) => tx("2024-02-10", "TRANSMISSION_OUT", "-5000.00", "-500.000", "10.0000", { description: "Transmission Out", ...extra });
+  const passed = (extra: Partial<CasTransaction> = {}) => tx("2024-02-10", "TRANSMISSION_OUT", "-5000.00", "-500.000", "10.0000", { description: "Transmission Out", ...extra });
   const bought = tx("2023-05-08", "PURCHASE", "4000.00", "500.000", "8.0000");
   const folio = (number: string, ...schemes: CasScheme[]) => ({ folio: number, amc: "Made-up Mutual Fund", name: null, PAN: null, KYC: null, PANKYC: null, schemes });
   const twoFolios = (out: CasTransaction[], into: CasTransaction[], outExtra: Partial<CasScheme> = {}, inExtra: Partial<CasScheme> = {}) => ({
@@ -3027,8 +3027,8 @@ describe("transmission", () => {
 
   test("a transmission is matched with the reversal that undoes it, and its other side is left out too", () => {
     const PAIR = (what: string) => `This ${what} has the opposite units and amount to the reversal, so neither row is imported. Check in the PDF that the reversal undoes this ${what}. It may undo one on an earlier statement.`;
-    const undoIn = (extra = {}) => tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal", ...extra });
-    const undoOut = (extra = {}) => tx("2024-02-20", "REVERSAL", "5000.00", "500.000", "10.0000", { description: "Transmission Out - Reversed", ...extra });
+    const undoIn = (extra: Partial<CasTransaction> = {}) => tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal", ...extra });
+    const undoOut = (extra: Partial<CasTransaction> = {}) => tx("2024-02-20", "REVERSAL", "5000.00", "500.000", "10.0000", { description: "Transmission Out - Reversed", ...extra });
     for (const [rows, what] of [
       [[received(), undoIn()], "transmission in"],
       [[received(), undoIn({ description: "Purchase Transmission In-Reversed" })], "transmission in"],
@@ -3064,7 +3064,7 @@ describe("transmission", () => {
   });
 
   test("a transmission reversal with no single match, another direction or a charge is left out and says why", () => {
-    const undoIn = (extra = {}) => tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal", ...extra });
+    const undoIn = (extra: Partial<CasTransaction> = {}) => tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal", ...extra });
     const held = (mapping: Mapping) => mapping.warnings.filter((w: MappingWarning) => w.leftOut).map((w: MappingWarning) => [w.rows, w.message] as const);
     const CLEANUP = `Check the PDF for a partial or combined reversal or a transmission on an earlier statement. When Wealthfolio has the transfer it undoes, correct or delete that transfer there. ${LINKED_DELETE}`;
     const partial = map(statement(scheme("A", [received(), undoIn({ units: "-200.000", amount: "-2000.00" })])));
@@ -3113,7 +3113,7 @@ describe("transmission", () => {
     // A reversed paid redemption with the same figures doesn't block a transmission's reversal.
     const sold = tx("2024-01-05", "REDEMPTION", "-5000.00", "-500.000", "10.0000");
     const resold = tx("2024-01-08", "REVERSAL", "5000.00", "500.000", "10.0000", { description: "Redemption Reversal" });
-    const undoIn = (extra = {}) => tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal", ...extra });
+    const undoIn = (extra: Partial<CasTransaction> = {}) => tx("2024-02-20", "REVERSAL", "-5000.00", "-500.000", "10.0000", { description: "Transmission In Reversal", ...extra });
     const both = map(statement(scheme("A", [sold, resold, received(), undoIn()], { open: "500.000" })));
     assert.deepEqual(both.transactions, []);
     assert.deepEqual(both.warnings.map((w) => w.rows.map((row) => row.date)), [["2024-01-05", "2024-01-08"], ["2024-02-10", "2024-02-20"]]);
@@ -3471,7 +3471,7 @@ test("a detailed statement's schemes are named readable, and nothing else about 
   ]);
   assert.deepEqual(mapping.warnings.map((w) => w.scheme), [names[0]]);
   // Only the names differ from the printed statement's: the same rows, IDs and fund keys.
-  const unnamed = (m: Mapping): Mapping => JSON.parse(JSON.stringify(m, (key, value) => (key === "scheme" || key === "symbolName" ? undefined : value)));
+  const unnamed = (m: Mapping): unknown => JSON.parse(JSON.stringify(m, (key, value) => (key === "scheme" || key === "symbolName" ? undefined : value)));
   assert.deepEqual(unnamed(mapping), unnamed(map(printed)));
   assert.deepEqual(readable.folios[0].schemes.map(fundKey), printed.folios[0].schemes.map(fundKey));
   // Closed schemes go the same way.

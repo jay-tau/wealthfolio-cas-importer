@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
-import { type ComponentType, createElement } from "react";
+import { type ComponentProps, type ComponentType, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
 import type { Account, ActivityImport, ActivityType, AddonContext, StorageAPI, SymbolSearchResult } from "@wealthfolio/addon-sdk";
@@ -40,6 +40,11 @@ type Components =
   typeof import("../src/components/review/detailed-parts.tsx") & typeof import("../src/components/review/bank-check.tsx") &
   typeof import("../src/components/review/save-to-detailed.tsx") & typeof import("../src/components/review/save-to.tsx") &
   typeof import("../src/components/review/funds-ready.tsx") & typeof import("../src/components/account-choices.tsx");
+type RenderName = "ActivityTable" | "BankCheck" | "DetailedImport" | "FundsReadyTable" | "HoldingsImport" | "ImportResult" |
+  "NotIncluded" | "NotIncludedDetailed" | "QuestionCard" | "ReadyTable" | "ResultLabel" | "ReviewHeader" | "SaveTo" |
+  "SaveToDetailed" | "SnapshotTable" | "TransactionsSummary";
+type Props<N extends RenderName> = Partial<Record<keyof ComponentProps<Components[N]>, unknown>>;
+type QuestionAction = ComponentProps<Components["QuestionCard"]>["action"];
 // Render fixtures omit unused SDK and component fields; casts mark those fake boundaries.
 type SearchResult = SymbolSearchResult & { quoteMode?: string };
 let server: ViteDevServer;
@@ -78,8 +83,8 @@ before(async () => {
 after(() => server?.close());
 
 /** The rendered text, with one space for each tag and run of spaces. */
-const text = (name: keyof Components, props: Record<string, unknown>) =>
-  renderToStaticMarkup(createElement(components[name] as ComponentType<Record<string, unknown>>, props))
+const text = <N extends RenderName>(name: N, props: Props<N>) =>
+  renderToStaticMarkup(createElement(components[name] as ComponentType<Props<N>>, props))
     .replaceAll("<!-- -->", "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
@@ -170,11 +175,11 @@ test("the transactions in a statement count each part only when it isn't zero, o
 });
 
 /** Made-up bank matches for checking the words and names rendered by a bank question. */
-// Bank questions read only these fields of the fake pair and entry.
+// The fake pair omits unused fields; the question also reads the entry's day.
 const bankPair = (type: TransactionType, key: string): BankPair => {
   const purchase = type === "PURCHASE";
   return {
-    key, exact: true, strong: true, reason: "Same day · names the fund house",
+    key, day: "2026-01-05", exact: true, strong: true, reason: "Same day · names the fund house",
     t: { transaction: { rows: [{ type }], bank: { date: "2026-01-05", amount: "5000", activityType: purchase ? "TRANSFER_OUT" : "TRANSFER_IN" } } },
     entry: { id: key, date: "2026-01-05T00:00:00Z", amount: "5000", activityType: purchase ? "WITHDRAWAL" : "DEPOSIT", comment: "FICTIVA MF" },
   } as unknown as BankPair;
@@ -227,7 +232,7 @@ test("bank actions and receipts name their investor even when two checks use the
   for (const investor of ["A", "B"]) {
     const label = `${investor}. Investor's funds · Savings account`;
     const props = bankProps([bankPair("DIVIDEND_PAYOUT", investor)], label);
-    const markup = (extra = {}) => renderToStaticMarkup(createElement(components.BankCheck, { ...props, ...extra })).replaceAll("&#x27;", "'");
+    const markup = (extra: Partial<ComponentProps<Components["BankCheck"]>> = {}) => renderToStaticMarkup(createElement(components.BankCheck, { ...props, ...extra })).replaceAll("&#x27;", "'");
     assert.ok(markup().includes(`aria-label="Link 1 selected: ${label}"`));
     assert.ok(markup().includes(`aria-label="Create new transfers instead: ${label}"`));
     // Change answer's name is its line, which names the bank once, then the box.
@@ -619,7 +624,7 @@ test("Save to says when a folio's choice was found under its fund house's former
 });
 
 test("Save to says where an account's number comes from when nothing else tells two of one name apart, read with each select", async () => {
-  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts");
+  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts") as typeof import("../src/lib/account-labels.ts");
   const targets = ["a", "b"].map((id) => ({ id, name: "Funds", currency: "INR", trackingMode: "HOLDINGS" } as Account));
   const props = (accounts: Account[]) => ({
     investorName: "A. Investor", investorKey: "pan", sources: [], targets: accounts, labels: accountLabels(accounts), proposed: () => undefined, newLine: () => null,
@@ -640,7 +645,7 @@ test("Save to says where an account's number comes from when nothing else tells 
 
 // #292: the note was said only when Save to's lists numbered an account.
 test("Save to's note says what a number means whenever the Review screen names a numbered account, not only in its lists", async () => {
-  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts");
+  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts") as typeof import("../src/lib/account-labels.ts");
   // Two accounts named Mutual funds that only their place tells apart, both tracking transactions, and Demat tracking holdings.
   const all = [
     { id: "mf1", name: "Mutual funds", currency: "INR", trackingMode: "TRANSACTIONS", isActive: true, isArchived: false } as Account,
@@ -649,8 +654,8 @@ test("Save to's note says what a number means whenever the Review screen names a
   ];
   const labels = accountLabels(all);
   const note = (example: string) => `A number after a name, as in ${example}, is the account's place among the accounts of that name in Wealthfolio under Settings → Accounts, counting hidden and archived ones. Giving them different names in Wealthfolio tells them apart.`;
-  const describes = (name: "SaveTo" | "SaveToDetailed", props: Record<string, unknown>) => /aria-describedby="[^"]*save-to-numbered/.test(renderToStaticMarkup(createElement(components[name] as ComponentType<Record<string, unknown>>, props)));
-  const holdings = (extra?: Record<string, unknown>) => ({
+  const describes = <N extends "SaveTo" | "SaveToDetailed">(name: N, props: Props<N>) => /aria-describedby="[^"]*save-to-numbered/.test(renderToStaticMarkup(createElement(components[name] as ComponentType<Props<N>>, props)));
+  const holdings = (extra?: Partial<ComponentProps<Components["SaveTo"]>>) => ({
     investorName: "A. Investor", investorKey: "pan", sources: [], targets: [all[2]], labels, proposed: () => undefined, newLine: () => null,
     values: { pan: "demat" }, ignored: {}, named: [], remembered: true, open: false, onOpen() {}, onChange() {}, partId: "save-to", ...extra,
   });
@@ -693,7 +698,7 @@ test("Save to's note says what a number means whenever the Review screen names a
 
 // #351: the funds' selects leave out credit cards, which the bank selects list.
 test("on the detailed Save to, the note on numbered accounts is read with the bank selects alone when only their list numbers one (#351)", async () => {
-  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts");
+  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts") as typeof import("../src/lib/account-labels.ts");
   const funds = { id: "funds", name: "Funds", currency: "INR", accountType: "SECURITIES", trackingMode: "TRANSACTIONS", isActive: true, isArchived: false } as Account;
   const cards = ["card1", "card2"].map((id) => ({ ...funds, id, name: "Card", accountType: "CREDIT_CARD" }));
   const all = [funds, ...cards];
@@ -759,9 +764,9 @@ const inOrder = (html: string, parts: string[]) => {
 
 // #364: the line was outside the boxes: beside Save part of it to another account, or under every box at once.
 test("each Save to box says under its account choice whether it was chosen last time, read with that select alone", async () => {
-  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts");
+  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts") as typeof import("../src/lib/account-labels.ts");
   const holdingsAccounts = [{ id: "demat", name: "Demat", currency: "INR", trackingMode: "HOLDINGS" } as Account];
-  const holdings = (extra?: Record<string, unknown>) => ({
+  const holdings = (extra?: Partial<ComponentProps<Components["SaveTo"]>>) => ({
     investorName: "A. Investor", investorKey: "pan", sources: [], targets: holdingsAccounts, labels: accountLabels(holdingsAccounts),
     proposed: () => ({ id: "new-account:pan", name: "Fund folios" }), newLine: () => createElement("p", null, "NEW LINE"),
     values: { pan: "demat" }, ignored: {}, named: [], remembered: true, open: false, onOpen() {}, onChange() {}, partId: "save-to", ...extra,
@@ -852,7 +857,7 @@ const checkChosenBefore = (markup: string, expected: string[]) => {
 
 // #412: only "Used again for your next statement." described a select whose remembered account was archived.
 test("each Save to select is described by its own Chosen before lines, in the order shown, after the bank hint and the note on numbered accounts", async () => {
-  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts");
+  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts") as typeof import("../src/lib/account-labels.ts");
   // Two accounts of one name, so the note on numbered accounts describes every select first.
   const demats = ["d1", "d2"].map((id) => ({ id, name: "Demat", currency: "INR", trackingMode: "HOLDINGS" } as Account));
   const sources = ["1", "2"].map((n) => ({ id: `folio-${n}`, kind: "folio" as const satisfies Source["kind"], label: `Folio ${n}`, title: `Fictiva Mutual Fund account (folio ${n})`, holdings: [] }));
@@ -935,7 +940,7 @@ test("each Save to select is described by its own Chosen before lines, in the or
 // #417: the warning under a bank choice that's also the funds' account wasn't in the select's description,
 // and the select wasn't marked invalid.
 test("a bank choice that's also the funds' account reads its own warning last and is marked invalid, and no other choice is", async () => {
-  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts");
+  const { accountLabels } = await server.ssrLoadModule("/src/lib/account-labels.ts") as typeof import("../src/lib/account-labels.ts");
   // Two accounts of one name, so the note on numbered accounts describes every select.
   const funds = ["mf1", "mf2"].map((id) => ({ id, name: "Mutual funds", currency: "INR", trackingMode: "TRANSACTIONS" } as Account));
   // #418: both names of a renamed fund house give one box without a PAN, and one row in a PAN box.
@@ -1146,10 +1151,10 @@ test("a row with a warning or a note to check stays shown when Ready to save or 
   const listed = { quoteCcy: "INR", providerId: "AMFI" };
   // Seven funds with printed costs, none changed in this review; the fifth is each case in turn.
   const fifth = {
-    plan: { fund: { ...listed, symbol: "100004", name: fund(5, "Regular Plan - Growth") }, says: plan },
-    option: { fund: { ...listed, symbol: "100004", name: fund(5, "Direct Plan - IDCW") }, says: option },
+    plan: { fund: { ...listed, symbol: "100004", name: fund(5, "Regular Plan - Growth") } as ChosenFund, says: plan },
+    option: { fund: { ...listed, symbol: "100004", name: fund(5, "Direct Plan - IDCW") } as ChosenFund, says: option },
     "unknown plan and option": {
-      fund: { ...listed, symbol: "0P0000UNNAMED.BO", name: "0P0000UNNAMED.BO", providerId: "YAHOO" },
+      fund: { ...listed, symbol: "0P0000UNNAMED.BO", name: "0P0000UNNAMED.BO", providerId: "YAHOO" } as ChosenFund,
       says: "Chosen listing's plan and option are unknown.",
     },
     currency: { fund: { symbol: "EXAMPLE5.L", name: fund(5), quoteCcy: "USD", providerId: "YAHOO" } as ChosenFund, says: currency },
@@ -1160,14 +1165,14 @@ test("a row with a warning or a note to check stays shown when Ready to save or 
     label: (r: ReadyRow, it: FundItem) => it.name, nag: false, changePanel: () => null,
     onChange() {}, onCost() {}, onDraft() {}, onSaveCost() {}, onCancelCost() {},
   };
-  const readyRows = (change = {}) => Array.from({ length: 7 }, (_, i) => ({
+  const readyRows = (change: Partial<ReadyRow> = {}) => Array.from({ length: 7 }, (_, i) => ({
     id: `a|${i}`, accountId: "a", accountName: "Fund folios", name: `Fictiva Fund ${i + 1}`, label: `Fictiva Fund ${i + 1}`,
-    item: item(i + 1), items: [item(i + 1)], fund: { ...listed, symbol: `10000${i}`, name: fund(i + 1) },
+    item: item(i + 1), items: [item(i + 1)], fund: { ...listed, symbol: `10000${i}`, name: fund(i + 1) } as ChosenFund,
     by: "before" as const satisfies ReadyRow["by"], units: "10.000 units", cost: { total: "1000", from: "statement" as const satisfies NonNullable<ReadyRow["cost"]>["from"] }, notes: [], touched: false,
     position: { value: "2000", lines: [{ holding: { kind: "fund" as const satisfies StatementHolding["kind"], name: fund(i + 1) } }] } as unknown as PlannedPosition,
     ...(i === 4 && change),
   }));
-  const statementPriced = components.statementAsset({ kind: "fund" as const satisfies StatementHolding["kind"], isin: "INF000000005", name: fund(5) } as unknown as StatementHolding); // Only these fields are read.
+  const statementPriced = components.statementAsset({ kind: "fund" as const satisfies StatementHolding["kind"], isin: "INF000000005", name: fund(5) } as unknown as StatementHolding)!; // Only these fields are read.
   const readyCases = {
     ...fifth,
     "a cost for only some lines": {
@@ -1204,9 +1209,9 @@ test("a row with a warning or a note to check stays shown when Ready to save or 
     assert.deepEqual(names(renderToStaticMarkup(createElement(components.ReadyTable, { ...props, rows: readyRows() } as unknown as Parameters<typeof components.ReadyTable>[0]))), [1, 2, 3]);
   }
 
-  const fundRows = (change = {}) => Array.from({ length: 7 }, (_, i) => ({
+  const fundRows = (change: Partial<FundRow> = {}) => Array.from({ length: 7 }, (_, i) => ({
     id: `mf|${i}`, group: { sent: 2, before: 0 } as FundGroup, groupTitle: "A. Investor → Mutual funds",
-    item: item(i + 1), items: [item(i + 1)], fund: { ...listed, symbol: `10000${i}`, name: fund(i + 1) },
+    item: item(i + 1), items: [item(i + 1)], fund: { ...listed, symbol: `10000${i}`, name: fund(i + 1) } as ChosenFund,
     by: "before" as const satisfies ReadyRow["by"], name: `Fictiva Fund ${i + 1}`, label: `Fictiva Fund ${i + 1}`, unitsAfter: "10.000", touched: false,
     ...(i === 4 && change),
   }));
@@ -1259,7 +1264,14 @@ test("the read-only snapshot shows the statement's value only beside its units, 
     key: "flexi", ref: existing.ref, name: existing.name, include: false, notes: [], units: "1600", value: "320000",
     lines: [{ source: { label: "Folio 7712045" }, holding: { kind: "fund" as const satisfies StatementHolding["kind"], name: existing.name } }], existing,
   };
-  const shown = (choices?: Partial<Choices>, position: Omit<typeof row, "existing"> & { existing?: typeof row.existing } = row) => text("SnapshotTable", {
+  type SnapshotRow = Omit<typeof row, "existing" | "lines"> & {
+    existing?: typeof row.existing;
+    lines: readonly (typeof row.lines)[number][];
+    misread?: readonly (typeof row.lines)[number][];
+    removable?: readonly Partial<Source>[];
+    replacedBy?: PlannedPosition["replacedBy"];
+  };
+  const shown = (choices?: Partial<Choices>, position: SnapshotRow = row) => text("SnapshotTable", {
     plan: { date: "2025-03-31", positions: [position], existing: { date: "2025-02-28", cash: {} } } as unknown as AccountPlan, choices: { flipped: new Set(), costs: new Map(), ...choices }, account: "Demat",
   });
   const left = shown();
@@ -1278,7 +1290,7 @@ test("the read-only snapshot shows the statement's value only beside its units, 
     [{ removable: [{}] }, {}, "Needs an answer"],
     [{ removable: [{}] }, { keep: new Map([[row.key, false]]) }, "Removed"],
   ] as const) {
-    const result = shown(choices, { ...row, ...more } as unknown as typeof row);
+    const result = shown(choices, { ...row, ...more });
     assert.ok(result.includes(` ${badge} `), result);
     assert.ok(!result.includes("₹3,20,000"), result);
   }
@@ -1311,7 +1323,7 @@ test("the read-only snapshot's name reads naturally for an account named for its
 
 test("an account's holdings that weren't saved are named without a possessive", () => {
   const { accountWords } = components;
-  const outcome = { key: "a", name: "CDSL holdings", date: "2026-03-31", holdings: 3, state: "failed" as const satisfies AccountOutcome["state"] | ImportOutcome["state"] } as AccountOutcome; // The fake omits isNew, which the words don't read.
+  const outcome = { key: "a", name: "CDSL holdings", date: "2026-03-31", holdings: 3, state: "failed" as const satisfies AccountOutcome["state"] } as AccountOutcome; // The fake omits isNew, which the words don't read.
   assert.equal(accountWords(outcome), "3 holdings in CDSL holdings on 31 Mar weren't saved.");
   assert.equal(accountWords({ ...outcome, holdings: 1 }), "1 holding in CDSL holdings on 31 Mar wasn't saved.");
 });
@@ -1389,7 +1401,7 @@ test("separately compared funds keep their accounts' global labels in headings a
 });
 
 /** The detailed import's result, with made-up outcomes: unless said, the bank entries chosen are those of its links. */
-const importResult = (props: Record<string, unknown>) => text("ImportResult", {
+const importResult = (props: Props<"ImportResult">) => text("ImportResult", {
   imported: ((props.outcomes ?? []) as Pick<ImportOutcome, "imported">[]).reduce((n, a) => n + a.imported, 0),
   chosen: (props.links as unknown[] | undefined)?.length ?? 0,
   result: { activities: [], summary: { success: true, total: 0, imported: 0, duplicates: 0, assetsCreated: 0 } },
@@ -1397,7 +1409,7 @@ const importResult = (props: Record<string, unknown>) => text("ImportResult", {
   unitsFund: (f: FundUnits) => ({ key: f.asset.symbol, name: f.schemes[0].scheme, label: f.schemes[0].scheme }), accountName: () => "the bank account", base: "r",
   onRetryAccount() {}, onRetryLink() {}, onCheckAgain() {}, onOpenAccount() {}, ...props,
 });
-const outcome = (fields: Partial<ImportOutcome>) => ({ key: "k", name: "Mutual funds", isNew: false, imported: 0, waiting: 0, state: "imported" as const satisfies AccountOutcome["state"] | ImportOutcome["state"], ...fields });
+const outcome = (fields: Partial<ImportOutcome>) => ({ key: "k", name: "Mutual funds", isNew: false, imported: 0, waiting: 0, state: "imported" as const satisfies ImportOutcome["state"], ...fields });
 
 test("the import result counts transactions, each account's, the funds added and the bank entries linked", () => {
   const link = (id: string) => ({ transaction: {}, bankRow: { id }, facts: {}, changes: [], warnings: [] });
@@ -1427,14 +1439,14 @@ test("the import result says per account what wasn't imported, each with Try aga
     total: 47,
     outcomes: [
       outcome({ key: "a", imported: 6 }),
-      outcome({ key: "b", name: "Mutual funds (B. Investor)", isNew: true, who: "B. Investor's", waiting: 41, state: "not-created" as const satisfies AccountOutcome["state"] | ImportOutcome["state"] }),
+      outcome({ key: "b", name: "Mutual funds (B. Investor)", isNew: true, who: "B. Investor's", waiting: 41, state: "not-created" as const satisfies ImportOutcome["state"] }),
     ],
   });
   assert.equal(partial.trim(), "6 of 47 transactions imported ✓ 6 transactions imported into Mutual funds " +
     "✗ Mutual funds (B. Investor) couldn't be created, so B. Investor's 41 transactions weren't imported. Try again : Mutual funds (B. Investor)");
-  const failed = importResult({ total: 1, outcomes: [outcome({ waiting: 1, state: "failed" as const satisfies AccountOutcome["state"] | ImportOutcome["state"] })] });
+  const failed = importResult({ total: 1, outcomes: [outcome({ waiting: 1, state: "failed" as const satisfies ImportOutcome["state"] })] });
   assert.equal(failed.trim(), "No transactions were imported ✗ 1 transaction for Mutual funds wasn't imported. Try again : Mutual funds");
-  const some = importResult({ total: 5, outcomes: [outcome({ imported: 3, waiting: 2, state: "failed" as const satisfies AccountOutcome["state"] | ImportOutcome["state"] })] });
+  const some = importResult({ total: 5, outcomes: [outcome({ imported: 3, waiting: 2, state: "failed" as const satisfies ImportOutcome["state"] })] });
   assert.match(some, /^ 3 of 5 transactions imported ✗ 2 of 5 transactions for Mutual funds weren't imported\. Try again /);
   const rejected = importResult({ total: 1, outcomes: [outcome({})] });
   assert.match(rejected, / ✗ None of the transactions for Mutual funds were imported; the rows below say why\. $/);
@@ -1662,7 +1674,7 @@ test("the import result names each bank entry the add-on changed, and says how f
 });
 
 /** The detailed Review screen as first shown, before any search answers. */
-const detailedReview = (statement: CasData, extra: Record<string, unknown> = {}) => ({
+const detailedReview = (statement: CasData, extra: Partial<ComponentProps<Components["DetailedImport"]>> = {}) => ({
   ctx: { api: {} } as AddonContext, statement, data: withoutClosed(withReadableNames(statement)), fileName: "made-up.pdf", accounts: [], allAccounts: [],
   accountChoices: {}, unavailable: {}, fundChoices: {},
   amfi: { status: "unknown", searches: 0, checking: false, outcome: "", check() {}, openSettings() {} },
@@ -1690,7 +1702,7 @@ test("the detailed Review screen's heading names the period, statement, investor
 });
 
 /** The Review screen as first shown, before any search answers. */
-const review = (statement: Statement, extra: Record<string, unknown> = {}) => ({
+const review = (statement: Statement, extra: Partial<ComponentProps<Components["HoldingsImport"]>> = {}) => ({
   ctx: { api: {} } as AddonContext, statement, holdings: components.readHoldings(statement), fileName: "made-up.pdf", accounts: [], allAccounts: [],
   accountChoices: {}, unavailable: {}, fundChoices: {},
   amfi: { status: "unknown", searches: 0, checking: false, outcome: "", check() {}, openSettings() {} },
@@ -1896,12 +1908,12 @@ test("a saved listing set to Auto is priced from Wealthfolio's default source an
   assert.equal(listing.displaySymbol, undefined);
   assert.match(label(listing), / Yahoo Finance · 0P0000ZZZZ\.BO /);
   const search = { ...idle, auto: { status: "done" as const satisfies Search["status"], results: [fund], amfi: false, addsAsset: false } };
-  const card = (search: ItemSearch, action: string) => text("QuestionCard", { item, label: item.name, search, searches, base: "q", amfiOn: true, headingId: "h", action, onAnswer() {} });
+  const card = (search: ItemSearch, action: QuestionAction) => text("QuestionCard", { item, label: item.name, search, searches, base: "q", amfiOn: true, headingId: "h", action, onAnswer() {} });
   assert.match(card(search, "import"), / Found by the ISIN printed for it\. /);
   // AMFI's new listing beside it adds another asset when the Review screen imports or saves (#374).
   const scheme = toFund({ symbol: "123456", providerId: "AMFI", providerSymbol: "123456", currency: "INR", quoteType: "MUTUALFUND", longName: "Fictiva Liquid Dir Gr" } as unknown as SymbolSearchResult); // The fake omits unused result fields.
   const beside = { ...idle, auto: { status: "done" as const satisfies Search["status"], results: [fund, scheme], amfi: true, addsAsset: true } };
-  const addsAnother = (action: string) => `Wealthfolio already has this fund, and using AMFI's new listing adds another asset for it when you ${action}. `;
+  const addsAnother = (action: QuestionAction) => `Wealthfolio already has this fund, and using AMFI's new listing adds another asset for it when you ${action}. `;
   assert.ok(card(beside, "import").includes(addsAnother("import")));
   assert.ok(card(beside, "save").includes(addsAnother("save")));
   const savedScheme = { ...scheme, assetId: "amfi-asset", providerSymbol: undefined, instrumentType: "EQUITY" };
@@ -1924,9 +1936,9 @@ test("results beside AMFI's new listing say which one reuses a saved asset and w
   assert.match(label(switched, true), /^ Fictiva Liquid Dir Gr Direct Growth AMFI · 0P0001ZLQ6\.BO Saved in Wealthfolio: using it reuses this asset Plan and option match your statement $/);
   assert.match(label(scheme, false), /^ Fictiva Liquid Dir Gr Direct Growth AMFI · 123456 New listing: using it adds an asset Plan and option match your statement $/);
   for (const fund of [switched, scheme]) assert.doesNotMatch(label(fund), /Saved in Wealthfolio|New listing/);
-  const card = (auto: AutoSearch, action: string) => text("QuestionCard", { item, label: item.name, search: { ...idle, auto }, searches, base: "q", amfiOn: true, headingId: "h", action, onAnswer() {} });
+  const card = (auto: AutoSearch, action: QuestionAction) => text("QuestionCard", { item, label: item.name, search: { ...idle, auto }, searches, base: "q", amfiOn: true, headingId: "h", action, onAnswer() {} });
   const beside = { status: "done" as const satisfies Search["status"], results: [switched, scheme], amfi: true, addsAsset: false, saved: [true, false] };
-  for (const action of ["import", "save"]) {
+  for (const action of ["import", "save"] as const) {
     const shown = card(beside, action);
     assert.ok(shown.includes(` Choose the saved asset to reuse it. Choosing AMFI's new listing adds an asset when you ${action}. `), shown);
     assert.match(shown, /0P0001ZLQ6\.BO Saved in Wealthfolio: using it reuses this asset .*123456 New listing: using it adds an asset /);
@@ -1946,11 +1958,11 @@ test("results beside AMFI's new listing say which one reuses a saved asset and w
 
 test("held and refused account results explain the next step without an ineffective retry", () => {
   const waiting = importResult({ total: 5, outcomes: [outcome({
-    imported: 4, waiting: 1, state: "failed" as const satisfies AccountOutcome["state"] | ImportOutcome["state"], retryable: false, waitingFor: "Other funds",
+    imported: 4, waiting: 1, state: "failed" as const satisfies ImportOutcome["state"], retryable: false, waitingFor: "Other funds",
   })] });
   assert.match(waiting, /1 of 5 transactions for Mutual funds weren't imported\. Try again for Other funds\./);
   assert.doesNotMatch(waiting, /Try again : Mutual funds/);
-  const refused = importResult({ total: 1, outcomes: [outcome({ waiting: 1, state: "failed" as const satisfies AccountOutcome["state"] | ImportOutcome["state"], retryable: false })] });
+  const refused = importResult({ total: 1, outcomes: [outcome({ waiting: 1, state: "failed" as const satisfies ImportOutcome["state"], retryable: false })] });
   assert.match(refused, /1 transaction for Mutual funds wasn't imported\. The rows below say why\./);
   assert.doesNotMatch(refused, /Try again : Mutual funds/);
 });

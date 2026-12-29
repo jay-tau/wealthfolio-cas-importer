@@ -942,7 +942,7 @@ async function march() {
   await accounts.save(store, await accounts.plan(store, "2025-03-31", [folio(1, shareOf("S", "150")), folio(2, shareOf("T", "10"))], () => "A"));
   return { store, accounts };
 }
-const rowOf = (plan: AccountPlan, isin: string) => plan.positions.find((p) => p.ref === refOf(isin))!;
+const rowOf = (plan: AccountPlan, isin: string) => plan.positions.find((p) => p.ref === refOf(isin));
 /** A moved-source question: the sources it asks about, where they go now, and its notes. */
 const movedOf = (row: PlannedPosition) => [row.ask?.kind, row.removable?.map((s) => s.label), (row.ask as Extract<PlannedPosition["ask"], { kind: "moved" }> | undefined)?.moved?.map((m) => [m.source.label, m.account]), row.notes];
 
@@ -954,12 +954,12 @@ test("a holding that an earlier import of a folio now going to another account a
     const [a, b] = await accounts.plan(store, "2025-04-30", april, folio2ToB);
     assert.deepEqual([a.accountId, b.accountId], ["A", "B"]);
     assert.deepEqual(a.reassigned.map((r) => [r.source.id, r.to, [...r.remembered.keys()]]), [[folio(2).id, "B", [refOf("T")]]]);
-    const t = rowOf(a, "T");
+    const t = rowOf(a, "T")!;
     assert.deepEqual([t.lines.length, ...movedOf(t)], [0, "moved", ["Made-up Fund, folio 2"], [["Made-up Fund, folio 2", "B"]], []]);
     assert.deepEqual([undecided(t, choosing()()), undecided(t, keepingUnits("T", false)(a))], [true, false]);
     // The statement's rows stay as they are: folio 1's S in A, and folio 2's T in B.
-    assert.deepEqual([rowOf(a, "S").include, rowOf(a, "S").notes], [true, []]);
-    assert.deepEqual([rowOf(b, "T").include, rowOf(b, "T").notes], [true, ["A also holds it."]]);
+    assert.deepEqual([rowOf(a, "S")!.include, rowOf(a, "S")!.notes], [true, []]);
+    assert.deepEqual([rowOf(b, "T")!.include, rowOf(b, "T")!.notes], [true, ["A also holds it."]]);
     // Removed: A keeps only S, B gets T, and folio 2's record in A no longer lists T.
     await accounts.save(store, [a, b], keepingUnits("T", false));
     assert.deepEqual([accounts.held("A"), accounts.held("B")], [[["S", "150"]], [["T", "10"]]]);
@@ -969,7 +969,7 @@ test("a holding that an earlier import of a folio now going to another account a
     // In May, folio 2 no longer holds T: A has nothing to ask about it, and B asks whether it's still held.
     const [nextA, nextB] = await accounts.plan(store, "2025-05-31", may, folio2ToB);
     assert.equal(rowOf(nextA, "T"), undefined);
-    assert.deepEqual([rowOf(nextB, "T").include, rowOf(nextB, "T").notes, askOf(nextB, "T")], [true, [], ["missing", ["Made-up Fund, folio 2"]]]);
+    assert.deepEqual([rowOf(nextB, "T")!.include, rowOf(nextB, "T")!.notes, askOf(nextB, "T")], [true, [], ["missing", ["Made-up Fund, folio 2"]]]);
   }
   {
     // Kept: A keeps its units, and folio 2's record in A stays as it was.
@@ -980,7 +980,7 @@ test("a holding that an earlier import of a folio now going to another account a
     assert.deepEqual(await readRefs(store, folio(2), "A", "2025-04-30"), entries(held("T")));
     // So May asks again, and says folio 2 no longer lists it.
     const [nextA] = await accounts.plan(store, "2025-05-31", may, folio2ToB);
-    const t = rowOf(nextA, "T");
+    const t = rowOf(nextA, "T")!;
     assert.deepEqual(movedOf(t), ["moved", ["Made-up Fund, folio 2"], [["Made-up Fund, folio 2", "B"]], []]);
   }
 });
@@ -991,8 +991,8 @@ test("a statement row a staying folio shares with a moved one takes the staying 
   await accounts.save(store, await accounts.plan(store, "2025-03-31", [folio(1, shareOf("S", "100")), folio(2, shareOf("S", "50"))], () => "A"));
   assert.deepEqual(accounts.held("A"), [["S", "150"]]);
   const [a, b] = await accounts.plan(store, "2025-04-30", [folio(1, shareOf("S", "100")), folio(2, shareOf("S", "50"))], folio2ToB);
-  assert.deepEqual([rowOf(a, "S").units, rowOf(a, "S").include, rowOf(a, "S").notes], ["100", true, []]);
-  assert.deepEqual([rowOf(b, "S").units, rowOf(b, "S").include, rowOf(b, "S").notes], ["50", true, ["A also holds it."]]);
+  assert.deepEqual([rowOf(a, "S")!.units, rowOf(a, "S")!.include, rowOf(a, "S")!.notes], ["100", true, []]);
+  assert.deepEqual([rowOf(b, "S")!.units, rowOf(b, "S")!.include, rowOf(b, "S")!.notes], ["50", true, ["A also holds it."]]);
   await accounts.save(store, [a, b]);
   assert.deepEqual([accounts.held("A"), accounts.held("B")], [[["S", "100"]], [["S", "50"]]]);
   assert.deepEqual(await readRefs(store, folio(2), "A", "2025-04-30"), new Map());
@@ -1002,7 +1002,7 @@ test("a statement row a staying folio shares with a moved one takes the staying 
   const again = holdingsAccounts();
   await again.save(fresh, await again.plan(fresh, "2025-03-31", [folio(1, shareOf("S", "100")), folio(2, shareOf("S", "50"))], () => "A"));
   const plans = await again.plan(fresh, "2025-04-30", [folio(1, shareOf("S", "100")), folio(2, shareOf("S", "50"))], folio2ToB);
-  await again.save(fresh, plans, (plan) => ({ flipped: new Set(plan.accountId === "A" ? [rowOf(plan, "S").key] : []), costs: new Map() }));
+  await again.save(fresh, plans, (plan) => ({ flipped: new Set(plan.accountId === "A" ? [rowOf(plan, "S")!.key] : []), costs: new Map() }));
   assert.deepEqual(again.held("A"), [["S", "150"]]);
   assert.deepEqual(await readRefs(fresh, folio(2), "A", "2025-04-30"), entries(held("S")));
 });
@@ -1015,10 +1015,10 @@ test("a moved folio's record follows its renamed asset by the asset ID it record
     { assetId: "other-T", symbol: "T", ref: refOf("T"), name: "Another T", units: "3", cost: null, currency: "INR" }];
   const [planA, planB] = await accounts.plan(store, "2025-04-30", [folio(1, shareOf("S", "150")), folio(2, shareOf("T", "10"))], folio2ToB);
   assert.deepEqual(planA.reassigned.map((r) => [...r.remembered.keys()]), [[refOf("T2")]]);
-  const renamed = rowOf(planA, "T2");
+  const renamed = rowOf(planA, "T2")!;
   assert.deepEqual([renamed.existing!.assetId, ...movedOf(renamed)], ["asset-T", "moved", ["Made-up Fund, folio 2"], [["Made-up Fund, folio 2", "B"]], []]);
   // The asset that now has T's symbol is no import's.
-  assert.deepEqual([rowOf(planA, "T").removable, rowOf(planA, "T").include, rowOf(planA, "T").notes], [undefined, true, []]);
+  assert.deepEqual([rowOf(planA, "T")!.removable, rowOf(planA, "T")!.include, rowOf(planA, "T")!.notes], [undefined, true, []]);
   await accounts.save(store, [planA, planB], keepingUnits("T2", false));
   assert.deepEqual(accounts.held("A"), [["T", "3"], ["S", "150"]]);
   assert.deepEqual(await readRefs(store, folio(2), "A", "2025-04-30"), new Map());
@@ -1038,11 +1038,11 @@ test("a folio moved back takes its units in its old account from the statement, 
     // June: folio 2 goes back to A, and folio 3 to B.
     const june = [folio(1, shareOf("S", "150")), folio(2, shareOf("T", "10")), folio(3, shareOf("U", "5"))];
     const [a, b] = await accounts.plan(store, "2025-06-30", june, (s) => (s.id === folio(3).id ? "B" : "A"));
-    const t = rowOf(a, "T");
+    const t = rowOf(a, "T")!;
     // Folio 2 is A's again: its line replaces A's units, or is new there.
     assert.deepEqual([t.lines.length, t.include, t.removable, t.existing?.units, t.notes], [1, true, undefined, keep ? "10" : undefined, ["B also holds it."]]);
     assert.deepEqual(a.reassigned.map((r) => r.source.id), [folio(3).id]);
-    const inB = rowOf(b, "T");
+    const inB = rowOf(b, "T")!;
     assert.deepEqual(movedOf(inB), ["moved", ["Made-up Fund, folio 2"], [["Made-up Fund, folio 2", "A"]], []]);
     await accounts.save(store, [a, b], keepingUnits("T", false));
     assert.deepEqual([accounts.held("A"), accounts.held("B")], [[["S", "150"], ["T", "10"]], [["U", "5"]]]);

@@ -1246,7 +1246,7 @@ describe("transmission", () => {
     // Releases up to 3.4.1 saved the row as a purchase, with the add-on's metadata. This statement
     // leaves the amount blank, so the row's old ID differs and its figures build no purchase.
     const legacy = importRows(planMoves(statement(scheme("A", [{ ...received, type: "PURCHASE" as const satisfies TransactionType }]))).planned, () => false);
-    const saved = (change = {}) => legacy.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } }, ...change }));
+    const saved = (change: Partial<Stored> = {}) => legacy.map((r) => ({ ...storedWithId(r), metadata: { addons: { "cas-importer": r.metadata } }, ...change }));
     const blank = statement(scheme("A", [{ ...received, amount: null }]));
     const [held] = planMoves(blank, saved()).planned;
     assert.equal(held.status, "invalid");
@@ -1255,7 +1255,7 @@ describe("transmission", () => {
     assert.deepEqual(importRows([held], () => true), []);
     // Without that metadata, from another folio's row or one that doesn't name transmission, or on another day, it's another purchase.
     const other = (metadata: Record<string, unknown>) => ({ metadata: { addons: { "cas-importer": { ...legacy[0].metadata, ...metadata } } } });
-    for (const change of [{ metadata: null }, other({ folio: "F2" }), other({ description: "Purchase" }), { date: "2024-02-11T00:00:00+00:00" as ApiDate }]) {
+    for (const change of [{ metadata: null as unknown as Stored["metadata"] }, other({ folio: "F2" }), other({ description: "Purchase" }), { date: "2024-02-11T00:00:00+00:00" as ApiDate }]) {
       assert.deepEqual(statuses(planMoves(blank, saved(change)).planned), ["new"], JSON.stringify(change));
     }
   });
@@ -1551,7 +1551,7 @@ describe("segregated portfolios", () => {
 
 describe("bonus allotments", () => {
   // casparser 1.5.0's BONUS rows, beside a purchase of another fund.
-  const bonus = (units: string, extra = {}) => tx("2024-01-10", "BONUS", null, units, null, { description: "Bonus", ...extra });
+  const bonus = (units: string, extra: Partial<CasTransaction> = {}) => tx("2024-01-10", "BONUS", null, units, null, { description: "Bonus", ...extra });
   const allotted = (...rows: (string | CasTransaction)[]) => statement(
     scheme("M", [tx("2023-05-08", "PURCHASE", "1000.00", "100.000", "10.0000")]),
     scheme("B", rows.map((row) => (typeof row === "string" ? bonus(row) : row))),
@@ -1785,7 +1785,7 @@ describe("bank account", () => {
     ]);
   });
 
-  // These entries intentionally omit unused API fields, as the older Wealthfolio response did.
+  // These entries omit API fields the tests don't use.
   const bankRow = (activityType: ActivityType, amount: string, date: string, extra: Partial<Omit<ActivityDetails, "date">> & { date?: string } = {}): ActivityDetails => ({
     id: `bank-${++id}`, accountId: BANK, activityType, subtype: null, status: "POSTED" as const satisfies ActivityStatus, date: `${date}T00:00:00+00:00` as ApiDate,
     quantity: null, unitPrice: null, amount, fee: null, currency: "INR", needsReview: false, comment: "ACH D- FUND HOUSE",
@@ -1860,7 +1860,7 @@ describe("bank account", () => {
       assert.deepEqual(offered(toronto, "America/Toronto"), ["2023-04-17"]);
       // A bank statement's import keeps the day its row gave, its UTC day, at UTC midnight: 3 Apr,
       // not 2 Apr in Toronto, and 18 Apr is 8 days after.
-      const imported = (date: string, extra = {}) => bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { date: date as ApiDate, sourceSystem: "CSV", isUserModified: false, ...extra });
+      const imported = (date: string, extra: Partial<Omit<Stored, "date">> & { date?: ApiDate } = {}) => bankRow("WITHDRAWAL", "5000.00", "2023-04-10", { date: date as ApiDate, sourceSystem: "CSV", isUserModified: false, ...extra });
       assert.deepEqual(offered([imported("2023-04-03T00:00:00+00:00"), imported("2023-04-18T00:00:00+00:00")], "America/Toronto"), ["2023-04-03"]);
       // Edited in the form, it may be on either: one whose date wasn't changed keeps 3 Apr, and one
       // moved to 17 Apr at 20:00 in Toronto, stored on 18 Apr in UTC, is on 17 Apr.
