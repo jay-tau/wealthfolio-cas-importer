@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { argon2Sync, randomBytes } from "node:crypto";
 import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { chromium } from "playwright-core";
+import { chromium, type Browser } from "playwright-core";
+import type { Account, ActivityDetails, ActivitySearchResponse, ActivityType } from "@wealthfolio/addon-sdk";
+import type { CasData, TransactionType } from "../../src/cas/types.ts";
 
 const release = resolve(process.argv[2] ?? "");
 const homes = process.argv.slice(3);
@@ -14,23 +16,23 @@ for (const home of homes) {
   await assert.rejects(lstat(home), { code: "ENOENT" }, "The host home directory must be hidden from Wealthfolio");
 }
 await assert.rejects(lstat("/checkout/.git"), { code: "ENOENT" }, "Checkout Git metadata must be hidden from Wealthfolio");
-assert.ok(Object.values(networkInterfaces()).flat().every(({ internal }) => internal),
+assert.ok(Object.values(networkInterfaces()).flat().every((address) => address!.internal),
   "Run pnpm test:wealthfolio to isolate Wealthfolio from the network");
 
 const baseURL = "http://127.0.0.1:8088";
 const accountName = "CAS test funds";
 const fixture = "tests/fixtures/made-up-cas";
-const pkg = JSON.parse(await readFile("package.json", "utf8"));
-const funds = [
+const pkg: { name: string; version: string } = JSON.parse(await readFile("package.json", "utf8"));
+const funds: [symbol: string, name: string, isin: string | null][] = [
   ["CASFX", "Fictiva Flexi Cap Fund", "INFZ90K01FC8"],
   ["CASLQ", "Fictiva Liquid Fund", "INFZ90K01LQ6"],
   ["CASBA", "Fictiva Balanced Advantage Fund", "INFZ90K01BA1"],
   ["CASCB", "Testbridge Corporate Bond Fund", "INFZ91T01CB6"],
   ["CASON", "Testbridge Overnight Fund", null],
 ];
-const statement = JSON.parse(await readFile(`${fixture}.json`, "utf8"));
+const statement: CasData = JSON.parse(await readFile(`${fixture}.json`, "utf8"));
 // Keep the fixture's expected amounts independent of the importer's mapping.
-const expectedTransactions = [
+const expectedTransactions: [date: string, symbol: string, type: keyof typeof activityTypes, amount: number][] = [
   ["2023-05-05", "CASLQ", "PURCHASE", 25001.1470564],
   ["2024-06-20", "CASLQ", "SWITCH_IN", 9162.4928488],
   ["2024-11-18", "CASLQ", "REDEMPTION", 14310.9535],
@@ -51,13 +53,13 @@ const activityTypes = {
   REDEMPTION: ["SELL", "WITHDRAWAL"],
   DIVIDEND_REINVEST: ["DIVIDEND"],
   DIVIDEND_PAYOUT: ["DIVIDEND", "WITHDRAWAL"],
-};
+} satisfies Partial<Record<TransactionType, [activity: ActivityType, cash?: ActivityType]>>;
 const schemes = statement.folios.flatMap((folio) => folio.schemes);
 const expectedActivities = expectedTransactions.flatMap(([date, symbol, type, amount]) => {
   const [activityType, cashType] = activityTypes[type];
   const fund = [date, type, activityType, symbol, "INR", amount];
   if (type !== "DIVIDEND_PAYOUT") {
-    const [, , isin] = funds.find(([code]) => code === symbol);
+    const [, , isin] = funds.find(([code]) => code === symbol)!;
     const row = schemes.find((scheme) => scheme.isin === isin)?.transactions.find((row) => row.date === date && row.type === type);
     assert.ok(row?.units != null && row.nav != null, `Expected fixture units and NAV for ${symbol} on ${date}`);
     fund.push(activityType === "SELL" ? Math.abs(Number(row.units)) : Number(row.units), Number(row.nav));
@@ -70,12 +72,18 @@ const salt = randomBytes(16);
 const hash = argon2Sync("argon2id", {
   message: Buffer.from(password), nonce: salt, memory: 19456, passes: 2, parallelism: 1, tagLength: 32,
 });
-const base64 = (bytes) => bytes.toString("base64").replace(/=+$/, "");
+const base64 = (bytes: Buffer) => bytes.toString("base64").replace(/=+$/, "");
 const profile = await mkdtemp("/var/tmp/wealthfolio-cas-");
 const profileEnv = { HOME: profile, XDG_DATA_HOME: profile, XDG_CONFIG_HOME: profile, XDG_CACHE_HOME: profile, TMPDIR: profile };
-let server, stopped, browser;
+let server: ChildProcessWithoutNullStreams | undefined, stopped: Promise<number | null> | undefined, browser: Browser | undefined;
 let serverLog = "";
-const browserErrors = [];
+const browserErrors: string[] = [];
+
+type SearchActivity = Omit<ActivityDetails, "metadata" | "date"> & {
+  date: string;
+  metadata?: { addons?: { "cas-importer"?: { casparserType?: TransactionType } } };
+};
+type ActivitySearch = Omit<ActivitySearchResponse, "data"> & { data: SearchActivity[] };
 
 try {
   await writeFile(join(profile, "instruments.json"), JSON.stringify({
@@ -98,7 +106,7 @@ try {
     NO_COLOR: "1",
     RUST_LOG: "info",
   } });
-  stopped = new Promise((done) => server.once("close", done));
+  stopped = new Promise((done) => server!.once("close", done));
   server.on("error", (error) => { serverLog += `${error}\n`; });
   for (const output of [server.stdout, server.stderr]) {
     output.setEncoding("utf8").on("data", (chunk) => { serverLog = (serverLog + chunk).slice(-12_000); });
@@ -113,19 +121,19 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
   page.on("pageerror", (error) => browserErrors.push(error.message));
-  const api = async (path, method, data) => {
+  const api = async <T = unknown>(path: string, method: "POST" | "PUT", data: Record<string, unknown>): Promise<T> => {
     const response = await context.request.fetch(`/api/v1/${path}`, { method, data, timeout: 15_000 });
     if (!response.ok()) throw new Error(`${path}: HTTP ${response.status()} ${await response.text()}`);
     return response.json();
   };
   await api("auth/login", "POST", { password });
   await api("settings", "PUT", { onboardingCompleted: true, baseCurrency: "INR", timezone: "UTC" });
-  const account = await api("accounts", "POST", {
+  const account = await api<Account>("accounts", "POST", {
     name: accountName, accountType: "INVESTMENT", currency: "INR", trackingMode: "TRANSACTIONS",
     isActive: true, isDefault: false,
   });
   const activities = async () => {
-    const { data, meta } = await api("activities/search", "POST", {
+    const { data, meta } = await api<ActivitySearch>("activities/search", "POST", {
       page: 0, pageSize: 100, accountIdFilter: account.id,
     });
     assert.equal(data.length, meta.totalRowCount, "The search returned all the account's activities");
@@ -152,7 +160,7 @@ try {
   };
   console.log("Installed the CAS Importer ZIP through Wealthfolio");
 
-  const checks = [];
+  const checks: number[] = [];
   page.on("response", (response) => {
     if (new URL(response.url()).pathname === "/api/v1/activities/import/check") checks.push(response.status());
   });
@@ -173,7 +181,7 @@ try {
   await frame.getByText(`13 transactions imported into ${accountName}`, { exact: true }).waitFor();
   const stored = await activities();
   const importedActivities = stored.map(({ date, sourceRecordId, metadata, activityType, assetSymbol, currency, amount, quantity, unitPrice }) => {
-    assert.match(sourceRecordId, /^addon:cas-importer:/);
+    assert.match(sourceRecordId!, /^addon:cas-importer:/);
     const type = metadata?.addons?.["cas-importer"]?.casparserType;
     const row = [date.slice(0, 10), type, activityType, assetSymbol, currency, Number(amount)];
     if (activityType === "BUY" || activityType === "SELL" || (activityType === "DIVIDEND" && type === "DIVIDEND_REINVEST")) {
@@ -210,9 +218,9 @@ try {
   } finally {
     const running = () => server?.pid && server.exitCode === null && server.signalCode === null;
     if (running()) {
-      server.kill("SIGTERM");
+      server!.kill("SIGTERM");
       await Promise.race([stopped, setTimeout(5_000, undefined, { ref: false })]);
-      if (running()) server.kill("SIGKILL");
+      if (running()) server!.kill("SIGKILL");
     }
     await stopped;
     await rm(profile, { recursive: true, force: true });

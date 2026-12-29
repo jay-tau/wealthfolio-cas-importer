@@ -1229,7 +1229,7 @@ by side. The required checks `browser (chromium)` and `browser (firefox)` pass o
 groups for their browser succeed. `browser (webkit)` runs both groups in one job, and
 `browser (sequences-fuzz)` runs the two extra Chromium checks.
 
-First, `tests/browser/import-sequences.mjs` checks detailed and holdings imports of the same made-up
+First, `tests/browser/import-sequences.ts` checks detailed and holdings imports of the same made-up
 fund in orders that [Hegel](https://hegel.dev/)'s stateful testing picks, and the fake host after
 each import. Its statements,
 `tests/fixtures/made-up-sequence-*.json`, are parsed statements without a PDF, so these imports don't
@@ -1252,7 +1252,7 @@ SEQUENCE_STEPS=10 SEQUENCE_REPLAY='paste the quoted text here' pnpm test:browser
 A failing fixed sequence prints the actions it attempted. Local runs keep confirmed generated failures
 in `.hegel/` and try them first next time.
 
-Then `tests/browser/parser-fuzz.mjs` gives the add-on's parser damaged copies of two made-up
+Then `tests/browser/parser-fuzz.ts` gives the add-on's parser damaged copies of two made-up
 statements, cut short or with bytes changed. Each must read as a statement or end in a read error.
 `pnpm test:browser fuzz` runs this check alone, in Chromium; `pnpm test:browser sequences fuzz` runs
 both checks as CI does.

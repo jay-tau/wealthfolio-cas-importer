@@ -1,6 +1,6 @@
 /* Close enough to Wealthfolio's add-on CSS to check layout: Tailwind's classes that the add-on and
    @wealthfolio/ui use, with Tailwind's default theme, and Wealthfolio's rules for narrow windows.
-   sandbox.mjs builds it and loads it only for the checks that need it. */
+   sandbox.ts builds it and loads it only for the checks that need it. */
 @import "tailwindcss" source(none);
 @source "../../src";
 @source "../../node_modules/@wealthfolio/ui/dist/index.js";

@@ -16,7 +16,7 @@ It needs Python 3 with venv and pip; Ruff's version and wheel hashes are in `lin
 WebKit's CI job scans the file form, both Review screens with questions open, and both results
 with axe-core. It runs in the add-on's CSP frame, without changing that policy; the package is
 development-only. The scan fails on serious and critical findings, except exact Wealthfolio UI
-elements listed with their reason in `tests/browser/accessibility.mjs` (none currently). It checks
+elements listed with their reason in `tests/browser/accessibility.ts` (none currently). It checks
 Classic's real colours in light and dark before including contrast; if either is missing, it reports
 that contrast was skipped. Run just this check with `pnpm exec playwright-core install webkit` and
 `pnpm test:browser webkit:a11y`.
@@ -203,7 +203,7 @@ the optional `threshold` input set to `100`; use a normal run for the configured
 
 ## Parser fuzz check
 
-`tests/browser/parser-fuzz.mjs` gives the add-on's parser damaged copies of two made-up statements:
+`tests/browser/parser-fuzz.ts` gives the add-on's parser damaged copies of two made-up statements:
 `tests/fixtures/made-up-cas.pdf`, read with its password `ABCDE1234F`, and
 `tests/fixtures/made-up-cas-no-password.pdf`, read with an empty password. A plain
 `pnpm test:browser` runs it after the import sequences in Chromium; CI runs both separately from
