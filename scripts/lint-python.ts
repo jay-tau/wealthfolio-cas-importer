@@ -1,17 +1,23 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const requirements = readFileSync("lint-requirements.txt");
 const hash = createHash("sha256").update(requirements).digest("hex").slice(0, 12);
 const cache = join("node_modules", ".cache");
 const legacy = join(cache, `ruff-${hash}`);
-const venv = `${legacy}-ready`;
 const windows = process.platform === "win32";
 const bin = windows ? "Scripts" : "bin";
 const executable = windows ? "ruff.exe" : "ruff";
-const ready = "installed";
+
+function removeTemp(path: string) {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    // A later run can retry cleanup.
+  }
+}
 
 function run(command: string, args: string[]) {
   const result = spawnSync(command, args, { stdio: "inherit" });
@@ -19,38 +25,48 @@ function run(command: string, args: string[]) {
   return result.status ?? 1;
 }
 
-function install() {
-  mkdirSync(cache, { recursive: true });
+function install(ruff: string) {
   const temp = mkdtempSync(`${legacy}-tmp-`);
   try {
     const created = run(windows ? "python" : "python3", ["-m", "venv", temp]);
     if (created !== 0) return created;
     const python = join(temp, bin, windows ? "python.exe" : "python");
     const installed = run(python, ["-m", "pip", "--disable-pip-version-check", "install", "--index-url", "https://pypi.org/simple",
-      "--timeout", "10", "--retries", "1", "--only-binary=:all:", "--require-hashes", "-r", "lint-requirements.txt"]);
+      "--timeout", "10", "--retries", "1", "--only-binary=:all:", "--require-hashes", "--ignore-installed",
+      "-r", "lint-requirements.txt"]);
     if (installed !== 0) return installed;
-    writeFileSync(join(temp, ready), "");
+    const staged = join(temp, bin, executable);
+    if (!existsSync(staged)) throw new Error("pip completed without installing the Ruff executable");
+    mkdirSync(dirname(ruff), { recursive: true });
     try {
-      // Only Ruff's native executable runs after the move.
-      renameSync(temp, venv);
+      // Publishing only the native executable repairs a missing file without removing a peer's install.
+      renameSync(staged, ruff);
     } catch (error) {
-      if (!existsSync(join(venv, ready))) throw error;
+      if (!existsSync(ruff)) throw error;
     }
     return 0;
   } finally {
-    rmSync(temp, { recursive: true, force: true });
+    removeTemp(temp);
   }
 }
 
-let ruff = join(venv, bin, executable);
-if (!existsSync(join(venv, ready))) {
+mkdirSync(cache, { recursive: true });
+for (const name of readdirSync(cache)) {
+  if (!/^ruff-[a-f0-9]{12}-tmp-[A-Za-z0-9]{6}$/.test(name)) continue;
+  const path = join(cache, name);
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (entry?.isDirectory() && Date.now() - entry.mtimeMs > 3_600_000) removeTemp(path);
+}
+
+let ruff = join(`${legacy}-ready`, bin, executable);
+if (!existsSync(ruff)) {
   const oldRuff = join(legacy, bin, executable);
   const version = /^ruff==(\S+)/m.exec(requirements.toString("utf8"))?.[1];
   const old = version && existsSync(oldRuff) ? spawnSync(oldRuff, ["--version"], { encoding: "utf8" }) : undefined;
   if (old?.status === 0 && old.stdout.trim() === `ruff ${version}`) {
     ruff = oldRuff;
   } else {
-    const status = install();
+    const status = install(ruff);
     if (status !== 0) process.exit(status);
   }
 }
