@@ -59,8 +59,9 @@ interface HostAsset {
 
 type WorkerFault = "" | "no-ready" | "no-reply" | "stop" | "fatal";
 
-type HostActivity = Omit<ActivityDetails, "createdAt" | "updatedAt" | "accountName" | "accountCurrency" | "needsReview" | "metadata" | "comment">
+type HostActivity = Omit<ActivityDetails, "createdAt" | "updatedAt" | "accountName" | "accountCurrency" | "needsReview" | "metadata" | "comment" | "date">
   & Pick<ActivityImport, "charges" | "isExternal" | "sourceGroupId" | "symbol"> & {
+    date: string;
     needsReview?: boolean;
     comment?: string | null;
     metadata?: Record<string, unknown> & {

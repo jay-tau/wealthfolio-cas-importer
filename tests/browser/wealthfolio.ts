@@ -79,7 +79,8 @@ let server: ChildProcessWithoutNullStreams | undefined, stopped: Promise<number 
 let serverLog = "";
 const browserErrors: string[] = [];
 
-type SearchActivity = Omit<ActivityDetails, "metadata"> & {
+type SearchActivity = Omit<ActivityDetails, "metadata" | "date"> & {
+  date: string;
   metadata?: { addons?: { "cas-importer"?: { casparserType?: TransactionType } } };
 };
 type ActivitySearch = Omit<ActivitySearchResponse, "data"> & { data: SearchActivity[] };
