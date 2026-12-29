@@ -7,7 +7,7 @@ import { before, test } from "node:test";
 import { abs, cmp, dec, mul, sub } from "../src/cas/decimal.ts";
 import { readHoldings } from "../src/cas/holdings.ts";
 import { readWarning } from "../src/lib/parse-warnings.ts";
-import { loadRuntime } from "./runtime.mjs";
+import { loadRuntime } from "./runtime.ts";
 
 const PASSWORD = "ABCDE1234F";
 let parse;

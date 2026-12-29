@@ -1,4 +1,4 @@
-// Runs in scripts/check-private.mjs's sandbox in place of its worker, and reports what it can reach:
+// Runs in scripts/check-private.ts's sandbox in place of its worker, and reports what it can reach:
 // the host's TCP listeners and Unix sockets named in the job, the paths it names, the mounted
 // files, and the process's environment, limits and namespaces. Writes one line of JSON.
 import { appendFileSync, existsSync, readFileSync, readlinkSync, readdirSync } from "node:fs";

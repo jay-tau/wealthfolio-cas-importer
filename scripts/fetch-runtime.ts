@@ -8,17 +8,21 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import type { Lockfile } from "pyodide";
 
 const OUT = "assets/runtime";
 const CACHE = ".cache/runtime";
 // Wealthfolio rejects add-on files over 5 MiB; Pyodide's wasm is bigger, so it ships in parts.
 const MAX_PART = 4 * 1024 * 1024;
 
-const pins = JSON.parse(await readFile("runtime.json", "utf8"));
+type Wheel = { filename: string; url: string; digests: { sha256: string } };
+type Requirements = { name: string; version: string; hashes: string[] };
+
+const pins: { pyodidePackages: string[] } = JSON.parse(await readFile("runtime.json", "utf8"));
 const requirements = parseRequirements(await readFile("runtime-requirements.txt", "utf8"));
 const pyodideDir = dirname(createRequire(import.meta.url).resolve("pyodide/package.json"));
-const { version: pyodideVersion } = JSON.parse(await readFile(join(pyodideDir, "package.json"), "utf8"));
-const lock = JSON.parse(await readFile(join(pyodideDir, "pyodide-lock.json"), "utf8"));
+const { version: pyodideVersion }: { version: string } = JSON.parse(await readFile(join(pyodideDir, "package.json"), "utf8"));
+const lock: Lockfile = JSON.parse(await readFile(join(pyodideDir, "pyodide-lock.json"), "utf8"));
 const cdn = `https://cdn.jsdelivr.net/pyodide/v${pyodideVersion}/full/`;
 
 // Wheel tags Pyodide can load: pure Python, or built for its ABI.
@@ -34,9 +38,9 @@ for (let version = 0; version <= Number(minor); version++) {
   if (version >= 2) pythonAbis.add(`cp${major}${version}-abi3`);
 }
 
-const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
-function parseRequirements(text) {
+function parseRequirements(text: string): Requirements[] {
   return text
     // A checkout made before .gitattributes may still have CRLF line endings.
     .replace(/\\\r?\n/g, " ")
@@ -47,14 +51,14 @@ function parseRequirements(text) {
       const [spec, ...options] = line.split(/\s+/);
       const pin = spec.match(/^([A-Za-z0-9._-]+)==([A-Za-z0-9.+!-]+)$/);
       const hashes = options.map((option) => option.match(/^--hash=sha256:([0-9a-f]{64})$/)?.[1]);
-      if (!pin || !hashes.length || hashes.includes(undefined)) {
+      if (!pin || !hashes.length || !hashes.every((hash) => hash !== undefined)) {
         throw new Error(`runtime-requirements.txt: pin "${line}" as name==version with --hash=sha256: options`);
       }
       return { name: pin[1], version: pin[2], hashes };
     });
 }
 
-function wheelRank(file) {
+function wheelRank(file: string) {
   if (!file.endsWith(".whl")) return 0;
   const parts = file.slice(0, -".whl".length).split("-");
   if (parts.length < 5) return 0;
@@ -70,7 +74,7 @@ function wheelRank(file) {
   return rank;
 }
 
-async function download(file, url, expected) {
+async function download(file: string, url: string, expected: string) {
   const cached = join(CACHE, file);
   if (existsSync(cached)) {
     const bytes = await readFile(cached);
@@ -85,17 +89,18 @@ async function download(file, url, expected) {
   return bytes;
 }
 
-async function pypiWheel({ name, version, hashes }) {
+async function pypiWheel({ name, version, hashes }: Requirements) {
   // Cache the release metadata too, so offline builds make the same wheel choice.
   // Changed pins get fresh metadata, even if the version stays the same.
   const metadata = join(CACHE, `${name}-${version}-${sha256(hashes.join("\n"))}.json`);
-  let urls;
+  let urls: Wheel[];
   if (existsSync(metadata)) {
     urls = JSON.parse(await readFile(metadata, "utf8"));
   } else {
     const res = await fetch(`https://pypi.org/pypi/${name}/${version}/json`);
     if (!res.ok) throw new Error(`PyPI ${name} ${version}: HTTP ${res.status}`);
-    urls = (await res.json()).urls;
+    const release: { urls: Wheel[] } = await res.json();
+    urls = release.urls;
     await writeFile(metadata, JSON.stringify(urls));
   }
   // Prefer a wheel built for Pyodide over a pure-Python one.
@@ -121,7 +126,7 @@ for (const file of pyodideFiles) {
 }
 
 const wasm = await readFile(join(pyodideDir, "pyodide.asm.wasm"));
-const wasmParts = [];
+const wasmParts: string[] = [];
 for (let start = 0; start < wasm.length; start += MAX_PART) {
   const part = `pyodide.asm.wasm.${wasmParts.length}`;
   await writeFile(join(OUT, part), wasm.subarray(start, start + MAX_PART));

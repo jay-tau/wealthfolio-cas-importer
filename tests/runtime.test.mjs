@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { strFromU8, unzipSync, zipSync } from "fflate";
-import { loadRuntime, runtime } from "./runtime.mjs";
+import { loadRuntime, runtime } from "./runtime.ts";
 
 // casparser requirements the add-on leaves out on purpose.
 const UNBUNDLED = {

@@ -1,2 +1,2 @@
 #!/bin/sh
-exec node scripts/check-private-files.mjs --staged
+exec node scripts/check-private-files.ts --staged

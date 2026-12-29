@@ -1194,19 +1194,19 @@ and builds the same `dist/wealthfolio-cas-importer-<version>.zip`, with the same
 
 ## Development
 
-Use pnpm 10.5.1 or a newer 10.x release.
+Use Node 24.23.0 or a newer 24.x release and pnpm 10.5.1 or a newer 10.x release.
 
 ```bash
 pnpm install
 pnpm runtime          # Pyodide and the pinned wheels (runtime.json, runtime-requirements.txt) into assets/runtime/
 pnpm build
-pnpm lint             # TypeScript's checks, then ESLint's checks for Promises dropped or misused in src/
+pnpm lint             # TypeScript, ESLint and Ruff checks
 pnpm test             # casparser under Pyodide in Node, and the mapping to Wealthfolio activities and snapshots, on the made-up statements in tests/fixtures/
 pnpm test:casparser   # casparser's own tests under Pyodide, fetched from its git tag for the bundled version
 pnpm bundle           # dist/wealthfolio-cas-importer-<version>.zip, checked against Wealthfolio's package limits
 ```
 
-The tests load the TypeScript sources directly, so they need Node 22.18 or newer.
+Node runs TypeScript scripts and tests directly. Write new scripts and tests in TypeScript.
 
 `pnpm bundle` ends with `pnpm check:package`, which checks Wealthfolio's package limits: at most
 50 MiB and 256 entries, and 5 MiB per file and 25 MiB uncompressed in total, not counting directories
@@ -1283,19 +1283,20 @@ trusted checkouts and inspect changes to either file before committing. If you a
 check `git config --show-origin --get core.hooksPath` first: the command above replaces that setting.
 Also inspect `<git-common-dir>/hooks` (`git rev-parse --git-common-dir` gives that directory).
 Preserve or restore your existing hooks; to keep their chain, call
-`node scripts/check-private-files.mjs --staged` from its pre-commit hook instead. Remove that call
-when switching to a branch without the scanner. Repository-local Git configuration is shared by
+`node scripts/check-private-files.ts --staged` from your pre-commit hook. Update any existing hook
+that calls `check-private-files.mjs` to use the new name. Remove that call when switching to a
+branch without the scanner. Repository-local Git configuration is shared by
 linked worktrees; inspect those too before enabling it.
 
 It checks staged Git index contents, not the working copy, and refuses symlinks and files it can't
 read. Only the 12 made-up PDFs at their listed paths and SHA-256 hashes in
-`scripts/check-private-files.mjs` are allowed; a changed or renamed fixture is refused. It also
+`scripts/check-private-files.ts` are allowed; a changed or renamed fixture is refused. It also
 checks paths and contents for PAN-shaped strings outside the made-up values listed there;
 `pnpm-lock.yaml` is skipped for PANs because its hashes can look like one. Other file contents
-(not paths) skip only exact known harmless hashes listed in `scripts/check-private-files.mjs`.
+(not paths) skip only exact known harmless hashes listed in `scripts/check-private-files.ts`.
 If a new harmless hash is refused, verify that it really is a hash, then add its exact value to
 the list. Exact fixture PDFs are trusted as made-up; their binary bytes are not scanned for PANs. Run
-`node scripts/check-private-files.mjs --all` for every tracked file, or `--staged` for staged
+`node scripts/check-private-files.ts --all` for every tracked file, or `--staged` for staged
 changes (the default). Local output redacts PAN-shaped text in paths, gives content line numbers and
 lists SHA-256 for rejected PDFs; `--ci` prints counts only. Keep real statements outside Git.
 This is not a general PII check: it cannot catch names, folio numbers, amounts, screenshots, or
@@ -1306,7 +1307,7 @@ CI runs the scanner from the candidate revision; it is not an independent policy
 
 ### Checking real statements offline
 
-`node scripts/check-private.mjs` parses statements kept outside Git and prepares them as the add-on
+`node scripts/check-private.ts` parses statements kept outside Git and prepares them as the add-on
 does, offline and without Wealthfolio, then compares their counts with a baseline and checks them
 against the import's rules. It prints only slot IDs, pass or fail, each changed count with its old
 and new value, each broken rule's count, and fixed error codes. Run it from the repository root on
@@ -1330,7 +1331,7 @@ symlinks or hard links. A password file holds the exact UTF-8 password. Every ch
 including any trailing newline. Use `null` for a PDF that has no password.
 
 ```bash
-CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.mjs
+CAS_PRIVATE_DIR=/path/to/statements node scripts/check-private.ts
 ```
 
 To create the first baseline, add `--update-baseline`.

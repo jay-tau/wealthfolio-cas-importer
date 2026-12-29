@@ -46,8 +46,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check tracked files for private data
-        run: node scripts/check-private-files.mjs --all --ci
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
@@ -58,6 +56,8 @@ jobs:
           # A release build downloads its dependencies without restoring shared caches.
           cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
           package-manager-cache: false
+      - name: Check tracked files for private data
+        run: node scripts/check-private-files.ts --all --ci
       - run: pnpm install --frozen-lockfile
       # This cache includes PyPI metadata that is used to select the wheel download.
       - if: github.ref_type != 'tag'
@@ -116,7 +116,7 @@ jobs:
           cache: pnpm
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
-      - run: node scripts/wealthfolio-compat.mjs ${{ matrix.version }}
+      - run: node scripts/wealthfolio-compat.ts ${{ matrix.version }}
       - name: Check tracked dependencies are unchanged
         run: git diff --exit-code -- package.json pnpm-lock.yaml
       - run: pnpm runtime
@@ -179,7 +179,7 @@ jobs:
       BROWSER_CHECKS: ${{ matrix.browser == 'sequences-fuzz' && 'sequences fuzz' || matrix.browser }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # Playwright's image has Node 24, the browsers and the Ubuntu packages they need; downloading
+    # Playwright's image has the browsers and the Ubuntu packages they need; downloading
     # those packages took some runs past the time limit. Update the tag and digest together when
     # changing playwright-core in package.json.
     container: &playwright-container
@@ -192,6 +192,10 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - if: github.ref_type != 'tag'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

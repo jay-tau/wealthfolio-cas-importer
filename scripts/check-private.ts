@@ -1,11 +1,11 @@
 // Checks the owner's real statements offline and prints counts only (#379). Reads the statements
 // that $CAS_PRIVATE_DIR/check-private.json lists in a Bubblewrap sandbox without network
-// (check-private-worker.mjs), parses and prepares each as the add-on does, compares their
+// (check-private-worker.ts), parses and prepares each as the add-on does, compares their
 // counts with $CAS_PRIVATE_DIR/check-private-baseline.json, and fails each that breaks an import
 // rule (#387). Linux and Node 24 or newer only.
 //
 // Usage, from the repo root, after `pnpm install` and `pnpm runtime`:
-//   CAS_PRIVATE_DIR=<directory> node scripts/check-private.mjs [--update-baseline]
+//   CAS_PRIVATE_DIR=<directory> node scripts/check-private.ts [--update-baseline]
 //
 // It prints only slot IDs, pass or fail, the counts that changed or break a rule, and fixed error
 // codes.
@@ -31,12 +31,13 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import type { Duplex, Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const REPO = resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
 const BWRAP = "/usr/bin/bwrap";
-const WORKER = "scripts/check-private-worker.mjs";
+const WORKER = "scripts/check-private-worker.ts";
 /** Where the sandbox finds each statement and its password: <slot>.pdf and <slot>.password. */
 export const SLOTS_DIR = "/slots";
 const MANIFEST = "check-private.json";
@@ -84,28 +85,47 @@ export const SLOT_ERRORS = [
   "PrepareError",
   "PasswordNotUtf8",
   "FileChanged",
-];
+] as const;
+
+export type SlotErrorCode = (typeof SLOT_ERRORS)[number];
+type Counts = Record<string, number>;
+export type SlotResultData = { counts: Counts; error?: never } | { error: SlotErrorCode; counts?: never };
+type SlotResult = { slot: string } & SlotResultData;
+export type FileId = { dev: string; ino: string };
+type PlainFile = FileId & { path: string };
+type SlotFiles<File> = { slot: string; pdf: File; password: File | null };
+export type WorkerJob = { slots: SlotFiles<FileId>[] };
+type WorkerResult = { outcome: "ok"; stdout: string } | { outcome: "isolation" | "failed" | "timeout" };
 
 /** Stops the check with a fixed code, and the slot it's about if any. */
 class CheckError extends Error {
-  constructor(code, slot) {
+  readonly code: string;
+  readonly slot?: string;
+
+  constructor(code: string, slot?: string) {
     super(code);
     this.code = code;
     this.slot = slot;
   }
 }
 
-const plainObject = (value) => value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
-const hasKeys = (value, keys) => {
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
+const hasKeys = (value: Record<string, unknown>, keys: readonly string[]) => {
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 };
 
 /** A record's counts, if it has exactly COUNT_KEYS, each a nonnegative safe integer. */
-function validCounts(counts) {
+function validCounts(counts: unknown): Counts | undefined {
   if (!plainObject(counts) || !hasKeys(counts, COUNT_KEYS)) return undefined;
-  const valid = COUNT_KEYS.every((key) => Number.isSafeInteger(counts[key]) && counts[key] >= 0 && !Object.is(counts[key], -0));
-  return valid ? Object.fromEntries(COUNT_KEYS.map((key) => [key, counts[key]])) : undefined;
+  const valid: Counts = {};
+  for (const key of COUNT_KEYS) {
+    const count = counts[key];
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 || Object.is(count, -0)) return undefined;
+    valid[key] = count;
+  }
+  return valid;
 }
 
 /**
@@ -113,10 +133,10 @@ function validCounts(counts) {
  * `{ slot, counts }` or `{ slot, error }` with a code from SLOT_ERRORS. Undefined otherwise.
  * Returned in the order of `slots`.
  */
-export function validateResult(text, slots) {
+export function validateResult(text: unknown, slots: readonly string[]) {
   if (typeof text !== "string" || text.length > MAX_TEXT || !text.endsWith("\n")) return undefined;
   const body = text.slice(0, -1);
-  let value;
+  let value: unknown;
   try {
     value = JSON.parse(body);
   } catch {
@@ -125,11 +145,13 @@ export function validateResult(text, slots) {
   if (!plainObject(value) || !hasKeys(value, ["results"]) || !Array.isArray(value.results)) return undefined;
   if (value.results.length !== slots.length) return undefined;
   const expected = new Set(slots);
-  const found = new Map();
+  const found = new Map<string, SlotResult>();
   for (const record of value.results) {
-    if (!plainObject(record) || !expected.has(record.slot) || found.has(record.slot)) return undefined;
-    if (hasKeys(record, ["slot", "error"]) && SLOT_ERRORS.includes(record.error)) {
-      found.set(record.slot, { slot: record.slot, error: record.error });
+    if (!plainObject(record) || typeof record.slot !== "string" || !expected.has(record.slot) || found.has(record.slot)) return undefined;
+    if (hasKeys(record, ["slot", "error"])) {
+      const error = SLOT_ERRORS.find((code) => code === record.error);
+      if (!error) return undefined;
+      found.set(record.slot, { slot: record.slot, error });
     } else if (hasKeys(record, ["slot", "counts"])) {
       const counts = validCounts(record.counts);
       if (!counts) return undefined;
@@ -139,14 +161,14 @@ export function validateResult(text, slots) {
     }
   }
   // The worker emits compact JSON. Re-encoding also catches duplicate keys and rounded numbers.
-  return JSON.stringify(value) === body ? slots.map((slot) => found.get(slot)) : undefined;
+  return JSON.stringify(value) === body ? slots.map((slot) => found.get(slot)!) : undefined;
 }
 
 /** Whether a directory is in a Git worktree or in Git's own metadata, by the files Git looks for. */
-function inGit(dir) {
-  const exists = (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+function inGit(dir: string) {
+  const exists = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
   // HEAD with objects, or in a linked worktree's metadata with commondir; a .git without them isn't Git's.
-  const metadata = (path) => exists(join(path, "HEAD")) && (exists(join(path, "objects")) || exists(join(path, "commondir")));
+  const metadata = (path: string) => exists(join(path, "HEAD")) && (exists(join(path, "objects")) || exists(join(path, "commondir")));
   for (let path = dir; ; path = dirname(path)) {
     if (basename(path) === ".git" || metadata(path)) return true;
     const git = lstatSync(join(path, ".git"), { throwIfNoEntry: false });
@@ -156,7 +178,7 @@ function inGit(dir) {
   }
 }
 
-function privateDir(value) {
+function privateDir(value: string | undefined) {
   if (!value) throw new CheckError("PrivateDirUnset");
   let dir;
   try {
@@ -176,7 +198,7 @@ function privateDir(value) {
 }
 
 /** A file directly in `dir`, which must be a regular file with no other links, or undefined if there's none. */
-function plainFile(dir, name, slot) {
+function plainFile(dir: string, name: string, slot?: string): PlainFile | undefined {
   const path = join(dir, name);
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!stat) return undefined;
@@ -185,7 +207,7 @@ function plainFile(dir, name, slot) {
 }
 
 /** A manifest's or baseline's text, read without following links. */
-function readText(file) {
+function readText(file: PlainFile) {
   let fd;
   try {
     fd = openSync(file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -205,7 +227,7 @@ function readText(file) {
 }
 
 /** A plain file name, which neither the manifest nor the baseline has. */
-const plainName = (name) =>
+const plainName = (name: string) =>
   typeof name === "string" &&
   name !== "" &&
   name !== "." &&
@@ -217,17 +239,17 @@ const plainName = (name) =>
   name !== BASELINE;
 
 /** The manifest's statements: [{ slot, pdf, password }], each file `{ path, dev, ino }` and password null when there's none. */
-function readManifest(dir) {
+function readManifest(dir: string) {
   const file = plainFile(dir, MANIFEST);
   if (!file) throw new CheckError("ManifestMissing");
-  let entries;
+  let entries: unknown;
   try {
     entries = JSON.parse(readText(file) ?? "");
   } catch (error) {
     if (error instanceof CheckError) throw error;
     throw new CheckError("ManifestInvalid");
   }
-  const valid = (entry) =>
+  const valid = (entry: unknown): entry is { slot: string; pdf: string; passwordFile: string | null } =>
     plainObject(entry) &&
     hasKeys(entry, ["slot", "pdf", "passwordFile"]) &&
     typeof entry.slot === "string" &&
@@ -252,10 +274,10 @@ function readManifest(dir) {
 }
 
 /** The baseline's counts by slot, which must be the manifest's slots. */
-function readBaseline(dir, slots) {
+function readBaseline(dir: string, slots: readonly string[]) {
   const file = plainFile(dir, BASELINE);
   if (!file) throw new CheckError("BaselineMissing");
-  let value;
+  let value: unknown;
   try {
     value = JSON.parse(readText(file) ?? "");
   } catch (error) {
@@ -263,7 +285,7 @@ function readBaseline(dir, slots) {
     throw new CheckError("BaselineInvalid");
   }
   if (!plainObject(value)) throw new CheckError("BaselineInvalid");
-  const baseline = new Map();
+  const baseline = new Map<string, Counts>();
   for (const [slot, counts] of Object.entries(value)) {
     const valid = SLOT.test(slot) && validCounts(counts);
     if (!valid) throw new CheckError("BaselineInvalid");
@@ -274,7 +296,7 @@ function readBaseline(dir, slots) {
 }
 
 /** Writes the baseline to a new owner-only file in `dir` and renames it over the old one, which a failure leaves as it was. */
-function writeBaseline(dir, results) {
+function writeBaseline(dir: string, results: readonly SlotResult[]) {
   // This is smaller than the validated worker result, so it fits the reader's limit.
   const text = `${JSON.stringify(Object.fromEntries(results.map(({ slot, counts }) => [slot, counts])))}\n`;
   const temp = join(dir, `.${BASELINE}.${randomBytes(8).toString("hex")}.tmp`);
@@ -304,13 +326,15 @@ function writeBaseline(dir, results) {
 }
 
 /** Node's shared libraries as [file, path in the sandbox], from ldd: the loader goes where Node's ELF header names it. */
-function sharedLibraries(node) {
+type Bind = [source: string, destination: string];
+
+function sharedLibraries(node: string) {
   const output = execFileSync("ldd", [node], {
     encoding: "utf8",
     env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
     stdio: ["ignore", "pipe", "ignore"],
   });
-  const binds = [];
+  const binds: Bind[] = [];
   for (const line of output.split("\n")) {
     if (!line.trim()) continue;
     // "libc.so.6 => /usr/lib/libc.so.6 (0x…)", "/lib64/ld-linux-x86-64.so.2 (0x…)", or Arch's
@@ -325,14 +349,14 @@ function sharedLibraries(node) {
 }
 
 // Bind regular files, since a read-only directory bind can still expose a live host socket.
-function regularBinds(source, dest = source) {
-  return readdirSync(source, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+function regularBinds(source: string, dest = source) {
+  return readdirSync(source, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry): Bind => {
     const file = join(entry.parentPath, entry.name);
     return [file, join(dest, relative(source, file))];
   });
 }
 
-function sandboxArgs(worker) {
+function sandboxArgs(worker: string) {
   const node = realpathSync(process.execPath);
   const pyodide = require.resolve("pyodide/package.json");
   const ws = createRequire(pyodide).resolve("ws/package.json");
@@ -343,7 +367,7 @@ function sandboxArgs(worker) {
     ...sharedLibraries(node),
     [node, node],
     ...(existsSync(loaderCache) ? [[loaderCache, loaderCache]] : []),
-    ...["package.json", "scripts/check-private.mjs", "tests/runtime.mjs", worker].map((path) => [join(REPO, path), join(REPO, path)]),
+    ...["package.json", "scripts/check-private.ts", "tests/runtime.ts", worker].map((path) => [join(REPO, path), join(REPO, path)]),
     ...["src/cas", "src/lib"].flatMap((path) => regularBinds(join(REPO, path))),
     ...regularBinds(runtime).filter(([file]) => file === join(runtime, "files.json") || file.endsWith(".whl")),
     ...pyodideFiles.map((file) => [join(dirname(pyodide), file), join(REPO, "node_modules/pyodide", file)]),
@@ -386,7 +410,12 @@ function sandboxArgs(worker) {
  * couldn't start the sandbox's process, "failed" when the worker exited with an error or a signal or
  * wrote more than MAX_TEXT bytes, or "timeout".
  */
-export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP }) {
+export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP }: {
+  files: readonly SlotFiles<string>[];
+  job: unknown;
+  worker?: string;
+  bwrap?: string;
+}): Promise<WorkerResult> {
   let args;
   try {
     args = sandboxArgs(worker);
@@ -406,6 +435,7 @@ export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP }) {
       env: { PATH: "/usr/bin:/bin" },
       stdio: ["pipe", "pipe", "ignore", "pipe", "pipe"],
     });
+    const [stdin, stdoutPipe, , argsPipe, statusPipe] = child.stdio as [Writable, Readable, null, Duplex, Duplex];
     let stdout = "";
     let status = "";
     let timedOut = false;
@@ -414,7 +444,7 @@ export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP }) {
       timedOut = true;
       child.kill("SIGKILL");
     }, TIMEOUT_MS);
-    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    stdoutPipe.setEncoding("utf8").on("data", (chunk: string) => {
       if (stdout.length + chunk.length > MAX_TEXT) {
         overflow = true;
         child.kill("SIGKILL");
@@ -422,13 +452,13 @@ export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP }) {
         stdout += chunk;
       }
     });
-    child.stdio[4].setEncoding("utf8").on("data", (chunk) => {
+    statusPipe.setEncoding("utf8").on("data", (chunk: string) => {
       if (status.length < MAX_TEXT) status += chunk;
     });
-    for (const stream of [child.stdin, child.stdio[3], child.stdio[4], child.stdout]) stream.on("error", () => {});
+    for (const stream of [stdin, argsPipe, statusPipe, stdoutPipe]) stream.on("error", () => {});
     // Nothing comes back on the arguments' pipe, but read it to its end so that the child's "close" comes.
-    child.stdio[3].resume();
-    const finish = (result) => {
+    argsPipe.resume();
+    const finish = (result: WorkerResult) => {
       clearTimeout(timer);
       resolvePromise(result);
     };
@@ -444,8 +474,8 @@ export function runWorker({ files, job, worker = WORKER, bwrap = BWRAP }) {
       else if (overflow || code !== 0 || signal !== null) finish({ outcome: "failed" });
       else finish({ outcome: "ok", stdout });
     });
-    child.stdio[3].end(binds.map((arg) => `${arg}\0`).join(""));
-    child.stdin.end(JSON.stringify(job));
+    argsPipe.end(binds.map((arg) => `${arg}\0`).join(""));
+    stdin.end(JSON.stringify(job));
   });
 }
 
@@ -455,8 +485,12 @@ const RUN_ERRORS = { isolation: "IsolationFailed", failed: "WorkerFailed", timeo
  * Runs the check, and returns its exit status and the lines it prints to standard output and error.
  * `bwrap` replaces Bubblewrap in tests.
  */
-export async function checkPrivate({ argv = [], env = {}, bwrap = BWRAP } = {}) {
-  const stdout = [];
+export async function checkPrivate({ argv = [], env = {}, bwrap = BWRAP }: {
+  argv?: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  bwrap?: string;
+} = {}) {
+  const stdout: string[] = [];
   let dirFd;
   try {
     if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--update-baseline")) throw new CheckError("UsageError");
@@ -484,7 +518,7 @@ export async function checkPrivate({ argv = [], env = {}, bwrap = BWRAP } = {}) 
           pdf: { dev: pdf.dev, ino: pdf.ino },
           password: password && { dev: password.dev, ino: password.ino },
         })),
-      },
+      } satisfies WorkerJob,
       bwrap,
     });
     if (run.outcome !== "ok") throw new CheckError(RUN_ERRORS[run.outcome]);
@@ -498,7 +532,7 @@ export async function checkPrivate({ argv = [], env = {}, bwrap = BWRAP } = {}) 
         continue;
       }
       const changed = (update ? RULE_KEYS : COUNT_KEYS).flatMap((key) => {
-        const expected = RULE_KEYS.includes(key) ? 0 : baseline.get(slot)[key];
+        const expected = RULE_KEYS.includes(key) ? 0 : baseline?.get(slot)?.[key];
         return expected === counts[key] ? [] : [`  ${key} ${expected} -> ${counts[key]}`];
       });
       if (changed.length) failed = true;

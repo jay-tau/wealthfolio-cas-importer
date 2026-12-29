@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 
 // Run the whole downloader with an in-memory filesystem and PyPI, without network or files.
-const source = (await readFile("scripts/fetch-runtime.mjs", "utf8"))
+const source = stripTypeScriptTypes(await readFile("scripts/fetch-runtime.ts", "utf8"))
   .replace(/^import .+;\n/gm, "")
   .replaceAll("import.meta.url", JSON.stringify(import.meta.url));
 const platform = "pyemscripten_2026_0_wasm32";

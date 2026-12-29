@@ -1,4 +1,4 @@
-// scripts/check-private.mjs's sandbox, with tests/private/probe.mjs in place of its worker, and the
+// scripts/check-private.ts's sandbox, with tests/private/probe.mjs in place of its worker, and the
 // launcher when Bubblewrap fails. Needs Linux, Bubblewrap and python3; `pnpm test:private` runs it.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -9,7 +9,7 @@ import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
-import { checkPrivate, runWorker, SLOTS_DIR } from "../../scripts/check-private.mjs";
+import { checkPrivate, runWorker, SLOTS_DIR } from "../../scripts/check-private.ts";
 import { EXPECTED } from "../check-private-counts.mjs";
 
 const REPO = resolve(import.meta.dirname, "../..");

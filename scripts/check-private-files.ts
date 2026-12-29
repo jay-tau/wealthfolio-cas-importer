@@ -31,9 +31,13 @@ const HASH_LENGTHS = new Set([...HASH_EXCEPTIONS].map((hash) => hash.length));
 const PAN = /(?=([A-Za-z]{5}[0-9]{4}[A-Za-z]))/g;
 const HASH = /(?<![A-Za-z0-9])[0-9a-f]{40,}(?![A-Za-z0-9])/gi;
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d]);
-const KINDS = ["PDF", "PAN", "symlink", "unreadable"];
+const KINDS = ["PDF", "PAN", "symlink", "unreadable"] as const;
+type Kind = (typeof KINDS)[number];
+type Report = (path: string, kind: Kind, line?: number, hash?: string | null) => void;
+type Mode = "staged" | "all";
+type IndexEntry = { path: string; mode: string; oid: string; stage: string; unmerged: boolean };
 
-function git(args, cwd) {
+function git(args: string[], cwd?: string) {
   const result = spawnSync("git", args, {
     cwd,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
@@ -43,7 +47,7 @@ function git(args, cwd) {
   return result.error || result.status !== 0 ? null : result.stdout;
 }
 
-function records(data) {
+function records(data: Buffer | null) {
   if (!data) return null;
   const result = [];
   for (let start = 0; start < data.length; start++) {
@@ -55,10 +59,10 @@ function records(data) {
   return result;
 }
 
-function index(data) {
+function index(data: Buffer | null) {
   const lines = records(data);
   if (!lines) return null;
-  const files = new Map();
+  const files = new Map<string, IndexEntry>();
   for (const line of lines) {
     const tab = line.indexOf(9);
     const header = tab < 0 ? "" : line.subarray(0, tab).toString("ascii");
@@ -77,7 +81,7 @@ function index(data) {
   return files;
 }
 
-function utf32(data, little) {
+function utf32(data: Buffer, little: boolean) {
   const view = Buffer.alloc(Math.floor(data.length / 4));
   for (let i = 0; i < view.length; i++) {
     const code = little ? data.readUInt32LE(i * 4) : data.readUInt32BE(i * 4);
@@ -87,7 +91,7 @@ function utf32(data, little) {
   return view.toString("ascii");
 }
 
-function text(data) {
+function text(data: Buffer) {
   const raw = data.toString("utf8");
   if (!data.includes(0)) return [raw];
   const even = data.length - data.length % 2;
@@ -95,7 +99,7 @@ function text(data) {
   return [raw, bytes.toString("utf16le"), Buffer.from(bytes).swap16().toString("utf16le"), utf32(data, true), utf32(data, false)];
 }
 
-function safePath(path) {
+function safePath(path: string) {
   let redacted = "", end = 0;
   for (const match of path.matchAll(PAN)) {
     if (match.index >= end) {
@@ -107,7 +111,7 @@ function safePath(path) {
     `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
-function check(root, mode, report) {
+function check(root: string, mode: Mode, report: Report) {
   const selected = mode === "all" ? null : records(git(["diff", "--cached", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--diff-filter=ACMTU", "-z", "--"], root));
   if (mode !== "all" && !selected) {
     report("Git index", "unreadable");
@@ -149,11 +153,12 @@ function check(root, mode, report) {
     if (pdf && !fixture) report(path, "PDF", undefined, hash);
     // ponytail: pinned fixture bytes are trusted; binary data can accidentally look like a PAN.
     if (path === "pnpm-lock.yaml" || fixture) continue;
-    const found = new Map();
+    const found = new Map<string, number>();
     for (const content of text(data)) {
-      const seen = new Map();
+      const seen = new Map<string, number>();
       for (const [i, line] of content.split("\n").entries()) {
-        let hashes, hash;
+        let hashes: RegExpStringIterator<RegExpExecArray> | undefined;
+        let hash: RegExpExecArray | undefined;
         for (const match of line.matchAll(PAN)) {
           if (!hashes) {
             hashes = line.matchAll(HASH);
@@ -178,20 +183,20 @@ function check(root, mode, report) {
 }
 
 const args = process.argv.slice(2);
-let mode = "staged";
+let mode: Mode = "staged";
 let ci = ["1", "true"].includes((process.env.CI || "").toLowerCase()) || process.env.GITHUB_ACTIONS === "true";
 for (const arg of args) {
   if (arg === "--all" || arg === "--tracked") mode = "all";
   else if (arg === "--staged") mode = "staged";
   else if (arg === "--ci") ci = true;
   else {
-    process.stderr.write("Usage: node scripts/check-private-files.mjs [--staged|--all] [--ci]\n");
+    process.stderr.write("Usage: node scripts/check-private-files.ts [--staged|--all] [--ci]\n");
     process.exitCode = 2;
   }
 }
 if (process.exitCode !== 2) {
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, 0]));
-  const report = (path, kind, line, hash) => {
+  const report: Report = (path, kind, line, hash) => {
     counts[kind]++;
     if (!ci) process.stdout.write(`${safePath(path)}${line ? `:${line}` : ""}: ${kind}${hash ? ` (SHA-256: ${hash})` : ""}\n`);
   };
