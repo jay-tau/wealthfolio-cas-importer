@@ -52,6 +52,7 @@ import { fundRef } from "../src/cas/plan.ts";
 import type { CasData, CasScheme, DematFund, DepositoryData, Statement } from "../src/cas/types.ts";
 import { holdingKey } from "../src/lib/choices.ts";
 import { fundQuery, mayBeCut, planAndOption } from "../src/lib/fund-name.ts";
+import type { SummaryField } from "../src/lib/parse-warnings.ts";
 
 type Fixtures = {
   "made-up-summary-cams": CasData & { accounts?: never };
@@ -86,10 +87,7 @@ const worth = (scheme: CasScheme, close: string): CasScheme =>
   ({ ...scheme, close, valuation: { ...scheme.valuation, value: format(div(mul(dec(close), dec(scheme.valuation.nav)), dec("1"), 2)) } });
 const none: ExistingSnapshot = { date: null, positions: [], cash: {}, later: [] };
 const noChoices: Choices = { flipped: new Set<string>(), costs: new Map<string, string>() };
-type PlanOverrides = Omit<Partial<PlanInput>, "remembered" | "accountName"> & {
-  remembered?: (source: Source, accountId: string) => ReadonlyMap<string, string[]> | undefined;
-  accountName?: (accountId: string) => string | undefined;
-};
+type PlanOverrides = Partial<PlanInput>;
 
 /** Runs `run` on a device far east of UTC, then on one far west. */
 const inLocalTimeZones = (run: () => void) => {
@@ -113,7 +111,7 @@ function plan(holdings: Holdings, overrides: PlanOverrides = {}) {
     remembered: () => new Map(),
     heldElsewhere: () => [],
     ...overrides,
-  } as PlanInput); // accountName and records are only used when a test supplies them.
+  } as /* only accountName is left out */ PlanInput);
 }
 
 test("divides with rounding half away from zero", () => {
@@ -374,7 +372,7 @@ test("allows for the summary's and each holding's rounding: half its last place,
   assert.deepEqual(gaps("100.03", ["100.00", "0"]), [["100.03", "100"]]);
   assert.deepEqual(gaps("100.03", ["100.00", "0.0"]), []);
   // An amount that isn't a number leaves the account unchecked.
-  assert.deepEqual(gaps(null as unknown as string, ["50.00"]), []); // casparser can send a null balance.
+  assert.deepEqual(gaps(null as /* validation leaves balance unchecked; accountGap skips unreadable values */ unknown as string, ["50.00"]), []);
   assert.deepEqual(gaps("100.00", ["50.00", "?"]), []);
 });
 
@@ -680,7 +678,8 @@ test("the same fund in two places in one account adds up, and a partly printed c
         { id: "folio|2", kind: "folio" as const, label: "Folio 2", holdings: [{ kind: "fund" as const, isin: "INFZ1", rta: null, rtaCode: null, name: "F", units: "5", price: "2", value: "10", cost: null }] },
       ],
     },
-    { account: () => "h", asset, existing: () => none, remembered: () => new Map(), heldElsewhere: () => [] } as unknown as /* no ambiguous account name */ PlanInput,
+    /* @ts-expect-error accountName is intentionally absent; satisfies checks the other fields. */
+    { account: () => "h", asset, existing: () => none, remembered: () => new Map(), heldElsewhere: () => [] } satisfies Omit<PlanInput, "accountName"> as PlanInput,
   )[0].positions[0];
   assert.equal(two.units, "15");
   assert.equal(two.value, "30");
@@ -709,7 +708,7 @@ test("rejects ambiguous existing asset references before they can be lost", asyn
   const existing = { ...none, positions: ["equity", "fund"].map((assetId) => ({
     assetId, ref: ref("ABC"), symbol: "ABC", name: assetId, units: "10", cost: "100", currency: "INR",
   })) };
-  const accountName = (id: string) => ({ "holdings-1": "Demat", "holdings-2": "Other demat" })[id];
+  const accountName = (id: string) => ({ "holdings-1": "Demat", "holdings-2": "Other demat" })[id]!;
   assert.throws(() => plan(holdings, { existing: () => existing, accountName }), {
     message: "Demat has two assets with the symbol ABC on BSE: equity and fund. Resolve their identity in Wealthfolio or choose another account.",
   });
@@ -811,12 +810,12 @@ test("a left-out holding keeps its provenance until a later statement sells it",
   const existing = { ...none, positions: [{
     assetId: "earlier", symbol: holding.isin!, ref: ref(holding.isin!), name: holding.name, units: "10", cost: "100", currency: "INR",
   }] };
-  const [leftOut] = plan(holdings, { existing: () => existing, asset: () => undefined, remembered: (s) => earlier.get(s.id) });
+  const [leftOut] = plan(holdings, { existing: () => existing, asset: () => undefined, remembered: (s) => earlier.get(s.id)! });
   assert.equal(snapshotOf(leftOut, noChoices).holdings[0].assetId, "earlier");
   const next = new Map(importedRefs(leftOut, noChoices).map(({ source, refs }) => [source.id, new Map(Object.entries(refs))]));
   assert.deepEqual(next.get(holdings.sources[0].id)!.get(ref(holding.isin!)), [holding.isin, "CAMS|FFCDG"]);
   holdings.sources[0].holdings = holdings.sources[0].holdings.slice(1);
-  const [sold] = plan(holdings, { existing: () => existing, remembered: (s) => next.get(s.id) });
+  const [sold] = plan(holdings, { existing: () => existing, remembered: (s) => next.get(s.id)! });
   const gone = sold.positions.find((p) => p.existing?.assetId === "earlier")!;
   assert.deepEqual(gone.ask, { kind: "missing" });
   assert.ok(!snapshotOf(sold, keeping(gone.key, false)).holdings.some((h) => h.assetId === "earlier"));
@@ -858,7 +857,7 @@ test("a fund confirmed to another asset keeps the one an earlier import of its f
   const [first] = plan(statementOf("2025-03-31", folioOf("91234567 / 12", flexi("100"))), { asset: () => yahoo });
   const records = recordsOf(first);
   const [next] = plan(statementOf("2025-04-30", folioOf("91234567 / 12", flexi("110"))), {
-    asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id),
+    asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id)!,
   });
   const [listed, old] = next.positions;
   assert.equal(listed.ref, fundRef("119551"));
@@ -892,7 +891,7 @@ test("a fund confirmed to another asset keeps the one an earlier import of its f
   const [after] = plan(statementOf("2025-05-31", folioOf("91234567 / 12", flexi("120"))), {
     asset: () => amfi,
     existing: () => ({ ...heldBefore(amfi, "110"), date: "2025-04-30" }),
-    remembered: (s) => replaced.get(s.id),
+    remembered: (s) => replaced.get(s.id)!,
   });
   assert.deepEqual(after.positions.map((p) => [p.include, p.replaces, p.replacedBy, p.notes]), [[true, undefined, undefined, []]]);
 });
@@ -920,7 +919,7 @@ test("a kept asset's import record follows it to its current symbol, so a later 
     // The page's: the asset's current symbol everywhere, and the remembered choice's own symbol for the record.
     { existing: current, remembered: (s: Source) => byChoices(records.get(s.id)!, current, CHOSEN) },
     // The account's position under the earlier symbol, which the asset ID matches to the statement's row.
-    { existing: heldBefore(yahoo, "100"), remembered: (s: Source) => records.get(s.id) },
+    { existing: heldBefore(yahoo, "100"), remembered: (s: Source) => records.get(s.id)! },
   ];
   for (const { existing, remembered } of inputs) {
     const [account] = plan(april, { asset: () => renamed, existing: () => existing, remembered });
@@ -934,7 +933,7 @@ test("a kept asset's import record follows it to its current symbol, so a later 
     assert.deepEqual(entriesOf(kept), [[[RENAMED, FLEXI]]]);
     // The folio's next statement lists no holdings: the user is asked whether to keep the asset or set it to zero.
     const [may] = plan(statementOf("2025-05-31", folioOf("91234567 / 12")), {
-      asset: () => renamed, existing: () => ({ ...heldBefore(renamed, "100"), date: "2025-04-30" }), remembered: (s) => kept.get(s.id),
+      asset: () => renamed, existing: () => ({ ...heldBefore(renamed, "100"), date: "2025-04-30" }), remembered: (s) => kept.get(s.id)!,
     });
     assert.deepEqual(may.positions.map(asking), [[RENAMED, "missing", [FOLIO], []]]);
     assert.deepEqual(savedOf(may, keeping(may.positions[0].key, false)), []);
@@ -1151,7 +1150,7 @@ test("a summary fund that now prints its ISIN can replace the asset priced from 
   }] };
   // The ISIN finds the fund again, and the user confirms the search's result.
   const [next] = plan(statementOf("2025-04-30", folio({ ...overnight, isin: "INFZ91T01ON3", units: "13" })), {
-    existing: () => existing, remembered: (s) => records.get(s.id),
+    existing: () => existing, remembered: (s) => records.get(s.id)!,
   });
   const [listed, old] = next.positions;
   assert.equal(listed.ref, ref("INFZ91T01ON3"));
@@ -1184,7 +1183,7 @@ test("an asset several folios added is replaced whole; one that may hold other u
   const mixedNote = `An earlier import of Fictiva Mutual Fund, folio 1 added it for a holding that this import lists under ${AMFI}. ` +
     `The add-on can't tell how many of its units that holding accounts for, so it's kept and ${AMFI} is left out, so that they aren't counted twice.`;
   const [mixed] = plan(statementOf("2025-04-30", folioOf("1", flexi("66"), other)), {
-    asset: (h) => (h.isin === "INFZ90K01FC8" ? amfi : undefined), existing: () => heldBefore(yahoo, "65"), remembered: (s) => twoRecords.get(s.id),
+    asset: (h) => (h.isin === "INFZ90K01FC8" ? amfi : undefined), existing: () => heldBefore(yahoo, "65"), remembered: (s) => twoRecords.get(s.id)!,
   });
   const [mixedListed, mixedOld] = mixed.positions;
   assert.deepEqual([mixedListed.include, mixedListed.replaces, mixedOld.include, mixedOld.replacedBy], [false, undefined, true, undefined]);
@@ -1220,7 +1219,7 @@ test("an asset several folios added is replaced whole; one that may hold other u
   // A valid line moving assets must not duplicate an old position held back by another misread line.
   const [heldBack] = plan(statementOf("2025-04-30", { ...folioOf("1", flexi("66")), misread: [other] }), {
     asset: (h) => (h.isin === "INFZ90K01FC8" ? amfi : undefined), existing: () => heldBefore(yahoo, "65"),
-    remembered: (s) => twoRecords.get(s.id),
+    remembered: (s) => twoRecords.get(s.id)!,
   });
   const [heldNew, heldOld] = heldBack.positions;
   assert.deepEqual([heldNew.include, heldNew.replaces, heldOld.include, heldOld.replacedBy], [false, undefined, true, undefined]);
@@ -1234,7 +1233,7 @@ test("an asset several folios added is replaced whole; one that may hold other u
   // holding leaves with its old units and comes in under the new asset: nothing is counted twice.
   const [stillListed] = plan(statementOf("2025-04-30", folioOf("1", flexi("66"), other)), {
     asset: (h) => (h.isin === "INFZ90K01FC8" ? amfi : yahoo), existing: () => heldBefore(yahoo, "65"),
-    remembered: (s) => twoRecords.get(s.id),
+    remembered: (s) => twoRecords.get(s.id)!,
   });
   assert.deepEqual(stillListed.positions.map((p) => [p.include, p.replaces, p.replacedBy, p.notes]), [
     [true, undefined, undefined, []], [true, undefined, undefined, []],
@@ -1251,12 +1250,12 @@ test("an asset is only replaced by a holding an earlier import of the same folio
     [true, undefined, undefined, []], [true, undefined, undefined, []],
   ]);
   // A listed holding left out keeps the asset, as before.
-  const [leftOut] = plan(later, { asset: () => undefined, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id) });
+  const [leftOut] = plan(later, { asset: () => undefined, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id)! });
   assert.deepEqual(leftOut.positions.map((p) => [p.include, p.replacedBy, p.notes]), [[true, undefined, []]]);
   // A holding left out because an account tracking transactions holds it isn't imported anyway, and
   // keeping the old asset counts its units in both accounts: it needs its own choice to keep or remove it.
   const [overlap] = plan(later, {
-    asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id), heldElsewhere: tracking,
+    asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id)!, heldElsewhere: tracking,
   });
   const [listed, old] = overlap.positions;
   assert.deepEqual([listed.include, listed.replaces, listed.removable, old.include, old.replacedBy], [false, undefined, undefined, true, undefined]);
@@ -1327,7 +1326,7 @@ const flexiAsset = (units: string, more: Partial<ExistingPosition> = {}) => held
 test("a fund left out for overlap that an earlier import of its folio added needs a choice to keep or remove the account's units", () => {
   const records = recordsOf(plan(statementOf("2025-03-31", folioOf("91234567 / 12", flexi("100"))), { asset: () => amfi })[0]);
   const later = statementOf("2025-04-30", folioOf("91234567 / 12", flexi("110")));
-  const [account] = plan(later, { asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => records.get(s.id), heldElsewhere: tracking });
+  const [account] = plan(later, { asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => records.get(s.id)!, heldElsewhere: tracking });
   assert.equal(account.positions.length, 1);
   const [row] = account.positions;
   assert.deepEqual([row.include, row.existing!.assetId, row.removable!.map((s) => s.label)], [false, "flexi-asset", [FOLIO]]);
@@ -1347,7 +1346,7 @@ test("a fund left out for overlap that an earlier import of its folio added need
   const removed = recordsOf(account, remove);
   assert.deepEqual([...removed.values()].map((refs) => [...refs]), [[]]);
   const [next] = plan(statementOf("2025-05-31", folioOf("91234567 / 12", flexi("120"))), {
-    asset: () => amfi, existing: () => ({ ...none, date: "2025-04-30" }), remembered: (s) => removed.get(s.id), heldElsewhere: tracking,
+    asset: () => amfi, existing: () => ({ ...none, date: "2025-04-30" }), remembered: (s) => removed.get(s.id)!, heldElsewhere: tracking,
   });
   assert.deepEqual(next.positions.map((p) => [p.include, p.removable, p.notes]), [[false, undefined, [OVERLAP]]]);
   // Importing the statement's units replaces the account's, whatever was chosen for them.
@@ -1358,7 +1357,7 @@ test("a fund left out for overlap that an earlier import of its folio added need
   // A removed asset priced by hand isn't in the snapshot, so it gets no price; a kept one keeps its own.
   const [manual] = plan(later, {
     asset: () => amfi, existing: () => flexiAsset("100", { manual: true, price: { close: "60", currency: "INR" } }),
-    remembered: (s) => records.get(s.id), heldElsewhere: tracking,
+    remembered: (s) => records.get(s.id)!, heldElsewhere: tracking,
   });
   const key = manual.positions[0].key;
   assert.deepEqual(pricesToSave(manual, keeping(key, true)).map((p) => [p.assetId, p.price, p.from]), [["flexi-asset", "60", "earlier"]]);
@@ -1366,14 +1365,14 @@ test("a fund left out for overlap that an earlier import of its folio added need
   assert.equal(manual.positions[0].notes[0], "Priced by hand: importing this row also saves the statement's price as its price on this date.");
   const [noPrice] = plan(statementOf("2025-04-30", folioOf("91234567 / 12", flexi("110", { price: "0" }))), {
     asset: () => amfi, existing: () => flexiAsset("100", { manual: true }),
-    remembered: (s) => records.get(s.id), heldElsewhere: tracking,
+    remembered: (s) => records.get(s.id)!, heldElsewhere: tracking,
   });
   assert.equal(noPrice.positions[0].notes[0], "Priced by hand, but the statement prints no price for it. If you keep or import it, enter its price for this date on its asset page after saving.");
 
   // Two folios on the row that each added the fund: both are named, and removing takes all its units.
   const twoRecords = recordsOf(plan(statementOf("2025-03-31", folioOf("1", flexi("60")), folioOf("2", flexi("40"))), { asset: () => amfi })[0]);
   const [two] = plan(statementOf("2025-04-30", folioOf("1", flexi("66")), folioOf("2", flexi("44"))), {
-    asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => twoRecords.get(s.id), heldElsewhere: tracking,
+    asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => twoRecords.get(s.id)!, heldElsewhere: tracking,
   });
   assert.deepEqual(two.positions.map((p) => p.removable?.map((s) => s.label)), [["Fictiva Mutual Fund, folio 1", "Fictiva Mutual Fund, folio 2"]]);
   assert.deepEqual(two.positions[0].notes, [OVERLAP]);
@@ -1627,7 +1626,7 @@ test("an asset that a left-out source's earlier import added isn't offered for r
   const later = statementOf("2025-04-30", folioOf("1", flexi("66")), folioOf("2", flexi("44")));
   const LEFT_OUT = "An earlier import of Fictiva Mutual Fund, folio 2, which this import leaves out, added it too.";
   // Confirmed to another asset: replacing the old one would take folio 2's units with it.
-  const [moved] = plan(later, { account: folio2Out, asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id) });
+  const [moved] = plan(later, { account: folio2Out, asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id)! });
   const [listed, old] = moved.positions;
   assert.deepEqual([listed.include, listed.replaces, old.include, old.replacedBy], [false, undefined, true, undefined]);
   assert.deepEqual(listed.notes, [
@@ -1641,7 +1640,7 @@ test("an asset that a left-out source's earlier import added isn't offered for r
   assert.deepEqual(savedOf(moved), [["yahoo-asset", "100"]]);
   // And when an account that tracks transactions holds the new asset, it isn't removable either.
   const [tracked] = plan(later, {
-    account: folio2Out, asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id), heldElsewhere: tracking,
+    account: folio2Out, asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id)!, heldElsewhere: tracking,
   });
   assert.deepEqual(tracked.positions.map((p) => [p.include, p.removable]), [[false, undefined], [true, undefined]]);
   assert.equal(tracked.positions[1].notes.at(-1), LEFT_OUT);
@@ -1649,7 +1648,7 @@ test("an asset that a left-out source's earlier import added isn't offered for r
   // Left out for overlap: its units aren't removable, and importing it would take folio 2's.
   const amfiRecords = recordsOf(plan(statementOf("2025-03-31", folioOf("1", flexi("60")), folioOf("2", flexi("40"))), { asset: () => amfi })[0]);
   const [overlap] = plan(later, {
-    account: folio2Out, asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => amfiRecords.get(s.id), heldElsewhere: tracking,
+    account: folio2Out, asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => amfiRecords.get(s.id)!, heldElsewhere: tracking,
   });
   const [row] = overlap.positions;
   assert.deepEqual([row.include, row.removable, undecided(row, noChoices)], [false, undefined, false]);
@@ -1734,7 +1733,7 @@ test("removing a holding that a left-out source's earlier import added clears it
   const U = "INEZ90U01013";
   const [sold] = plan(statementOf("2025-04-30", demat(1, share(S, "100")), demat(2, share(S, "50"), share(U, "20"))), {
     account: withoutDemat2, existing: () => sharesHeld([S, "150"], [U, "30"]),
-    remembered: (s) => new Map([["demat|1|1", recorded(S, U)], ["demat|2|2", recorded(S, U)]]).get(s.id),
+    remembered: (s) => new Map([["demat|1|1", recorded(S, U)], ["demat|2|2", recorded(S, U)]]).get(s.id)!,
   });
   const kept = sold.positions.find((p) => p.ref === ref(U))!;
   assert.deepEqual(recordedRefs(sold), [["demat|1|1", [ref(S), ref(U)]]]);
@@ -1798,7 +1797,7 @@ test("a fund that an earlier import of a folio the statement doesn't list added 
   // April's statement lists only folio 91234567 / 12.
   const april = { ...march, date: "2025-04-30", sources: march.sources.slice(0, 1) };
   const omitted = unlistedOf(records, balancedFolio, otherFolio);
-  const [account] = plan(april, { existing: () => heldAfter(first, "2025-03-31"), remembered: (s) => records.get(s.id), unlisted: omitted });
+  const [account] = plan(april, { existing: () => heldAfter(first, "2025-03-31"), remembered: (s) => records.get(s.id)!, unlisted: omitted });
   assert.deepEqual(account.unlisted.flatMap((u) => u.keys), [`key of ${balancedFolio}`, `key of ${otherFolio}`]);
   const row = (isin: string) => account.positions.find((p) => p.ref === ref(isin));
   // The folio's own funds come from the statement, without a note.
@@ -1810,7 +1809,7 @@ test("a fund that an earlier import of a folio the statement doesn't list added 
   // Kept, the records stay as they are; so the next import says the same.
   assert.deepEqual(unlistedRefs(account, noChoices), []);
   const [may] = plan({ ...april, date: "2025-05-31" }, {
-    existing: () => heldAfter(account, "2025-04-30"), remembered: (s) => records.get(s.id), unlisted: omitted,
+    existing: () => heldAfter(account, "2025-04-30"), remembered: (s) => records.get(s.id)!, unlisted: omitted,
   });
   assert.deepEqual(may.positions.find((p) => p.ref === ref("INFZ90K01BA1"))!.notes, [UNLISTED_NOTE]);
   // Turned around in the planner, it's removed, and so is it from its folio's record.
@@ -1821,26 +1820,26 @@ test("a fund that an earlier import of a folio the statement doesn't list added 
   // Listed again, the folio's record is its own: its fund is the statement's, or gone without it.
   const june = { ...march, date: "2025-06-30", sources: march.sources.slice(0, 2) };
   const [back] = plan(june, {
-    existing: () => heldAfter(account, "2025-04-30"), remembered: (s) => records.get(s.id), unlisted: unlistedOf(records, otherFolio),
+    existing: () => heldAfter(account, "2025-04-30"), remembered: (s) => records.get(s.id)!, unlisted: unlistedOf(records, otherFolio),
   });
   const balanced = back.positions.find((p) => p.ref === ref("INFZ90K01BA1"))!;
   assert.deepEqual([balanced.lines.length, balanced.include, balanced.notes], [1, true, []]);
   const sold = { ...june, sources: [march.sources[0], { ...march.sources[1], holdings: [] }] };
   const [gone] = plan(sold, {
-    existing: () => heldAfter(account, "2025-04-30"), remembered: (s) => records.get(s.id), unlisted: unlistedOf(records, otherFolio),
+    existing: () => heldAfter(account, "2025-04-30"), remembered: (s) => records.get(s.id)!, unlisted: unlistedOf(records, otherFolio),
   });
   const without = gone.positions.find((p) => p.ref === ref("INFZ90K01BA1"));
   assert.deepEqual(asking(without!), [ref("INFZ90K01BA1"), "missing", ["Fictiva Mutual Fund, folio 91234570/0"], []]);
 
   // Without a record of the folio, such as an unindexed one, its fund is kept with no note, as before.
-  const [unindexed] = plan(april, { existing: () => heldAfter(first, "2025-03-31"), remembered: (s) => records.get(s.id) });
+  const [unindexed] = plan(april, { existing: () => heldAfter(first, "2025-03-31"), remembered: (s) => records.get(s.id)! });
   assert.deepEqual(unindexed.positions.find((p) => p.ref === ref("INFZ90K01BA1"))!.notes, []);
 });
 
 test("a statement row replaces units an unlisted source added, and its record forgets them", () => {
   const records = new Map([["demat|1|1", recorded(S)], ["demat|2|2", recorded(S, T)]]);
   const [account] = plan(statementOf("2025-04-30", demat(1, share(S, "150"))), {
-    existing: () => sharesHeld([S, "150"], [T, "10"]), remembered: (s) => records.get(s.id), unlisted: unlistedOf(records, "demat|2|2"),
+    existing: () => sharesHeld([S, "150"], [T, "10"]), remembered: (s) => records.get(s.id)!, unlisted: unlistedOf(records, "demat|2|2"),
   });
   const [listed, other] = account.positions;
   assert.deepEqual([listed.ref, listed.include, listed.notes], [ref(S), true, []]);
@@ -1931,7 +1930,7 @@ test("a holding a listed source no longer lists is kept when an unlisted source 
   const U = "INEZ90U01013";
   const records = new Map([["demat|1|1", recorded(S, U)], ["demat|2|2", recorded(U)], ["demat|3|3", recorded(U)]]);
   const preview = (unlisted: NonNullable<PlanInput["unlisted"]>, account: PlanInput["account"] = () => "holdings-1") => plan(statementOf("2025-04-30", demat(1, share(S, "100")), demat(3, share(U, "5"))), {
-    account, existing: () => sharesHeld([S, "100"], [U, "30"]), remembered: (s) => records.get(s.id), unlisted,
+    account, existing: () => sharesHeld([S, "100"], [U, "30"]), remembered: (s) => records.get(s.id)!, unlisted,
   })[0].positions.find((p) => p.ref === ref(U));
   // Demat account 3 lists U, so the statement's units replace the account's.
   const listed = preview(unlistedOf(records, "demat|2|2"));
@@ -1945,7 +1944,7 @@ test("a holding a listed source no longer lists is kept when an unlisted source 
     UNLISTED_TOO,
   ]);
   const [account] = plan(statementOf("2025-04-30", demat(1, share(S, "100"))), {
-    existing: () => sharesHeld([S, "100"], [U, "30"]), remembered: (s) => records.get(s.id), unlisted: unlistedOf(records, "demat|2|2"),
+    existing: () => sharesHeld([S, "100"], [U, "30"]), remembered: (s) => records.get(s.id)!, unlisted: unlistedOf(records, "demat|2|2"),
   });
   const row = account.positions.find((p) => p.ref === ref(U))!;
   assert.equal(row.include, true);
@@ -1961,7 +1960,7 @@ test("a holding a listed source no longer lists is kept when an unlisted source 
   // A left-out source's record as well as an unlisted one's, and no listed source's.
   const both = plan(statementOf("2025-04-30", demat(1, share(S, "100")), demat(3, share(S, "1"))), {
     account: (s) => (s.id === "demat|3|3" ? undefined : "holdings-1"),
-    existing: () => sharesHeld([S, "100"], [U, "30"]), remembered: (s) => (s.id === "demat|1|1" ? recorded(S) : records.get(s.id)),
+    existing: () => sharesHeld([S, "100"], [U, "30"]), remembered: (s) => (s.id === "demat|1|1" ? recorded(S) : records.get(s.id)!),
     unlisted: unlistedOf(records, "demat|2|2"),
   })[0].positions.find((p) => p.ref === ref(U))!;
   assert.deepEqual([both.include, both.notes], [true, [
@@ -1974,19 +1973,19 @@ test("an asset that an unlisted source's earlier import added isn't offered for 
   const records = recordsOf(plan(statementOf("2025-03-31", folioOf("1", flexi("60")), folioOf("2", flexi("40"))), { asset: () => yahoo })[0]);
   const later = statementOf("2025-04-30", folioOf("1", flexi("66")));
   const folio2 = unlistedOf(records, "folio|2|amc:Fictiva Mutual Fund");
-  const [moved] = plan(later, { asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id), unlisted: folio2 });
+  const [moved] = plan(later, { asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id)!, unlisted: folio2 });
   const [listed, old] = moved.positions;
   assert.deepEqual([listed.include, listed.replaces, old.include, old.replacedBy], [false, undefined, true, undefined]);
   assert.deepEqual(old.notes.at(-1), UNLISTED_TOO);
   assert.deepEqual(savedOf(moved), [["yahoo-asset", "100"]]);
   // Without it, the old asset is offered for replacement, as before.
-  const [alone] = plan(later, { asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id) });
+  const [alone] = plan(later, { asset: () => amfi, existing: () => heldBefore(yahoo, "100"), remembered: (s) => records.get(s.id)! });
   assert.deepEqual([alone.positions[0].replaces, alone.positions[1].replacedBy], [[alone.positions[1].key], alone.positions[0].key]);
 
   // Left out for overlap: its units may include the unlisted folio's, so they aren't removable.
   const amfiRecords = recordsOf(plan(statementOf("2025-03-31", folioOf("1", flexi("60")), folioOf("2", flexi("40"))), { asset: () => amfi })[0]);
   const overlap = (unlisted?: PlanInput["unlisted"]) => plan(later, {
-    asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => amfiRecords.get(s.id), heldElsewhere: tracking, unlisted,
+    asset: () => amfi, existing: () => flexiAsset("100"), remembered: (s) => amfiRecords.get(s.id)!, heldElsewhere: tracking, unlisted,
   })[0].positions[0];
   assert.deepEqual(overlap().removable?.map((s) => s.label), ["Fictiva Mutual Fund, folio 1"]);
   const row = overlap(unlistedOf(amfiRecords, "folio|2|amc:Fictiva Mutual Fund"));
@@ -1997,11 +1996,11 @@ test("an asset that an unlisted source's earlier import added isn't offered for 
 
 // Demat account 2 now goes to Other shares, and demat account 3 is left out; the rest go to Shares.
 const toOtherShares = (s: Source) => (s.id === "demat|2|2" ? "holdings-2" : s.id === "demat|3|3" ? undefined : "holdings-1");
-const accountName = (id: string) => ({ "holdings-1": "Shares", "holdings-2": "Other shares" })[id];
+const accountName = (id: string) => ({ "holdings-1": "Shares", "holdings-2": "Other shares" })[id]!;
 /** Shares' plan: it held `held`, and `records` are what earlier imports into it recorded, by source ID. */
 const sharesPlan = (holdings: Holdings, held: ExistingSnapshot, records: Records, more: Partial<PlanInput> = {}) => plan(holdings, {
   account: toOtherShares, accountName, existing: (id) => (id === "holdings-1" ? held : none),
-  remembered: (s, id) => (id === "holdings-1" && records.get(s.id)) || new Map(), ...more,
+  remembered: (s, id) => (id === "holdings-1" && records.get(s.id)!) || new Map(), ...more,
 })[0];
 const UNSURE = "A listed holding lacks a comparable identifier, so this earlier imported holding is kept. Check it in Wealthfolio after saving.";
 /** A share the statement prints without an ISIN, and that's left out of the import. */
@@ -2086,7 +2085,7 @@ test("a moved folio's earlier import keeps an old asset from replacement, overla
   const first = (chosen: ChosenAsset) => recordsOf(plan(statementOf("2025-03-31", folioOf("1", flexi("60")), folioOf("2", flexi("40"))), { asset: () => chosen })[0]);
   const inShares = (records: Records, existing: ExistingSnapshot, more: Partial<PlanInput> = {}) => plan(later, {
     account: folio2Moved, accountName, asset: () => amfi, existing: (id) => (id === "holdings-1" ? existing : none),
-    remembered: (s, id) => (id === "holdings-1" ? records.get(s.id) : new Map()), ...more,
+    remembered: (s, id) => (id === "holdings-1" ? records.get(s.id)! : new Map()), ...more,
   })[0];
   // Confirmed to another asset: replacing the old one would take folio 2's units with it.
   const yahooRecords = first(yahoo);
@@ -2096,7 +2095,7 @@ test("a moved folio's earlier import keeps an old asset from replacement, overla
   // Without folio 2's record there, the old asset is offered for replacement, as before.
   const [alone] = plan(later, {
     account: folio2Moved, accountName, asset: () => amfi, existing: (id) => (id === "holdings-1" ? heldBefore(yahoo, "100") : none),
-    remembered: (s, id) => (id === "holdings-1" && s.id.includes("folio|1|") ? yahooRecords.get(s.id) : new Map()),
+    remembered: (s, id) => (id === "holdings-1" && s.id.includes("folio|1|") ? yahooRecords.get(s.id)! : new Map()),
   });
   assert.deepEqual([alone.positions[0].replaces, alone.positions[1].replacedBy], [[alone.positions[1].key], alone.positions[0].key]);
   // Left out for overlap: the account's units may include folio 2's, so they aren't removable.
@@ -2202,7 +2201,7 @@ test("bonds and NPS schemes priced from statements keep their identity and print
   for (const holdings of [nsdl, cdsl]) {
     const bondOrNps = (h: StatementHolding) => h.kind === "bond" || h.kind === "nps";
     const sources = holdings.sources.filter((s) => s.holdings.some(bondOrNps));
-    const [account] = plan({ ...holdings, sources }, { asset: (h) => (bondOrNps(h) ? fromStatements(h) : undefined)! });
+    const [account] = plan({ ...holdings, sources }, { asset: (h) => (bondOrNps(h) ? fromStatements(h) : undefined) });
     const saved = snapshotOf(account, noChoices).holdings;
     const priced = new Map(pricesToSave(account, noChoices).map((p) => [p.ref, p.price]));
     for (const h of sources.flatMap((s) => s.holdings.filter(bondOrNps))) {
@@ -2793,7 +2792,7 @@ test("a split recorded since an older snapshot is flagged, not carried", async (
     ] satisfies [string | Date | null | undefined, string[]][]) {
       for (const timeZone of everywhere) {
         const expected = flagged!.includes(timeZone) ? ["share"] : [];
-        assert.deepEqual([...splitSince(existing, "2025-03-31", [split(date!)], timeZone)], expected, `${date} in ${timeZone}`);
+        assert.deepEqual([...splitSince(existing, "2025-03-31", [split(date)], timeZone)], expected, `${date} in ${timeZone}`);
       }
     }
     for (const timeZone of everywhere) {
@@ -3096,7 +3095,7 @@ test("a summary line with a figure cas_parse.py read from numbers printed separa
   const [, liquid] = data.folios[0].schemes;
   // A name's last "1" printed right before a cost of 1,00,000.00 reads as a cost of 11,00,000.00.
   data.folios[0].schemes[1] = { ...liquid, valuation: { ...liquid.valuation, cost: "1100000.00" } };
-  const warning = (isin: string | null, amount = "11,00,000.00", parts = "1 + 1,00,000.00", field = "Cost") =>
+  const warning = (isin: string | null, amount = "11,00,000.00", parts = "1 + 1,00,000.00", field: SummaryField = "Cost") =>
     `summary ${field} ${amount} (printed as ${parts}) may be two numbers; line ISIN ${isin}, folio ${data.folios[0].folio}, scheme code ${liquid.rta_code}`;
   const read = (warnings: string[]) => readHoldings({ ...data, parse_warnings: warnings });
   assert.ok(read([]).sources[0].holdings.some((h) => h.isin === liquid.isin));
@@ -3119,7 +3118,7 @@ test("a summary line with a figure cas_parse.py read from numbers printed separa
   assert.equal(read([warning(liquid.isin, "35,799.22", "3 + 5,799.22")]).leftOut[0]?.reason, `Its cost, 35,799.22, was read from numbers printed separately, 3 and 5,799.22, ${tail}`);
   assert.equal(read([warning(liquid.isin, "2911.4521", "2 + 911.4521", "NAV")]).leftOut[0]?.reason, `Its NAV, 2911.4521, was read from numbers printed separately, 2 and 911.4521, ${tail}`);
   assert.equal(read([warning(liquid.isin, "12.296", "1 + 2.296", "Balance")]).leftOut[0]?.reason, `Its unit balance, 12.296, was read from numbers printed separately, 1 and 2.296, ${tail}`);
-  const clipped = (field: string) => `summary ${field} 2,34,567.00 (following 1) may be missing leading digits; line ISIN ${liquid.isin}, folio ${data.folios[0].folio}, scheme code ${liquid.rta_code}`;
+  const clipped = (field: SummaryField) => `summary ${field} 2,34,567.00 (following 1) may be missing leading digits; line ISIN ${liquid.isin}, folio ${data.folios[0].folio}, scheme code ${liquid.rta_code}`;
   data.folios[0].schemes[1] = { ...liquid, valuation: { ...liquid.valuation, cost: "234567.00" } };
   assert.deepEqual(read([clipped("Cost")]).leftOut.map((line) => line.reason), [
     "Its cost, 2,34,567.00, may be missing leading digits, so the line may have been misread. Check it against the PDF.",
@@ -3236,7 +3235,7 @@ test("a misread line's fund keeps the account's units, cost, price and import re
   const kept = MISREAD.map((isin) => ({ assetId: `asset-${isin}`, symbol: isin, quantity: "100", currency: "INR", averageCost: "10" }));
   // By the asset confirmed for the line, or else by the identifiers the earlier import recorded.
   for (const confirmed of [asset, (h: StatementHolding) => (misread.has(h) ? undefined : asset(h))]) {
-    const [account] = plan(holdings, { asset: confirmed, existing: () => existing, remembered: (s) => earlier.get(s.id) });
+    const [account] = plan(holdings, { asset: confirmed, existing: () => existing, remembered: (s) => earlier.get(s.id)! });
     const held = account.positions.filter((p) => p.misread);
     assert.deepEqual(held.map((p) => [p.ref, p.lines.length, p.include]), MISREAD.map((isin) => [ref(isin), 0, true]));
     assert.deepEqual(held[0].notes, [
@@ -3263,7 +3262,7 @@ test("a misread line's fund keeps the account's units, cost, price and import re
   }
   // Without its price on or before the date, the row says what Wealthfolio does.
   const unpriced = { ...existing, positions: [position(MISREAD[0], { manual: true }), ...existing.positions.slice(1)] };
-  const [account] = plan(holdings, { existing: () => unpriced, remembered: (s) => earlier.get(s.id) });
+  const [account] = plan(holdings, { existing: () => unpriced, remembered: (s) => earlier.get(s.id)! });
   assert.match(account.positions.find((p) => p.ref === ref(MISREAD[0]))!.notes[1], /no price on or before this date.*average cost as its price/);
 });
 

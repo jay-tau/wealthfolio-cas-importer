@@ -49,11 +49,17 @@ let investorKey: typeof import("../src/lib/choices.ts").investorKey;
 let sourceKey: typeof import("../src/lib/choices.ts").sourceKey;
 let holdingKey: typeof import("../src/lib/choices.ts").holdingKey;
 let LEFT_OUT: typeof import("../src/lib/choices.ts").LEFT_OUT;
-let active: Run | undefined;
+let active: Run<ActiveProps> | undefined;
 const originalDocument = (globalThis as unknown as FakeGlobals).document;
 
 type ReviewProps = Parameters<typeof HoldingsImport>[0];
-type Run = ReturnType<typeof controller>;
+type Run<Props = TestProps> = {
+  flush(): Promise<void>;
+  update(patch: Partial<Props>): void;
+  resize(value: boolean): void;
+  readonly tree: ReactNode;
+  dispose(): void;
+};
 type HostApi = ReviewProps["ctx"]["api"];
 type HostAccount = Pick<Account, "id" | "name" | "trackingMode" | "isArchived"> & Partial<Pick<Account,
   "currency" | "isActive" | "provider" | "providerAccountId" | "accountNumber" | "isDefault">> & { accountType?: string; group?: Account["group"] | null };
@@ -64,8 +70,9 @@ type HostHolding = Pick<Holding, "holdingType" | "localCurrency"> & {
 };
 type HostSnapshot = Pick<SnapshotInfo, "snapshotDate" | "source"> & Partial<SnapshotInfo>;
 type HostActivity = Pick<ActivityDetails, "accountId" | "assetId" | "activityType" | "status" | "quantity"> & Partial<Pick<ActivityDetails, "assetSymbol" | "exchangeMic" | "currency" | "unitPrice" | "amount" | "fee" | "needsReview">> & { date?: string };
-type HostSearch = Partial<SymbolSearchResult> & Pick<SymbolSearchResult, "symbol"> & { exactMatch?: boolean; pricingMode?: string; quoteMode?: string };
+type HostSearch = Partial<SymbolSearchResult> & Pick<SymbolSearchResult, "symbol" | "quoteType"> & { exactMatch?: boolean; pricingMode?: string; quoteMode?: string };
 type HostProfile = Partial<Omit<Asset, "metadata">> & { pricingMode?: string; quoteMode?: string; metadata?: Asset["metadata"] | null };
+type HostQuote = Pick<Quote, "close" | "timestamp" | "currency"> & Partial<Quote>;
 type HostRoute = Parameters<HostApi["navigation"]["navigate"]>[0];
 type SavedRows = [string, [string, string][]][];
 type SavedDated = [string, [string, string][], string | undefined][];
@@ -92,7 +99,7 @@ type HostApiMock = {
   accounts?: { create: (payload: ReturnType<typeof newAccount>) => Promise<HostAccount | null | undefined> };
   navigation?: { navigate: (route: Parameters<HostApi["navigation"]["navigate"]>[0]) => Promise<unknown> };
   quotes?: {
-    getHistory: (id: string) => Promise<Partial<Quote>[]>;
+    getHistory: (id: string) => Promise<HostQuote[]>;
     update?: (id: string, quote: Quote) => Promise<unknown>;
   };
   query?: { invalidateQueries: HostApi["query"]["invalidateQueries"] };
@@ -105,13 +112,15 @@ type TestProps = Omit<ReviewProps, "ctx" | "statement" | "accounts" | "allAccoun
   accounts: HostAccount[];
   allAccounts: HostAccount[];
   accountChoices: HoldingsAccountChoices;
-  fundChoices: Record<string, FundSelection>;
+  fundChoices: Record<string, FundSelection | undefined>;
   amfi: Pick<ReviewProps["amfi"], "status" | "searches">;
   onCreated?: (accounts: HostAccount[]) => void;
 };
 type FormProps = Omit<Parameters<typeof StatementForm>[0], "ctx"> & {
   ctx: { api: { secrets: { get: (...args: Parameters<HostApi["secrets"]["get"]>) => Promise<string | null>; set?: (...args: Parameters<HostApi["secrets"]["set"]>) => Promise<unknown>; delete?: (...args: Parameters<HostApi["secrets"]["delete"]>) => Promise<unknown> }; logger: { error: (message: string) => void; warn?: (message: string) => void }; toast?: { error: (message: string) => unknown } }; assets: Pick<ReviewProps["ctx"]["assets"], "getBlob"> };
 };
+type PriceProps = { ctx: { api: { assets: { getProfile: (id: string) => Promise<HostProfile> } } }; item: Pick<FundItem, "noun">; fund: ChosenFund };
+type ActiveProps = TestProps | FormProps | Parameters<typeof Footer>[0] | Parameters<typeof import("../src/pages/import-page.tsx").ImportPage>[0] | Parameters<typeof ReadyTable>[0] | PriceProps | { changing?: string };
 type TestDocument = Pick<Document, "hasFocus"> & {
   activeElement: FocusTarget | null;
   body: FocusTarget;
@@ -394,12 +403,14 @@ after(() => server?.close());
 
 // Only the controller and its hooks run. Child components stay React elements, exposing their
 // real callbacks without reproducing DOM behavior or Wealthfolio's UI implementation.
-function controller<Props extends object>(props: Props, Component: (props: Props) => ReactNode = HoldingsImport as (props: Props) => ReactNode, { wide = true } = {}) {
+function controller(props: TestProps): Run<TestProps>;
+function controller<Props extends object>(props: Props, Component: (props: Props) => ReactNode, options?: { wide?: boolean }): Run<Props>;
+function controller<Props extends object>(props: Props, Component: (props: never) => ReactNode = HoldingsImport, { wide = true } = {}): Run<Props> {
   const slots: { value?: unknown; deps?: readonly unknown[]; cleanup?: ReturnType<EffectCallback> }[] = [];
   let cursor: number;
   let dirty = true;
   let effects: (() => void)[] = [];
-  let tree: ReactElement<TreeProps> | undefined;
+  let tree: ReactNode;
   const memo = <T>(fn: () => T, deps?: readonly unknown[]): T => {
     const i = cursor++;
     if (!slots[i] || !deps || deps.some((d, j) => !Object.is(d, slots[i].deps![j]))) slots[i] = { value: fn(), deps };
@@ -438,7 +449,7 @@ function controller<Props extends object>(props: Props, Component: (props: Props
           dirty = false;
           cursor = 0;
           (globalThis as unknown as FakeGlobals).reviewHooks = hooks;
-          tree = Component(props) as ReactElement<TreeProps>;
+          tree = Component(props as never);
           const pending = effects;
           effects = [];
           pending.forEach((fn) => fn());
@@ -485,7 +496,7 @@ function nodes(node: ReactNode): TreeNode[] {
   if (Array.isArray(node)) return node.flatMap(nodes);
   return [node as TreeNode, ...nodes((node as WalkValue).props?.children)];
 }
-const find = <Name extends keyof Component>(run: Pick<Run, "tree">, name: Name): Parameters<Component[Name]>[0] | undefined =>
+const find = <Name extends keyof Component>(run: { tree: ReactNode }, name: Name): Parameters<Component[Name]>[0] | undefined =>
   nodes(run.tree).find((node): node is ComponentNode<Name> => node.type?.name === name)?.props;
 const holding = (isin: string | null): StatementHolding => ({ kind: "share" as const, name: `Example ${isin}`, isin, rta: null, rtaCode: null, units: "10", price: "2", value: "20", cost: null });
 const source = (id: string, holdings: StatementHolding[]): Source => ({ id, kind: "demat" as const, label: id, title: `${id} demat account`, holdings });
@@ -515,7 +526,7 @@ function setup(sources: Source[], choices = true) {
     amfi: { status: "off", searches: 0 }, visit: {}, busy: "", setBusy() {}, onRemember() {}, onAnother() {},
   };
   active = controller(props);
-  return { run: active, props, api, logged };
+  return { run: active as Run<TestProps>, props, api, logged };
 }
 
 for (const [position, observe] of [["sticky", true], ["static", true], [undefined, true], ["sticky", false]] as const) {
@@ -548,7 +559,7 @@ for (const [position, observe] of [["sticky", true], ["static", true], [undefine
       assert.equal(element, header);
       return { position };
     };
-    let resize;
+    let resize: (() => void) | undefined;
     let disconnected = false;
     const observed: FocusTarget[] = [];
     if (observe) (globalThis as unknown as FakeGlobals).ResizeObserver = class {
@@ -602,8 +613,8 @@ for (const moved of ["stayed", "another control", "host"]) {
     const focused: string[] = [];
     document.getElementById = (id) => ({ dataset: {}, focus() { focused.push(id); }, scrollIntoView() {} });
     for (const failed of [true, false]) {
-      let finish;
-      api.snapshots.getAll = () => new Promise((resolve, reject) => { finish = failed ? reject : resolve; });
+      let finish: ((value: HostSnapshot[] | Error) => void) | undefined;
+      api.snapshots.getAll = () => new Promise((resolve, reject) => { finish = failed ? reject : resolve as (value: HostSnapshot[] | Error) => void; });
       find(run, "Footer")!.go!.onClick();
       await run.flush();
       assert.equal(find(run, "Footer")!.go!.label, "Try again");
@@ -647,7 +658,7 @@ for (const failed of [false, true]) {
     assert.equal(find(run, "ReadyTable")!.handlers.nag, true);
     let focused = false;
     document.getElementById = () => ({ dataset: {}, focus() { focused = true; }, scrollIntoView() {} });
-    let resolve;
+    let resolve: ((value: HostSnapshot[]) => void) | undefined;
     api.snapshots.getAll = () => new Promise((done) => { resolve = done; });
     if (failed) find(run, "Footer")!.go!.onClick();
     else find(run, "SaveTo")!.onChange(sourceKey(x), "A");
@@ -690,7 +701,7 @@ test("an earlier plan failure does not close Change while a new destination's pl
   ready = find(run, "ReadyTable")!;
   assert.equal(ready.handlers.changing, "|ISINX@XBOM");
   assert.equal(find(run, "Footer")!.go!.label, "Try again");
-  let resolve;
+  let resolve: ((value: HostSnapshot[]) => void) | undefined;
   api.snapshots.getAll = (id) => id === "B" ? new Promise((done) => { resolve = done; }) : Promise.resolve([]);
   find(run, "SaveTo")!.onChange(sourceKey(x), "B");
   await run.flush();
@@ -710,7 +721,7 @@ test("a merged unplanned Change follows its selected holding when the old row su
   const y = source("Y", [two]);
   const { run: initial, props } = setup([x, y]);
   props.accountChoices = {};
-  for (const choice of Object.values(props.fundChoices)) choice.fund!.symbol = "SHARED";
+  for (const choice of Object.values(props.fundChoices)) choice!.fund!.symbol = "SHARED";
   initial.dispose();
   // Render the open child panel before effects, as React does, to catch a stale merged-row crash.
   const run = active = controller(props, (p) => {
@@ -819,7 +830,7 @@ for (const reason of ["overlap", "misread"]) {
 test("an open Change follows a resolved asset's new position key after a host refresh", async () => {
   const h = holding("ISINX");
   const { run, props, api } = setup([source("X", [h])]);
-  props.fundChoices[holdingKey(h)].fund!.assetId = "asset";
+  props.fundChoices[holdingKey(h)]!.fund!.assetId = "asset";
   let symbol = "ISINX";
   api.assets.getProfile = async () => ({ instrumentSymbol: symbol, instrumentExchangeMic: "XBOM", quoteMode: "MARKET" as const });
   await run.flush();
@@ -1227,7 +1238,7 @@ test("a typed search settled by a scope change cannot put its old results back",
   let question = find(run, "QuestionCard")!;
   question.searches.setText(question.item.key, "typed code");
   await run.flush();
-  let resolve;
+  let resolve: ((value: HostSearch[]) => void) | undefined;
   api.market.searchTicker = () => new Promise((done) => { resolve = done; });
   question = find(run, "QuestionCard")!;
   question.searches.search(question.item);
@@ -1247,7 +1258,7 @@ test("typed results leave focus where the user moved it during the search", asyn
   let question = find(run, "QuestionCard")!;
   question.searches.setText(question.item.key, "code");
   await run.flush();
-  let resolve;
+  let resolve: ((value: HostSearch[]) => void) | undefined;
   api.market.searchTicker = () => new Promise((done) => { resolve = done; });
   question = find(run, "QuestionCard")!;
   question.searches.search(question.item);
@@ -1264,7 +1275,7 @@ test("an AMFI match does not remove a question the user has started interacting 
   const fund = { ...holding("INFZ90A01017"), kind: "fund" as const, name: "Example Fund - Direct Plan - Growth" };
   const { run, api } = setup([source("X", [fund])], false);
   await run.flush();
-  let resolve;
+  let resolve: ((value: HostSearch[]) => void) | undefined;
   api.market.searchTicker = () => new Promise((done) => { resolve = done; });
   let question = find(run, "QuestionCard")!;
   question.searches.retry(question.item);
@@ -1340,7 +1351,7 @@ test("typed results receive focus when the user has stayed on the search control
   let question = find(run, "QuestionCard")!;
   question.searches.setText(question.item.key, "code");
   await run.flush();
-  let resolve;
+  let resolve: ((value: HostSearch[]) => void) | undefined;
   api.market.searchTicker = () => new Promise((done) => { resolve = done; });
   question = find(run, "QuestionCard")!;
   question.searches.search(question.item);
@@ -1408,7 +1419,7 @@ test("saving waits for a plan prepared from the current destination", async () =
   props.onRemember = () => remembered++;
   await run.flush();
   assert.equal(find(run, "Footer")!.action.disabled, false);
-  let resolve;
+  let resolve: ((value: HostSnapshot[]) => void) | undefined;
   api.snapshots.getAll = () => new Promise((done) => { resolve = done; });
   find(run, "SaveTo")!.onChange(investorKey("TEST"), "B");
   await run.flush();
@@ -1432,7 +1443,7 @@ test("the result repeats plan differences only for snapshots that were saved", a
   for (const failed of [false, true]) {
     const fund = { ...holding("INFZ90A01017"), kind: "fund" as const, name: "Example Fund - Direct Plan - Growth" };
     const { run, api, props } = setup([source("X", [fund])]);
-    props.fundChoices[holdingKey(fund)].fund!.name = "Example Fund - Regular Plan - Growth";
+    props.fundChoices[holdingKey(fund)]!.fund!.name = "Example Fund - Regular Plan - Growth";
     api.snapshots.save = async () => { if (failed) throw new Error("made-up failure"); };
     api.storage.set = async () => {};
     api.query = { invalidateQueries() {} };
@@ -1508,7 +1519,7 @@ test("changing a holding into another row clears that row's old total cost witho
   await run.flush();
   ready = find(run, "ReadyTable")!;
   const changing = ready.rows.find((row) => row.item.isin === x.isin);
-  nodes(ready.handlers.changePanel(changing!)).find((node): node is ComponentNode<"Picker"> => node.type?.name === "Picker")!.props.onUse(props.fundChoices[holdingKey(y)].fund!);
+  nodes(ready.handlers.changePanel(changing!)).find((node): node is ComponentNode<"Picker"> => node.type?.name === "Picker")!.props.onUse(props.fundChoices[holdingKey(y)]!.fund!);
   await run.flush();
   ready = find(run, "ReadyTable")!;
   const merged = ready.rows.find((row) => row.position.ref === "ISINY@XBOM")!;
@@ -1529,7 +1540,7 @@ test("answering a holding as an existing row clears that row's old total and ope
   await run.flush();
   find(run, "ReadyTable")!.handlers.onDraft("200");
   await run.flush();
-  find(run, "QuestionCard")!.onAnswer({ fund: props.fundChoices[holdingKey(y)].fund! });
+  find(run, "QuestionCard")!.onAnswer({ fund: props.fundChoices[holdingKey(y)]!.fund! });
   await run.flush();
   ready = find(run, "ReadyTable")!;
   assert.equal(ready.rows[0].position.units, "20");
@@ -1631,7 +1642,7 @@ test("saving a shared overlap includes every contributing holding and either war
   const one = { ...holding("INFZ90A01017"), kind: "fund" as const };
   const two = { ...holding("INFZ90B01015"), kind: "fund" as const };
   const { run, props, api } = setup([{ ...source("X", [one, two]), kind: "folio" as const }]);
-  for (const choice of Object.values(props.fundChoices)) choice.fund!.symbol = "SHARED";
+  for (const choice of Object.values(props.fundChoices)) choice!.fund!.symbol = "SHARED";
   props.allAccounts = [...props.allAccounts, { id: "T", name: "Mutual funds", trackingMode: "TRANSACTIONS" as const, isArchived: false }];
   api.portfolio.getHoldings = async (id) => id !== "T" ? [] : [{
     holdingType: "security" as const, quantity: "20", localCurrency: "INR", instrument: { id: "shared", symbol: "SHARED", name: "Shared Fund", quoteMode: "MARKET" as const },
@@ -1732,7 +1743,7 @@ test("an empty or failed button search returns focus to its field unless the use
     let question = find(run, "QuestionCard")!;
     question.searches.setText(question.item.key, "typed code");
     await run.flush();
-    let finish;
+    let finish: (() => void) | undefined;
     api.market.searchTicker = () => new Promise((resolve, reject) => {
       finish = () => failed ? reject(new Error("made-up failure")) : resolve([]);
     });
@@ -1741,7 +1752,7 @@ test("an empty or failed button search returns focus to its field unless the use
     question.searches.search(question.item);
     await run.flush();
     if (moved) document.activeElement = { control: "somewhere else" };
-    let focused;
+    let focused: string | undefined;
     document.getElementById = (id) => ({ dataset: {}, focus() { focused = id; }, scrollIntoView() {} });
     finish!();
     await run.flush();
@@ -1756,8 +1767,8 @@ test("the saved result preserves a plan conflict from the second statement holdi
   const regular = { ...holding("INFZ90B01015"), kind: "fund" as const, name: "Example Fund - Regular Plan - Growth" };
   const { run, props, api } = setup([source("X", [direct, regular])]);
   for (const choice of Object.values(props.fundChoices)) {
-    choice.fund!.symbol = "SHARED";
-    choice.fund!.name = direct.name;
+    choice!.fund!.symbol = "SHARED";
+    choice!.fund!.name = direct.name;
   }
   api.snapshots.save = async () => {};
   api.storage.set = async () => {};
@@ -1808,8 +1819,8 @@ test("a merged row can change its second statement holding without changing the 
   const two = holding("ISINY");
   const { run, props } = setup([source("X", [one, two])]);
   for (const choice of Object.values(props.fundChoices)) {
-    choice.fund!.symbol = "SHARED";
-    choice.fund!.name = "Shared listing";
+    choice!.fund!.symbol = "SHARED";
+    choice!.fund!.name = "Shared listing";
   }
   await run.flush();
   let ready = find(run, "ReadyTable")!;
@@ -1983,7 +1994,7 @@ test("a remembered Yahoo holdings row refreshes its price-only asset when Change
   const { ReadyTable } = await server.ssrLoadModule("/src/components/review/ready.tsx") as typeof import("../src/components/review/ready.tsx");
   const fund = { ...holding("INFZ90A01017"), kind: "fund" as const };
   const { run, props, api } = setup([source("X", [fund])]);
-  props.fundChoices[holdingKey(fund)].fund!.priceAssetId = "added-asset";
+  props.fundChoices[holdingKey(fund)]!.fund!.priceAssetId = "added-asset";
   const reads: string[] = [];
   let available = true;
   api.assets.getProfile = async (id) => {
@@ -2061,7 +2072,7 @@ async function leftOutEditor(mode: "account" | "holding" | "none" | "answer") {
   const b = source("B", [holding("ISINB")]);
   const ignored = source("ignored", [holding("ISINB")]);
   const { run, props, api } = setup([a, b, ignored]);
-  const answer = props.fundChoices[holdingKey(a.holdings[0])];
+  const answer = props.fundChoices[holdingKey(a.holdings[0])]!;
   if (mode !== "account") delete props.fundChoices[holdingKey(a.holdings[0])];
   props.accountChoices[sourceKey(ignored)] = LEFT_OUT;
   if (mode === "holding") props.accountChoices[sourceKey(a)] = LEFT_OUT;
@@ -2170,7 +2181,7 @@ test("Cancel keeps a reordered ready row visible so focus can return to its Chan
   assert.equal(ready.rows.findIndex((row) => row.id === edited.id), 3);
   assert.ok(visible(ready).some((row) => row.id === edited.id), "the open edit stays visible after the reorder");
   const focusId = ready.handlers.ids(ready.rows[3]).change;
-  let focused;
+  let focused: string | undefined;
   document.getElementById = (id) => {
     const current = find(run, "ReadyTable")!;
     if (!current || !visible(current).some((row) => current.handlers.ids(row).change === id)) return null;
@@ -2310,7 +2321,7 @@ test("a queued editor reminder does not take focus back from the host when a del
   const x = source("X", [holding("ISINX")]);
   const y = source("Y", [holding("ISINY")]);
   const { run, props, api } = setup([x, y]);
-  const answer = props.fundChoices[holdingKey(x.holdings[0])];
+  const answer = props.fundChoices[holdingKey(x.holdings[0])]!;
   delete props.fundChoices[holdingKey(x.holdings[0])];
   await run.flush();
   find(run, "QuestionCard")!.onAnswer(answer);
@@ -2323,7 +2334,7 @@ test("a queued editor reminder does not take focus back from the host when a del
   await run.flush();
   find(run, "ReadyTable")!.handlers.onDraft("200");
   await run.flush();
-  let resolve;
+  let resolve: ((value: HostSnapshot[]) => void) | undefined;
   api.snapshots.getAll = (id) => id === "B" ? new Promise((done) => { resolve = done; }) : Promise.resolve([]);
   find(run, "SaveTo")!.onChange(sourceKey(x), "B");
   await run.flush();
@@ -2620,7 +2631,7 @@ test("a holding held back by a line that may have been misread saves nothing, an
 
 for (const units of ["", "-1"]) {
   test(`a skipped holding beside a ${units ? "negative" : "blank"}-unit line kept only in leftOut gets the generic explanation`, async () => {
-    const statement = JSON.parse(await readFile("tests/fixtures/made-up-nsdl.json", "utf8"));
+    const statement: DepositoryData = JSON.parse(await readFile("tests/fixtures/made-up-nsdl.json", "utf8"));
     const account = statement.accounts[0];
     const share = account.equities[0];
     // Equal names must not hide a row that the source's holdings, misread and zero arrays omit.
@@ -2895,7 +2906,7 @@ test("retrying a failed snapshot replaces its repaired-price warning, but a stop
   const y = source("Y", [holding("ISINY")]);
   const { run, props, api, asked, saved, logged } = withNewAccounts([x, y]);
   for (const h of [x.holdings[0], y.holdings[0]]) {
-    Object.assign(props.fundChoices[holdingKey(h)].fund!, { assetId: h.isin, manual: true, statementPrices: true });
+    Object.assign(props.fundChoices[holdingKey(h)]!.fund!, { assetId: h.isin, manual: true, statementPrices: true });
   }
   api.assets.getProfile = async (id) => ({ instrumentSymbol: id, instrumentExchangeMic: "XBOM", quoteMode: "MANUAL" as const });
   const create = api.accounts!.create;
@@ -3160,7 +3171,7 @@ test("the creation retry and planning retry have different accessible names", as
 });
 
 /** A holdings account `A` that already has a snapshot saved for the statement's date, 31 Mar 2025. */
-function sameDate(sources: Source[], held = [["ISINX", "10"], ["ISINOLD", "5"]]) {
+function sameDate(sources: Source[], held: [string, string][] = [["ISINX", "10"], ["ISINOLD", "5"]]) {
   const run = setup(sources);
   const { api } = run;
   api.snapshots.getAll = async (id) => (id === "A" ? [{ snapshotDate: "2025-03-31", source: "MANUAL" }] : []);
@@ -3175,7 +3186,7 @@ function sameDate(sources: Source[], held = [["ISINX", "10"], ["ISINOLD", "5"]])
   return { ...run, saved };
 }
 const said = (run: Run): string => nodes(run.tree).find((node) => node.props?.role === "status")!.props.children as string;
-const settle = async (run: Run) => {
+const settle = async (run: Pick<Run<unknown>, "flush">) => {
   await run.flush();
   await new Promise((resolve) => setTimeout(resolve, 70));
   await run.flush();
@@ -3188,7 +3199,7 @@ test("Change on a Ready row answers no question, unless its holding was asked ab
     const node = nodes(run.tree).find((n) => n.type === "h3" && /questions/i.test(textOf(n)));
     return node && textOf(node);
   };
-  const answered = (run: Run) => nodes(run.tree).filter((n): n is ComponentNode<"AnsweredLine"> => n.type?.name === "AnsweredLine").map((n) => [n.props.item.isin, (n.props.choice as Extract<FundChoice, { fund: ChosenFund }>).fund?.symbol]);
+  const answered = (run: Run) => nodes(run.tree).filter((n): n is ComponentNode<"AnsweredLine"> => n.type?.name === "AnsweredLine").map((n) => [n.props.item.isin, (n.props.choice as FundSelection).fund?.symbol]);
   const changeOnReady = async (run: Run, h: StatementHolding, symbol: string) => {
     let ready = find(run, "ReadyTable")!;
     const row = ready.rows.find((r) => r.items.some((i) => i.key === holdingKey(h)))!;
@@ -3280,7 +3291,7 @@ test("excluding every source after a failed refresh drops obsolete questions and
   assert.equal(footer.action.disabled, false);
   assert.equal(footer.go, undefined);
   const notices: (string | undefined)[] = [];
-  run.update({ onAnother: (notice: string) => notices.push(notice) });
+  run.update({ onAnother: (notice?: string) => notices.push(notice) });
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   assert.deepEqual(notices, ["Finished: nothing from made-up.pdf was saved."]);
@@ -3306,7 +3317,7 @@ test("refreshing saved holdings reopens the same-date and holding questions", as
     holdingType: "security" as const, quantity: "123", costBasis: null, localCurrency: "INR",
     instrument: { id: `asset-${isin}`, name: `Example ${isin}`, symbol: isin, quoteMode: "MARKET" as const },
   }));
-  let finish;
+  let finish: (() => void) | undefined;
   api.snapshots.getByDate = () => new Promise((resolve) => { finish = () => resolve(refreshed); });
   run.update({ visit: {} });
   await run.flush();
@@ -3435,7 +3446,7 @@ test("holdings saved for the statement's date are asked about first, and keeping
   assert.deepEqual(focused, ["review-summary"]);
   assert.equal(said(run), "Nothing will be saved. The holdings in A for 31 Mar 2025 are kept.");
   const notices: (string | undefined)[] = [];
-  run.update({ onAnother: (notice: string) => notices.push(notice) });
+  run.update({ onAnother: (notice?: string) => notices.push(notice) });
   await run.flush();
   find(run, "Footer")!.action.onClick!();
   assert.deepEqual(notices, ["Finished: nothing from made-up.pdf was saved. The holdings in A for 31 Mar 2025 are kept."]);
@@ -3966,7 +3977,7 @@ test("import history that couldn't be saved, and a fund's details, are each save
   const bond = { ...holding("INEZ91A07012"), kind: "bond" as const, name: "Example Bond", details: { name: "Example Bond", coupon: "7.5" } };
   const { run, props, api, logged } = setup([source("X", [bond])]);
   props.accounts.forEach((a, i) => Object.assign(a, { name: "Funds", currency: "INR", accountNumber: ["4821", "7310"][i] }));
-  props.fundChoices[holdingKey(bond)].fund!.assetId = "bond-asset";
+  props.fundChoices[holdingKey(bond)]!.fund!.assetId = "bond-asset";
   api.assets.getProfile = async (id) => ({ id, instrumentSymbol: bond.isin, instrumentExchangeMic: "XBOM", instrumentType: "BOND", metadata: null });
   let failStorage = true;
   let failProfile = true;
@@ -4132,7 +4143,7 @@ test("switching the bar's width keeps focus when a footer control moves, without
   const focus = () => {
     const element = { isConnected: true };
     document.activeElement = element;
-    active!.tree!.props.onFocusCapture?.({ target: element });
+    (active!.tree as ReactElement<TreeProps>).props.onFocusCapture?.({ target: element });
     return element;
   };
   const detach = (element: FocusTarget) => { element.isConnected = false; document.activeElement = document.body; };
@@ -4156,7 +4167,7 @@ test("switching the bar's width keeps focus when a footer control moves, without
   assert.equal(document.activeElement, document.body, "the add-on does not take focus back from Wealthfolio");
   document.hasFocus = () => true;
   const blurred = focus();
-  active!.tree!.props.onBlurCapture?.();
+  (active!.tree as ReactElement<TreeProps>).props.onBlurCapture?.();
   detach(blurred);
   await resize(false);
   assert.equal(document.activeElement, document.body, "a control that lost focus before resizing is not restored");
@@ -4187,7 +4198,7 @@ test("opened in a short frame, the bar's details fit below the sticky header and
   document.documentElement = { style: {} };
   document.querySelector = () => header;
   (globalThis as unknown as FakeGlobals).getComputedStyle = () => ({ position: "sticky" });
-  let resized;
+  let resized: (() => void) | undefined;
   (globalThis as unknown as FakeGlobals).window = { innerHeight: 300, addEventListener: (_, fn: () => void) => { resized = fn; }, removeEventListener() {} };
   (globalThis as unknown as FakeGlobals).ResizeObserver = class { observe() {} disconnect() {} };
   const shown = () => Math.min(150, parseFloat(details.style.maxHeight) || 150);
