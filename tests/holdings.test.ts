@@ -668,6 +668,9 @@ test("the same fund in two places in one account adds up, and a partly printed c
     shared.map((p) => [p.ref, p.lines.map((l) => l.source.id), p.units]),
     [[ref("INEZ90B01015"), ["demat|IN999901|90000001", "demat|99990001|90000002"], "520"]],
   );
+  const input: Omit<PlanInput, "accountName"> = {
+    account: () => "h", asset, existing: () => none, remembered: () => new Map(), heldElsewhere: () => [],
+  };
   const two = planSnapshots(
     {
       date: "2025-03-31",
@@ -678,8 +681,7 @@ test("the same fund in two places in one account adds up, and a partly printed c
         { id: "folio|2", kind: "folio" as const, label: "Folio 2", holdings: [{ kind: "fund" as const, isin: "INFZ1", rta: null, rtaCode: null, name: "F", units: "5", price: "2", value: "10", cost: null }] },
       ],
     },
-    /* @ts-expect-error accountName is intentionally absent; satisfies checks the other fields. */
-    { account: () => "h", asset, existing: () => none, remembered: () => new Map(), heldElsewhere: () => [] } satisfies Omit<PlanInput, "accountName"> as PlanInput,
+    input as PlanInput,
   )[0].positions[0];
   assert.equal(two.units, "15");
   assert.equal(two.value, "30");
@@ -2000,7 +2002,7 @@ const accountName = (id: string) => ({ "holdings-1": "Shares", "holdings-2": "Ot
 /** Shares' plan: it held `held`, and `records` are what earlier imports into it recorded, by source ID. */
 const sharesPlan = (holdings: Holdings, held: ExistingSnapshot, records: Records, more: Partial<PlanInput> = {}) => plan(holdings, {
   account: toOtherShares, accountName, existing: (id) => (id === "holdings-1" ? held : none),
-  remembered: (s, id) => (id === "holdings-1" && records.get(s.id)!) || new Map(), ...more,
+  remembered: (s, id) => (id === "holdings-1" && records.get(s.id)) || new Map(), ...more,
 })[0];
 const UNSURE = "A listed holding lacks a comparable identifier, so this earlier imported holding is kept. Check it in Wealthfolio after saving.";
 /** A share the statement prints without an ISIN, and that's left out of the import. */

@@ -49,7 +49,7 @@ let investorKey: typeof import("../src/lib/choices.ts").investorKey;
 let sourceKey: typeof import("../src/lib/choices.ts").sourceKey;
 let holdingKey: typeof import("../src/lib/choices.ts").holdingKey;
 let LEFT_OUT: typeof import("../src/lib/choices.ts").LEFT_OUT;
-let active: Run<ActiveProps> | undefined;
+let active: Pick<Run<unknown>, "flush" | "tree" | "dispose" | "resize"> | undefined;
 const originalDocument = (globalThis as unknown as FakeGlobals).document;
 
 type ReviewProps = Parameters<typeof HoldingsImport>[0];
@@ -119,8 +119,6 @@ type TestProps = Omit<ReviewProps, "ctx" | "statement" | "accounts" | "allAccoun
 type FormProps = Omit<Parameters<typeof StatementForm>[0], "ctx"> & {
   ctx: { api: { secrets: { get: (...args: Parameters<HostApi["secrets"]["get"]>) => Promise<string | null>; set?: (...args: Parameters<HostApi["secrets"]["set"]>) => Promise<unknown>; delete?: (...args: Parameters<HostApi["secrets"]["delete"]>) => Promise<unknown> }; logger: { error: (message: string) => void; warn?: (message: string) => void }; toast?: { error: (message: string) => unknown } }; assets: Pick<ReviewProps["ctx"]["assets"], "getBlob"> };
 };
-type PriceProps = { ctx: { api: { assets: { getProfile: (id: string) => Promise<HostProfile> } } }; item: Pick<FundItem, "noun">; fund: ChosenFund };
-type ActiveProps = TestProps | FormProps | Parameters<typeof Footer>[0] | Parameters<typeof import("../src/pages/import-page.tsx").ImportPage>[0] | Parameters<typeof ReadyTable>[0] | PriceProps | { changing?: string };
 type TestDocument = Pick<Document, "hasFocus"> & {
   activeElement: FocusTarget | null;
   body: FocusTarget;
@@ -568,7 +566,7 @@ for (const [position, observe] of [["sticky", true], ["static", true], [undefine
       disconnect() { disconnected = true; }
     };
     else delete (globalThis as unknown as FakeGlobals).ResizeObserver;
-    active = controller({ ...footer.props }, (props) => {
+    const footerRun = active = controller({ ...footer.props }, (props) => {
       const tree = footer.type(props);
       tree.props.ref.current = bar;
       return tree;
@@ -576,7 +574,7 @@ for (const [position, observe] of [["sticky", true], ["static", true], [undefine
     await active!.flush();
     assert.deepEqual(style, { scrollPaddingTop: position === "sticky" ? "101px" : "8px", scrollPaddingBottom: "79px" });
     let retried = 0;
-    active!.update({ go: { label: "Try again", busy: true, onClick() { retried++; } } });
+    footerRun.update({ go: { label: "Try again", busy: true, onClick() { retried++; } } });
     await active!.flush();
     const retry = () => nodes(active!.tree).find((node): node is ComponentNode<"WrapButton"> => node.type?.name === "WrapButton" && node.props.variant === "outline")!.props;
     assert.equal(retry()["aria-disabled"], true);
@@ -584,7 +582,7 @@ for (const [position, observe] of [["sticky", true], ["static", true], [undefine
     assert.notEqual(retry().disabled, true, "the busy retry stays focusable");
     retry().onClick!();
     assert.equal(retried, 0);
-    active!.update({ go: { label: "Try again", onClick() { retried++; } } });
+    footerRun.update({ go: { label: "Try again", onClick() { retried++; } } });
     await active!.flush();
     assert.equal(retry()["aria-disabled"], undefined);
     assert.ok(!(retry().children as ReactNode[])![0], "the idle retry has no spinner");
@@ -613,8 +611,10 @@ for (const moved of ["stayed", "another control", "host"]) {
     const focused: string[] = [];
     document.getElementById = (id) => ({ dataset: {}, focus() { focused.push(id); }, scrollIntoView() {} });
     for (const failed of [true, false]) {
-      let finish: ((value: HostSnapshot[] | Error) => void) | undefined;
-      api.snapshots.getAll = () => new Promise((resolve, reject) => { finish = failed ? reject : resolve as (value: HostSnapshot[] | Error) => void; });
+      let finish: (() => void) | undefined;
+      api.snapshots.getAll = () => new Promise((resolve, reject) => {
+        finish = () => failed ? reject(new Error("made-up retry failure")) : resolve([]);
+      });
       find(run, "Footer")!.go!.onClick();
       await run.flush();
       assert.equal(find(run, "Footer")!.go!.label, "Try again");
@@ -623,7 +623,7 @@ for (const moved of ["stayed", "another control", "host"]) {
       assert.deepEqual(focused, []);
       if (!failed && moved === "another control") document.activeElement = {};
       if (!failed && moved === "host") document.hasFocus = () => false;
-      finish!(failed ? new Error("made-up retry failure") : []);
+      finish!();
       await run.flush();
       if (failed) {
         assert.equal(find(run, "Footer")!.go!.label, "Try again");
@@ -4138,7 +4138,7 @@ test("switching the bar's width keeps focus when a footer control moves, without
   document.querySelector = () => null;
   const summary = { focus() { document.activeElement = this; } };
   document.getElementById = (id) => id === footer.props.summaryId ? summary : null;
-  active = controller({ ...footer.props }, footer.type, { wide: false });
+  const footerRun = active = controller({ ...footer.props }, footer.type, { wide: false });
   await active!.flush();
   const focus = () => {
     const element = { isConnected: true };
@@ -4173,7 +4173,7 @@ test("switching the bar's width keeps focus when a footer control moves, without
   assert.equal(document.activeElement, document.body, "a control that lost focus before resizing is not restored");
   // An unrelated removal must not leave a handoff waiting for a later width change.
   detach(focus());
-  active!.update({});
+  footerRun.update({});
   await active!.flush();
   await resize(true);
   assert.equal(document.activeElement, document.body, "an earlier removal does not move focus later");
