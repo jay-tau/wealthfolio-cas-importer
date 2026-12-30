@@ -28,7 +28,7 @@ export default {
       "tests/fund-label.test.ts",
       "tests/fund-name.test.ts",
       "tests/hegel-properties.test.ts",
-      "tests/holdings.test.mjs",
+      "tests/holdings.test.ts",
       "tests/mapping.test.ts",
       "tests/new-accounts.test.ts",
       "tests/parse-warnings.test.ts",
