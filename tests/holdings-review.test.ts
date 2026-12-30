@@ -523,8 +523,8 @@ function setup(sources: Source[], choices = true) {
     }])) : {},
     amfi: { status: "off", searches: 0 }, visit: {}, busy: "", setBusy() {}, onRemember() {}, onAnother() {},
   };
-  active = controller(props);
-  return { run: active as Run<TestProps>, props, api, logged };
+  const run = active = controller(props);
+  return { run, props, api, logged };
 }
 
 for (const [position, observe] of [["sticky", true], ["static", true], [undefined, true], ["sticky", false]] as const) {
@@ -4143,7 +4143,7 @@ test("switching the bar's width keeps focus when a footer control moves, without
   const focus = () => {
     const element = { isConnected: true };
     document.activeElement = element;
-    (active!.tree as ReactElement<TreeProps>).props.onFocusCapture?.({ target: element });
+    nodes(footerRun.tree)[0].props.onFocusCapture?.({ target: element });
     return element;
   };
   const detach = (element: FocusTarget) => { element.isConnected = false; document.activeElement = document.body; };
@@ -4167,7 +4167,7 @@ test("switching the bar's width keeps focus when a footer control moves, without
   assert.equal(document.activeElement, document.body, "the add-on does not take focus back from Wealthfolio");
   document.hasFocus = () => true;
   const blurred = focus();
-  (active!.tree as ReactElement<TreeProps>).props.onBlurCapture?.();
+  nodes(footerRun.tree)[0].props.onBlurCapture?.();
   detach(blurred);
   await resize(false);
   assert.equal(document.activeElement, document.body, "a control that lost focus before resizing is not restored");

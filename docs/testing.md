@@ -91,7 +91,7 @@ pnpm runtime          # Pyodide and the wheels some of the tests load
 pnpm test:coverage
 ```
 
-`pnpm test:coverage` runs the same top-level `*.test.mjs` and `*.test.ts` files as `pnpm test` with
+`pnpm test:coverage` runs the same top-level `*.test.ts` files as `pnpm test` with
 Node's built-in coverage. Node 24.23.0 added `--test-coverage-include-all`. A failing test fails
 the command, as do totals below 90% lines, 97% branches or 98% functions. After the test results,
 Node prints each file's line, branch and function percentages and lists its uncovered lines. The

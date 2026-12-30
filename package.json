@@ -21,13 +21,13 @@
     "lint:python": "node scripts/lint-python.ts",
     "type-check": "tsc --noEmit",
     "runtime": "node scripts/fetch-runtime.ts",
-    "test": "node --test \"tests/*.test.{mjs,ts}\"",
-    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include-all --test-coverage-lines=90 --test-coverage-branches=97 --test-coverage-functions=98 \"tests/*.test.{mjs,ts}\"",
+    "test": "node --test \"tests/*.test.ts\"",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include-all --test-coverage-lines=90 --test-coverage-branches=97 --test-coverage-functions=98 \"tests/*.test.ts\"",
     "test:mutation": "stryker run",
     "test:casparser": "node tests/casparser-tests.ts",
     "test:browser": "node tests/browser/sandbox.ts",
     "test:wealthfolio": "node tests/browser/wealthfolio-launch.ts",
-    "test:private": "node --test --test-concurrency=1 \"tests/private/*.test.{mjs,ts}\""
+    "test:private": "node --test --test-concurrency=1 \"tests/private/*.test.ts\""
   },
   "peerDependencies": {
     "@tanstack/react-query": "^5.90.0",
