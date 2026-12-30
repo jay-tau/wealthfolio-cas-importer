@@ -111,7 +111,7 @@ how well everything is tested: the report leaves out the pages and Python code, 
 
 ### Gaps in this suite's coverage report
 
-- `tests/counts.test.mjs`, `tests/detailed-review.test.ts`,
+- `tests/counts.test.ts`, `tests/detailed-review.test.ts`,
   `tests/holdings-review.test.mjs` and `tests/import-page.test.ts` load the pages and components
   through Vite's server. This setup leaves the execution of those modules unattributed to the
   original files in `src/`. For example, only the stripped type lines in
@@ -155,16 +155,16 @@ The selected tests run code in `src/cas` or `src/lib` with Node alone, without V
 - `tests/asks.test.ts`
 - `tests/bank-entries.test.ts`
 - `tests/check-private.test.ts`
-- `tests/choices.test.mjs`
+- `tests/choices.test.ts`
 - `tests/fund-label.test.ts`
 - `tests/fund-name.test.ts`
 - `tests/hegel-properties.test.ts`
 - `tests/holdings.test.mjs`
-- `tests/mapping.test.mjs`
+- `tests/mapping.test.ts`
 - `tests/new-accounts.test.ts`
 - `tests/parse-warnings.test.ts`
 - `tests/plan-checks.test.ts`
-- `tests/plan.test.mjs`
+- `tests/plan.test.ts`
 - `tests/questions-left.test.ts`
 - `tests/review-format.test.ts`
 - `tests/review.test.ts`
