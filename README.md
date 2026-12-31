@@ -17,8 +17,9 @@ Linux and Windows ([v3.0.0](https://github.com/jay-tau/wealthfolio-cas-importer/
 [v3.2.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/229)).
 [v3.3.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/342),
 [v3.3.1](https://github.com/jay-tau/wealthfolio-cas-importer/issues/362),
-[v3.4.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/405) and
-[v3.4.1](https://github.com/jay-tau/wealthfolio-cas-importer/issues/429) were each checked in
+[v3.4.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/405),
+[v3.4.1](https://github.com/jay-tau/wealthfolio-cas-importer/issues/429) and
+[v3.5.0](https://github.com/jay-tau/wealthfolio-cas-importer/issues/437) were each checked in
 Wealthfolio 3.13.1's desktop app on Linux and Windows. None of these releases has been tried in
 Wealthfolio's web app or on macOS. Earlier releases were checked in the desktop app on Linux
 (3.11.0 and 3.12.0) and Windows (3.11.0 and 3.12.0), and in the web app (3.12.0, in Chromium).
@@ -247,20 +248,28 @@ statement again doesn't add the lines, since Wealthfolio already has those activ
 form, **Break down** under such a total adds a first line for the whole total: give it a label and
 save. Removing the last line keeps the total, which can be typed again.
 
-Importing the same statement again, or an overlapping one, adds only what's new. Each activity
-carries an ID made from its statement row: a hash of the folio number, the date, the units and the
-amount, numbered when equal transaction rows repeat. That count keeps the positions of rows
-casparser 1.4.1 read as trades and now reads as bonus units, transmission or reversals. A bonus
-allotment without a payment, which no earlier version imported, has an ID of its own that reads a
-blank amount and ₹0 alike: its folio number, date and units, numbered when such allotments repeat. A
-transmission, which earlier versions could import only as a trade, also has an ID of its own, the
-same whether the statement prints its amount or not: its folio number, date, units and NAV. The fund
-isn't part of any of these IDs, since one statement can
-omit a fund's ISIN or print another registrar code than another, and neither is the fund house,
-whose name changes when it's renamed. Two funds' equal rows in one folio, or two fund houses' folios
-with the same number and equal rows, are told apart by their order alone; another order can swap
-which equal activity each matches. Transmissions in a folio on one day are told apart by their NAV
-too; equal ones could swap IDs from one statement to another, so none of them is imported.
+Importing the same statement again, or an overlapping one, normally adds only what's new. If an
+earlier version misread a very wide number on a detailed statement, reading the statement again
+can offer a transaction you already imported as new, or ask about it as a possible duplicate.
+Before you import, look for a saved copy in **Activities** by its fund and date, and check the PDF
+to confirm that it and its cash came from that statement row. If they did, unlink any linked
+transfer first, then delete the saved copy and its cash, including a bank account transfer the
+add-on created, and read the statement again. Importing the transaction as well would count it
+twice. Keep any row from your bank statement.
+
+Each activity carries an ID made from its statement row: a hash of the folio number, the date,
+the units and the amount, numbered when equal transaction rows repeat. That count keeps the
+positions of rows casparser 1.4.1 read as trades and now reads as bonus units, transmission or
+reversals. A bonus allotment without a payment, which no earlier version imported, has an ID of its
+own that reads a blank amount and ₹0 alike: its folio number, date and units, numbered when such
+allotments repeat. A transmission, which earlier versions could import only as a trade, also has
+an ID of its own, the same whether the statement prints its amount or not: its folio number, date,
+units and NAV. The fund isn't part of any of these IDs, since one statement can omit a fund's ISIN
+or print another registrar code than another, and neither is the fund house, whose name changes
+when it's renamed. Two funds' equal rows in one folio, or two fund houses' folios with the same
+number and equal rows, are told apart by their order alone; another order can swap which equal
+activity each matches. Transmissions in a folio on one day are told apart by their NAV too;
+equal ones could swap IDs from one statement to another, so none of them is imported.
 The trade, its cash and the bank account's side each have their own. Wealthfolio and the add-on
 match a row with the activity imported with its ID into the same account, even after
 you edit that activity, so equal transactions, such as the same purchase on one day in two folios,
